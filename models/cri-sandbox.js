@@ -35,7 +35,7 @@ export function criSandboxModel(p = {}) {
   let failed = false;
   let bad = -1;
   let error = '';
-  let last = 'API Pod 已存在；先开始 RunPodSandbox，再完成网络和沙箱启动。';
+  let last = 'API Pod 已存在。先开始 RunPodSandbox，再完成网络和沙箱启动。';
   const history = [];
   const allocate = () => {
     sandboxGeneration += 1;
@@ -51,43 +51,43 @@ export function criSandboxModel(p = {}) {
     failed = false;
     if (!accept(op)) {
       bad = i;
-      error = '无法识别的 CRI 阶段操作。';
+      error = '无法识别这个 CRI 阶段操作。';
       break;
     }
     if (op === 'mode:pod' || op === 'mode:host') {
       const next = op.slice(5);
-      if (sandboxGeneration > 0) error = '本次 Pod 已开始运行时创建；请还原后对照另一种网络模式。';
-      else if (next === mode) error = '当前已使用这个网络模式。';
+      if (sandboxGeneration > 0) error = '这个 Pod 已开始创建运行时环境，先还原，再试另一种网络模式。';
+      else if (next === mode) error = '现在已经在用这个网络模式。';
       else {
         mode = next;
         last =
           mode === 'host'
-            ? '改用 hostNetwork 分支；后续使用宿主网络空间，不调用本例 CNI ADD。'
-            : '改用普通 Pod 网络；后续为沙箱建立独立网络附件。';
+            ? '已改为 hostNetwork，后续使用宿主网络空间，不调用本例 CNI ADD。'
+            : '已改为普通 Pod 网络，后续会为沙箱建立独立网络附件。';
       }
     } else if (op === 'cni:fail' || op === 'cni:ok') {
       const next = op.slice(4);
-      if (next === cni) error = '后续 CNI ADD 已是这个条件。';
+      if (next === cni) error = '后续 CNI ADD 已经采用这个条件。';
       else {
         cni = next;
         last =
           cni === 'fail'
-            ? '后续 CNI ADD 将失败；已有沙箱网络不因这个开关消失。'
-            : '后续 CNI ADD 条件已恢复；需重试沙箱创建来验证。';
+            ? '后续 CNI ADD 将失败，已有沙箱网络仍会保留。'
+            : '后续 CNI ADD 条件已恢复，重新创建沙箱后再验证。';
       }
     } else if (op === 'sandbox') {
-      if (sandbox) error = '已有沙箱，请继续完成网络，或重建沙箱。';
+      if (sandbox) error = '沙箱已经存在，可以继续完成网络，也可以重建沙箱。';
       else {
         allocate();
-        last = `开始 RunPodSandbox：内部分配 ${sandbox} 与 ${netns}，RPC 尚未成功返回。`;
+        last = `RunPodSandbox 已开始，内部分配了 ${sandbox} 与 ${netns}，RPC 还没有成功返回。`;
       }
     } else if (op === 'network') {
-      if (!sandbox || sandboxReady) error = '先准备一个尚未完成 RunPodSandbox 的沙箱。';
+      if (!sandbox || sandboxReady) error = '需要先准备沙箱，且这次 RunPodSandbox 尚未完成。';
       else if (mode === 'pod' && cni === 'fail') {
         cniAttempts += 1;
         cleanupCount += 1;
         failed = true;
-        last = `${sandbox} 的 CNI ADD 失败；RunPodSandbox 返回错误，已清理本次附件和沙箱，无业务容器。`;
+        last = `${sandbox} 的 CNI ADD 失败，RunPodSandbox 返回错误。本次附件和沙箱已清理，没有业务容器。`;
         sandbox = null;
         netns = null;
         attachment = null;
@@ -100,26 +100,26 @@ export function criSandboxModel(p = {}) {
         sandboxReady = true;
         last =
           mode === 'pod'
-            ? `CNI ADD 完成，沙箱基础进程启动；${sandbox} Ready，RunPodSandbox 成功返回。`
-            : `${sandbox} 使用 host-netns，跳过 CNI ADD；沙箱基础进程启动，RunPodSandbox 成功返回。`;
+            ? `CNI ADD 完成，沙箱基础进程已启动。${sandbox} Ready，RunPodSandbox 成功返回。`
+            : `${sandbox} 使用 host-netns，跳过 CNI ADD。沙箱基础进程已启动，RunPodSandbox 成功返回。`;
       }
     } else if (op === 'create') {
-      if (!sandboxReady) error = 'RunPodSandbox 成功返回后，才能创建业务容器。';
-      else if (container) error = '业务容器已存在，可 start 或重建。';
+      if (!sandboxReady) error = '要等 RunPodSandbox 成功返回后，再创建业务容器。';
+      else if (container) error = '业务容器已存在，可以 start，也可以重建。';
       else {
         containerGeneration += 1;
         container = `ctr-${containerGeneration}`;
         containerState = 'created';
-        last = `CreateContainer(${sandbox}) → ${container}；业务尚未执行。`;
+        last = `CreateContainer(${sandbox}) → ${container}，业务还没执行。`;
       }
     } else if (op === 'start') {
-      if (!sandboxReady || containerState !== 'created') error = '先在 Ready 沙箱中创建业务容器。';
+      if (!sandboxReady || containerState !== 'created') error = '需要先有 Ready 沙箱，再在其中创建业务容器。';
       else {
         containerState = 'running';
-        last = `StartContainer(${container}) 成功；加入 ${netns}，业务监听和请求仍需另查。`;
+        last = `StartContainer(${container}) 成功，加入 ${netns}。业务是否监听、请求能否成功，还要另查。`;
       }
     } else if (op === 'rebuild-container') {
-      if (!sandboxReady || !container) error = '先创建业务容器，才能对照单容器重建。';
+      if (!sandboxReady || !container) error = '业务容器还没创建，先创建，再试单容器重建。';
       else {
         const old = container;
         containerGeneration += 1;
@@ -128,14 +128,14 @@ export function criSandboxModel(p = {}) {
         last = `停止并移除 ${old}，重新 CreateContainer → ${container}；${sandbox}、${netns} 保持，等待 start。`;
       }
     } else if (op === 'rebuild-sandbox') {
-      if (!sandbox) error = '当前没有沙箱可重建；请开始 RunPodSandbox。';
+      if (!sandbox) error = '现在没有沙箱可重建，先开始 RunPodSandbox。';
       else {
         const old = sandbox;
         cleanupCount += 1;
         allocate();
         last = `停止并移除 ${old} 及业务容器，回收旧附件；新建 ${sandbox}，仍属 ${podUID}，需重新完成网络。`;
       }
-    } else error = '无法识别的 CRI 阶段操作。';
+    } else error = '无法识别这个 CRI 阶段操作。';
     if (error) {
       bad = i;
       break;
@@ -171,7 +171,7 @@ export function criSandboxLessonFrame(index, item) {
   return lessonFrameOf(index, item, 'cri-sandbox', [
     {
       values: {},
-      caption: '教学接口对照：命令对应不同 API；本步没有提供 sandbox 或业务容器状态。',
+      caption: '先在教学对照中看各条命令对应的 API。这一步没有 sandbox 或业务容器的状态读数。',
       readouts: [
         r('crictl', 'crictl', 'CRI RuntimeService / ImageService'),
         r('ctr', 'ctr', 'containerd 原生 API'),
@@ -180,7 +180,7 @@ export function criSandboxLessonFrame(index, item) {
     },
     {
       values: running,
-      caption: '实测身份投影：Ready 沙箱内的业务容器 Running；仅展示已验证的匹配关系，未给网络空间句柄或地址。',
+      caption: '实测查到沙箱 Ready，内部业务容器 Running。图中只显示已验证的匹配关系，没有网络空间句柄或地址。',
       readouts: [
         r('state', '沙箱 / 业务容器', 'SANDBOX_READY / CONTAINER_RUNNING', 'green'),
         r('pod', 'Pod UID 关联', '匹配容器 label 与 sandbox metadata'),
@@ -189,7 +189,7 @@ export function criSandboxLessonFrame(index, item) {
     },
     {
       values: running,
-      caption: '实测进程关联：由业务容器追到 Task 和父 shim；具体 ID、PID 以及网络身份均未在本步披露。',
+      caption: '这次从业务容器追到了 Task 和父 shim。这一步没有披露具体 ID、PID 和网络身份。',
       readouts: [
         r('id', '业务容器 ID / Task ID', '相等'),
         r('pid', 'Task PID / 容器进程 PID', '相等'),
@@ -198,7 +198,7 @@ export function criSandboxLessonFrame(index, item) {
     },
     {
       values: running,
-      caption: '源码阅读的普通 Linux 创建路径；网络调用在 RunPodSandbox 内，hostNetwork 等分支另行核对。',
+      caption: '源码中的普通 Linux 创建路径把网络调用放在 RunPodSandbox 内。hostNetwork 等分支要另行核对。',
       readouts: [
         r('sandbox', 'RunPodSandbox', '建立网络环境并调用 CNI'),
         r('create', 'CreateContainer', '引用 sandbox_id'),
@@ -208,7 +208,7 @@ export function criSandboxLessonFrame(index, item) {
     {
       values: { ops: ['cni:fail', 'sandbox', 'network'] },
       caption:
-        '图中聚焦教学分支 A：CNI ADD 失败。分支 B 是另一个对照，沙箱已 Ready、CreateContainer 成功而 StartContainer 入口失败。',
+        '先看教学分支 A，CNI ADD 失败。分支 B 是另一个对照，沙箱已 Ready，CreateContainer 成功，但 StartContainer 入口失败。',
       readouts: [
         r('stage', '分支 A 的失败阶段', 'FailedCreatePodSandBox', 'red'),
         r('network', '网络设置', 'CNI ADD 失败', 'red'),
@@ -307,7 +307,7 @@ function draw(R, variant) {
 export default {
   kind: 'cri-sandbox',
   ids: ['cri-sandbox'],
-  title: '区分 Pod、沙箱与业务容器身份',
+  title: 'Pod、沙箱与业务容器',
   previewLabels: ['CRI PodSandbox', '网络空间 / 附件', '业务容器'],
   previewText: { 'API 身份 · pod-demo': 'Pod（示意）', 'Pod UID · pod-demo': 'Pod（示意）' },
   schema: () => ({ ops: opsOf(accept, MAX) }),
@@ -319,9 +319,9 @@ export default {
     if (op === 'pop')
       return p.ops.length
         ? { params: { ops: p.ops.slice(0, -1) }, text: '已回退一步。' }
-        : { error: '当前没有可回退的操作。' };
+        : { error: '还没有操作可回退。' };
     if (!accept(op)) return null;
-    if (p.ops.length >= MAX) return { error: '操作记录已达 48 步，请回退或还原。' };
+    if (p.ops.length >= MAX) return { error: '已记满 48 步，先回退或还原再试。' };
     const params = { ops: [...p.ops, op] };
     const m = criSandboxModel(params);
     return m.bad < 0 ? { params, text: m.last } : { error: m.error };
@@ -336,15 +336,15 @@ export default {
         : legend([
             { tone: 'blue', text: 'API 对象身份' },
             { tone: 'purple', text: '运行时沙箱' },
-            { line: 'control', text: '环境建立' },
-            { line: 'view', text: '网络空间关联' },
+            { line: 'control', text: '建立环境' },
+            { line: 'view', text: '加入的网络空间' },
           ]),
       controls: [
         h(
           'div',
           { class: 'ka-model-acts' },
           R.act('sandbox', '准备沙箱'),
-          R.act('network', '完成网络与沙箱', { primary: true }),
+          R.act('network', '完成网络和沙箱启动', { primary: true }),
           R.act('create', '创建业务容器'),
           R.act('start', '启动业务容器'),
           R.act('rebuild-container', '仅重建业务容器'),
@@ -390,16 +390,16 @@ export default {
           value: `${m.sandboxReady ? 'Ready' : '未 Ready'} / ${m.containerState}`,
           tone: m.running ? 'green' : 'gray',
         },
-        { k: 'last', label: '最近观察', value: m.last, tone: m.failed ? 'red' : 'blue' },
+        { k: 'last', label: '刚才发生了什么', value: m.last, tone: m.failed ? 'red' : 'blue' },
       ],
       extra: R.projected
         ? null
         : h(
             'details',
             { class: 'ka-model-more' },
-            h('summary', { text: '核对身份与重建记录' }),
+            h('summary', { text: '查看身份和重建记录' }),
             h('p', {
-              text: '核对 Pod UID、inspectp 的 sandbox ID、inspect 的业务 ID，以及网络空间句柄与附件结果。沙箱重建后重新查地址、路由和请求；地址可能复用，不能只凭 IP 判断身份。',
+              text: '先核对 Pod UID、inspectp 的 sandbox ID、inspect 的业务 ID，再查网络空间句柄和附件结果。重建沙箱后，要重新查地址、路由和请求。地址可能复用，只看 IP 不能认定身份相同。',
             }),
             h(
               'ol',
@@ -408,8 +408,8 @@ export default {
             )
           ),
       boundary: R.projected
-        ? '课堂图区分实测关联与教学分支，不补出未采集的网络身份、CNI 次数或清理结果。调整控件后使用单 Pod、单业务容器的串行创建示例，ID 代号和清理成功属于该示例假设。'
-        : '教学推演，依据 CRI v1（v0.34.0）和 containerd 1.7.29 的普通 Linux 分支。一个 API Pod、一个业务容器；准备与网络两个按钮拆开同一次 RunPodSandbox 的内部阶段，成功返回时已 Ready。假定清理和基础进程启动成功；hostNetwork 跳过本例 CNI。重建由管理器串行完成，示例 ID 为代号，不预测 IP、DNS、Service 或业务健康。',
+        ? '课堂图分别显示实测查到的关联和教学分支。没有采集的网络身份、CNI 次数与清理结果仍待查。调整控件后，可试单 Pod、单业务容器的串行创建过程，ID 代号和清理成功都是这个示例的假设。'
+        : '这是按 CRI v1（v0.34.0）和 containerd 1.7.29 普通 Linux 分支设计的教学推演。这里只有一个 API Pod 和一个业务容器。准备与网络两个按钮拆开了同一次 RunPodSandbox 的内部阶段，成功返回时沙箱已 Ready。假定清理和基础进程启动成功，hostNetwork 跳过本例 CNI。管理器串行重建，ID 只是示例代号，模型不预测 IP、DNS、Service 或业务健康。',
     };
   },
 };

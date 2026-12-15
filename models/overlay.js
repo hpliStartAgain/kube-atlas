@@ -54,12 +54,12 @@ export function overlayModel(p) {
     } else if (verb === 'delete') {
       if (vis.content === null) {
         if (bad < 0) bad = i;
-        last = { file, what: '文件不存在：ENOENT', bad: true };
+        last = { file, what: '文件不存在，返回 ENOENT', bad: true };
         return;
       }
       if (inLower) {
         upper[file] = { kind: 'whiteout' };
-        last = { file, what: 'upper 写入 whiteout，lower 保留' };
+        last = { file, what: '在 upper 写入 whiteout，保留 lower 文件' };
       } else {
         delete upper[file];
         last = { file, what: '从 upper 删除' };
@@ -213,7 +213,7 @@ function draw(R, variant, m) {
   });
   const Hh = rowY(3) + rowH + 12;
   const label = unmounted
-    ? 'OverlayFS：合并挂载已卸载；图中 lower 与 upper 为卸载前的文件内容对照。'
+    ? 'OverlayFS 合并挂载已卸载。图中 lower 与 upper 保留卸载前的文件内容，供对照。'
     : `OverlayFS：${FILES.map((f) => {
         const v = m.view[`${f}.txt`];
         return `${f}.txt ${v.content === null ? (v.layer === 'whiteout' ? '被 whiteout 隐藏' : '不存在') : `来自 ${v.layer}`}`;
@@ -264,12 +264,12 @@ const def = {
             ? ['append:base', 'delete:gone']
             : ['append:base', 'delete:gone', 'create:gone'];
     const captions = [
-      '历史挂载共有 12 层；图用两层与示例文件说明角色，尚未对应本轮读写结果。',
-      '读取时刻：lower-a 在前，same.txt=A；读取未把 base.txt 复制到 upper。图省略文件末尾换行。',
-      '追加后：base.txt 在 upper 中含 changed，lower 内容保留。图省略文件末尾换行。',
-      '删除后：gone.txt 被 upper 的 whiteout 遮住，lower 中仍保留文件。',
-      '恢复并换序后：gone.txt 的恢复内容在 upper，same.txt 从 lower-b 命中为 B。',
-      '卸载终点：merged 不再是 OverlayFS 入口；下方保留卸载前文件分层对照。',
+      '历史挂载共有 12 层。图里先用两层和示例文件说明各层作用，还没有对应本轮的读写结果。',
+      '这次读取时，lower-a 排在前面，same.txt=A。读取没有把 base.txt 复制到 upper，图里省略了文件末尾的换行。',
+      '追加后，upper 中的 base.txt 多了 changed，lower 的内容仍在。图里省略了文件末尾的换行。',
+      '删除后，upper 的 whiteout 遮住了 gone.txt，lower 里的文件仍在。',
+      '恢复文件并调整层顺序后，gone.txt 的恢复内容留在 upper，same.txt 则从 lower-b 读到 B。',
+      '卸载后，merged 已不再是 OverlayFS 入口。下方仍可对照卸载前各层的文件。',
     ];
     return {
       values: { order: index >= 4 ? 'ba' : 'ab', ops },
@@ -311,14 +311,15 @@ const def = {
   compute: overlayModel,
   op(op, params) {
     if (op === 'pop') {
-      if (!params.ops.length) return { error: '没有可撤销的操作' };
-      return { params: { ...params, ops: params.ops.slice(0, -1) }, text: '已撤销上一步操作' };
+      if (!params.ops.length) return { error: '还没有操作可撤销' };
+      return { params: { ...params, ops: params.ops.slice(0, -1) }, text: '已撤销上一步' };
     }
     if (!VOCAB.has(op)) return null;
-    if (params.ops.length >= 12) return { error: '操作记录已满 12 条，请撤销或还原' };
+    if (params.ops.length >= 12) return { error: '已记满 12 条，先撤销或还原再试' };
     const next = { ...params, ops: [...params.ops, op] };
     const m = overlayModel(next);
-    if (m.bad >= 0) return { error: `${op.split(':')[1]}.txt 在合并视图中不存在，删除返回 ENOENT，状态未改变` };
+    if (m.bad >= 0)
+      return { error: `${op.split(':')[1]}.txt 在合并视图中不存在。删除返回 ENOENT，状态没有变化` };
     const [verb, f] = op.split(':');
     return { params: next, text: `${VERB[verb]} ${f}.txt：${m.last.what}` };
   },
@@ -327,7 +328,7 @@ const def = {
     const p = R.params;
     const vis = (f) => m.view[`${f}.txt`].content !== null;
     const controls = [
-      R.seg('order', 'lowerdir 次序（重新挂载生效）', [
+      R.seg('order', 'lowerdir 顺序（重新挂载生效）', [
         { v: 'ab', t: 'lower-a 在前' },
         { v: 'ba', t: 'lower-b 在前' },
       ]),
@@ -364,7 +365,7 @@ const def = {
       value: `${m.upperFiles} 个文件 · ${m.whiteouts} 个 whiteout`,
       tone: 'gray',
     });
-    readouts.push({ k: 'lower', label: 'lower 层', value: '内容始终未改变', tone: 'green' });
+    readouts.push({ k: 'lower', label: 'lower 层', value: '内容没有改动', tone: 'green' });
     const extra = p.ops.length
       ? h(
           'ol',
@@ -376,14 +377,14 @@ const def = {
         )
       : h('p', {
           class: 'ka-model-note',
-          text: '尚未操作。先预测：追加 base.txt 后，lower-a/base.txt 会变吗？',
+          text: '先想一想，追加 base.txt 后，lower-a/base.txt 会变吗？再动手试。',
         });
     return {
       wide: draw(R, 'w', m),
       narrow: draw(R, 'n', m),
       legend: legend([
-        { line: 'view', text: '合并视图命中的层' },
-        { line: 'fail', text: '被 whiteout 截断' },
+        { line: 'view', text: '合并视图读到的层' },
+        { line: 'fail', text: 'whiteout 隐藏文件' },
         { tone: 'green', text: 'upper 中的副本' },
         { tone: 'blue', text: '命中的 lower 文件' },
         { tone: 'red', text: 'whiteout（字符设备 0:0）' },
@@ -393,7 +394,7 @@ const def = {
       readouts,
       extra,
       boundary:
-        '文件与层名对应 2026-12-15 实验；whiteout 采用该内核的 0:0 字符设备表示。未模拟元数据复制、目录 opaque 标记、redirect_dir 与大文件性能。',
+        '文件和层名取自 2026-12-15 实验，whiteout 沿用这次内核的 0:0 字符设备表示。模型没有展开元数据复制、目录 opaque 标记、redirect_dir 与大文件性能。',
     };
   },
 };

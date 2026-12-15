@@ -31,26 +31,26 @@ export function imageSnapshotModel(p = {}) {
   let failed = false;
   let bad = -1;
   let error = '';
-  let last = '索引包含 linux/amd64 与 linux/arm64；先选择节点对应的 manifest。';
+  let last = '索引里有 linux/amd64 和 linux/arm64，先选节点对应的 manifest。';
   const history = [];
   for (const [i, op] of (p.ops || []).entries()) {
     error = '';
     failed = false;
     if (!accept(op)) {
       bad = i;
-      error = '无法识别的镜像阶段操作。';
+      error = '无法识别这个镜像阶段操作。';
       break;
     }
     if (op.startsWith('platform:')) {
       const next = op.slice(9);
-      if (selected || content) error = '平台和初始缓存需在选择 manifest 前设置；可回退或还原后对照。';
-      else if (platform === next) error = '节点已使用这个平台。';
+      if (selected || content) error = '平台和初始缓存要在选择 manifest 前设置，先回退或还原，再换条件试。';
+      else if (platform === next) error = '节点已经在用这个平台。';
       else {
         platform = next;
         last = `节点切换为 linux/${platform}，后续选择该平台的 manifest。`;
       }
     } else if (op.startsWith('cache:')) {
-      if (selected || content) error = '初始缓存已确定；请还原后比较另一组缓存条件。';
+      if (selected || content) error = '初始缓存已经确定，先还原，再试另一组缓存条件。';
       else {
         content = true;
         committed = op === 'cache:snapshots' ? 2 : 0;
@@ -58,63 +58,63 @@ export function imageSnapshotModel(p = {}) {
       }
     } else if (op.startsWith('fault:')) {
       const next = op.slice(6);
-      if (next === fault) error = '当前已是这个故障条件。';
-      else if (next === 'platform' && selected) error = 'manifest 已选定；请还原后模拟平台缺项。';
+      if (next === fault) error = '现在已经是这个故障条件。';
+      else if (next === 'platform' && selected) error = 'manifest 已选定，先还原，再模拟缺少平台的情况。';
       else {
         fault = next;
         last =
           next === 'none'
-            ? '故障条件已解除，已有内容和快照保留；重新尝试失败阶段。'
+            ? '故障条件已解除，已有内容和快照都在。可以重新执行刚才失败的步骤。'
             : next === 'space'
-              ? '模拟 snapshotter 空间不足，内容缓存保持原状。'
+              ? '已设为 snapshotter 空间不足，内容缓存没有改动。'
               : `模拟索引缺少 linux/${platform}，已有 blob 也不能补出平台描述符。`;
       }
     } else if (op === 'select') {
-      if (selected) error = 'manifest 已选定，可继续获取内容。';
+      if (selected) error = 'manifest 已选定，接着获取内容即可。';
       else if (fault === 'platform') {
         failed = true;
-        last = `选择失败：no match for platform linux/${platform}；先核对 index 的平台描述符。`;
+        last = `没选到匹配平台，no match for platform linux/${platform}。先查 index 中有没有对应的平台描述符。`;
       } else {
         selected = true;
-        last = `已按节点选择 linux/${platform} manifest；tag 本身不能说明根文件系统可用。`;
+        last = `已按节点选择 linux/${platform} manifest。只看 tag，还不能判断根文件系统是否可用。`;
       }
     } else if (op === 'fetch') {
-      if (!selected) error = '先选定平台 manifest。';
+      if (!selected) error = '还没选平台 manifest，选定后再获取内容。';
       else {
         const hit = content;
         content = true;
         last = hit
-          ? '内容缓存命中：manifest、config 和 L1 / L2 均已齐备；快照状态不因此改变。'
-          : '内容获取完成：manifest、config 和 L1 / L2 已齐备；尚未自动解包。';
+          ? '内容缓存命中，manifest、config 和 L1 / L2 都已齐备。快照状态没有变化。'
+          : '内容已取齐，manifest、config 和 L1 / L2 都在，还没有自动解包。';
       }
     } else if (op === 'unpack') {
-      if (!selected || !content) error = '先选择 manifest 并获取完整内容。';
-      else if (committed === 2) last = '两层 committed snapshot 已可复用；无需重新展开。';
+      if (!selected || !content) error = '先选 manifest，再把所需内容取齐。';
+      else if (committed === 2) last = '两层 committed snapshot 都可复用，无需重新展开。';
       else if (fault === 'space') {
         failed = true;
-        last = `展开 L${committed + 1} 失败：no space left on device；已提交的 ${committed} 层保留。检查 snapshotter 空间与 inode。`;
+        last = `展开 L${committed + 1} 失败，no space left on device。已提交的 ${committed} 层仍在。接着查 snapshotter 的空间和 inode。`;
       } else {
         committed += 1;
-        last = `L${committed}：Prepare → 应用层差异 → Commit；共 ${committed} / 2 层可复用。`;
+        last = `L${committed} 经 Prepare → 应用层差异 → Commit 后，共 ${committed} / 2 层可复用。`;
       }
     } else if (op === 'prepare') {
-      if (!selected || committed !== 2) error = '需要已选平台的两层 committed snapshot。';
-      else if (active) error = 'A、B 的 active snapshot 已存在。';
+      if (!selected || committed !== 2) error = '先备齐已选平台的两层 committed snapshot。';
+      else if (active) error = 'A、B 的 active snapshot 已经存在。';
       else if (fault === 'space') {
         failed = true;
-        last = '准备可写快照失败：空间不足；父 committed snapshots 仍在。';
+        last = '空间不足，可写快照没准备成功，父 committed snapshots 仍在。';
       } else {
         active = true;
-        last = '从同一父链分别 Prepare active-A 和 active-B；两份根目录可写视图已准备。';
+        last = '从同一父链分别 Prepare active-A 和 active-B 后，两份可写根目录视图都已备好。';
       }
     } else if (op === 'write-a') {
-      if (!active) error = '先准备 A、B 的可写快照。';
-      else if (written) error = 'A 已写入这个值；可回退后重做。';
+      if (!active) error = 'A、B 的可写快照还没准备好，先准备再写。';
+      else if (written) error = 'A 已写入这个值，可以回退后再试。';
       else {
         written = true;
-        last = 'A 写入 /etc/demo=changed；B 仍读 original；父 committed 层保持只读。';
+        last = 'A 写入 /etc/demo=changed 后，B 仍读到 original，父 committed 层仍是只读。';
       }
-    } else error = '无法识别的镜像阶段操作。';
+    } else error = '无法识别这个镜像阶段操作。';
     if (error) {
       bad = i;
       break;
@@ -146,7 +146,7 @@ export function imageSnapshotLessonFrame(index, item) {
   return lessonFrameOf(index, item, 'image-snapshot', [
     {
       values: { ops: ['select'] },
-      caption: '教学推演：聚焦平台选择；本步尚未核对层是否下载齐备或已解包。',
+      caption: '先在教学模型中选平台。这一步还没检查层是否下载齐备、是否已解包。',
       readouts: [
         r('node', '节点架构', 'x86_64'),
         r('index', 'index 平台项', 'linux/amd64、linux/arm64'),
@@ -155,7 +155,7 @@ export function imageSnapshotLessonFrame(index, item) {
     },
     {
       values: { ops: ['select'] },
-      caption: '教学推演：对照 manifest 与 config 的字段含义，未据此判断全部层或快照的完成状态。',
+      caption: '接着在教学模型中对照 manifest 和 config 的字段。只看这些字段，还不能判断全部层或快照是否备齐。',
       readouts: [
         r('config', 'manifest.config', '指向配置 blob'),
         r('layers', 'manifest.layers', '按应用顺序列出层'),
@@ -164,7 +164,7 @@ export function imageSnapshotLessonFrame(index, item) {
     },
     {
       values: { ops: ['select', 'fetch'] },
-      caption: '教学推演：选取「内容 complete、未 unpack」的分支；课文未给出层数和内容对象计数。',
+      caption: '这次教学推演选了内容 complete、但未 unpack 的分支。课文没有给出层数和内容对象计数。',
       readouts: [
         r('content', 'manifest / config / layers', 'complete', 'green'),
         r('snapshot', '文件系统阶段', '未 unpack', 'amber'),
@@ -172,7 +172,8 @@ export function imageSnapshotLessonFrame(index, item) {
     },
     {
       values: { ops: ['select', 'fetch', 'fault:space', 'unpack'] },
-      caption: '教学失败对照：内容已齐、展开空间不足；已提交层数未披露，仅表示目标父链不完整。',
+      caption:
+        '教学失败对照中，内容已取齐，展开时却没有足够空间。已提交层数未披露，这里只能看出目标父链还不完整。',
       readouts: [
         r('content', '所需 blob', '已齐备', 'green'),
         r('unpack', '层应用错误', 'no space left on device', 'red'),
@@ -182,7 +183,7 @@ export function imageSnapshotLessonFrame(index, item) {
     {
       values: { ops: ['select', 'fetch', 'unpack', 'unpack', 'prepare', 'write-a'] },
       caption:
-        '独立的教学成功对照：A、B 使用同一只读父链和不同 active key；本步没有实测上一步失败后的修复过程。',
+        '再看独立的教学成功对照，A、B 共用只读父链，各有不同的 active key。这一步没有实测上一处失败后的修复过程。',
       readouts: [
         r('parent', '只读父链 / active key', '父链相同；A、B 的 key 不同'),
         r('a', 'A 的 /etc/demo', '已修改', 'amber'),
@@ -258,10 +259,8 @@ function draw(R, variant) {
       k.arrow('M628 68H648V49H670', m.active ? 'forward' : 'muted'),
       k.arrow('M648 68V145H670', m.active ? 'forward' : 'muted')
     );
-    kids.push(k.text(12, 146, '获取字节 ≠ 解包完成 ≠ 可写根目录已准备', { cls: 'ka-model-t-zone' }));
-    kids.push(
-      k.text(12, 172, '层代号 L1 / L2 按顺序应用；两个实例共享同一只读父链。', { cls: 'ka-model-t-sub' })
-    );
+    kids.push(k.text(12, 146, '内容取齐 ≠ 解包完成 ≠ 可写根目录就绪', { cls: 'ka-model-t-zone' }));
+    kids.push(k.text(12, 172, '按顺序应用 L1 / L2 两层，两个实例共用只读父链。', { cls: 'ka-model-t-sub' }));
   } else {
     kids.push(
       k.arrow('M155 90V114', m.selected ? 'forward' : 'muted'),
@@ -299,7 +298,7 @@ function draw(R, variant) {
 export default {
   kind: 'image-snapshot',
   ids: ['image-snapshot'],
-  title: '让内容逐层成为根文件系统',
+  title: '从镜像到可写根目录',
   previewLabels: ['平台 manifest', 'Content store', 'Committed 父链', 'active-A', 'active-B'],
   schema: () => ({ ops: opsOf(accept, MAX) }),
   defaults: () => ({ ops: [] }),
@@ -310,9 +309,9 @@ export default {
     if (op === 'pop')
       return p.ops.length
         ? { params: { ops: p.ops.slice(0, -1) }, text: '已回退一步。' }
-        : { error: '当前没有可回退的操作。' };
+        : { error: '还没有操作可回退。' };
     if (!accept(op)) return null;
-    if (p.ops.length >= MAX) return { error: '操作记录已达 48 步，请回退或还原。' };
+    if (p.ops.length >= MAX) return { error: '已记满 48 步，先回退或还原再试。' };
     const params = { ops: [...p.ops, op] };
     const m = imageSnapshotModel(params);
     return m.bad < 0 ? { params, text: m.last } : { error: m.error };
@@ -345,7 +344,7 @@ export default {
         h(
           'details',
           { class: 'ka-model-more' },
-          h('summary', { text: '改变平台、初始缓存与失败条件' }),
+          h('summary', { text: '换平台、缓存或故障条件' }),
           h(
             'div',
             { class: 'ka-model-acts' },
@@ -358,7 +357,7 @@ export default {
             condition('cache:snapshots', '预置内容与快照', m.selected || m.content),
             condition('fault:platform', '索引缺少当前平台', m.selected || m.fault === 'platform'),
             condition('fault:space', '展开空间不足', m.fault === 'space'),
-            condition('fault:none', '恢复条件', m.fault === 'none')
+            condition('fault:none', '解除故障条件', m.fault === 'none')
           )
         ),
       ],
@@ -381,16 +380,16 @@ export default {
           value: `A：${m.a}；B：${m.b}`,
           tone: m.written ? 'amber' : 'gray',
         },
-        { k: 'last', label: '最近观察', value: m.last, tone: m.failed ? 'red' : 'blue' },
+        { k: 'last', label: '刚才发生了什么', value: m.last, tone: m.failed ? 'red' : 'blue' },
       ],
       extra: R.projected
         ? null
         : h(
             'details',
             { class: 'ka-model-more' },
-            h('summary', { text: '如何核实与阶段记录' }),
+            h('summary', { text: '查看依据和阶段记录' }),
             h('p', {
-              text: '分别核对 index.platform、manifest/config/layers、images check 与指定 snapshotter 的快照，再读容器快照关联及 mountinfo。4 个对象仅计选中平台 manifest、config、两层，不含 index。',
+              text: '先分别查 index.platform、manifest/config/layers、images check 和指定 snapshotter 的快照，再看容器关联的快照与 mountinfo。这里的 4 个对象只计选中平台的 manifest、config 和两层，不含 index。',
             }),
             h(
               'ol',
@@ -399,8 +398,8 @@ export default {
             )
           ),
       boundary: R.projected
-        ? '本课均为教学推演，课堂图只呈现当前步骤的对象和结果。层数、内容对象计数、active key 与文件值未作为实测提供；调整控件后采用两层、A/B 独立可写快照的可计算示例。'
-        : '教学推演，依据 OCI image-spec 1.1.1 与 containerd 1.7.29。固定两层、提前解包的 snapshotter；每次应用一层，失败层的临时资源假定清理成功。A、B 无外部卷、各有可写快照。省略 GC、租约与惰性取数；根目录就绪仍需另行验证 create / start。',
+        ? '本课均为教学推演，课堂图只显示这一步的对象和结果。层数、内容对象计数、active key 与文件值都没有实测读数。调整控件后，可试两层、A/B 各有独立可写快照的计算示例。'
+        : '这是按 OCI image-spec 1.1.1 与 containerd 1.7.29 设计的教学推演。snapshotter 采用固定两层、提前解包的流程，每次应用一层，假定失败层的临时资源已清理。A、B 没有外部卷，各有可写快照。模型省略 GC、租约与惰性取数。根目录就绪后，仍要另行验证 create / start。',
     };
   },
 };

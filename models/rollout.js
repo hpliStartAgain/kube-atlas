@@ -24,7 +24,7 @@ export function rolloutModel(input = {}) {
     time = 0,
     progressAt = 0,
     bad = -1;
-  let last = '基线：旧 ReplicaSet 已就绪，点击开始发布';
+  let last = '旧 ReplicaSet 已就绪，可以开始发布';
   let condition = 'NewReplicaSetAvailable';
   const history = [];
   const counts = () => {
@@ -47,12 +47,12 @@ export function rolloutModel(input = {}) {
     if (op === 'start') {
       active = true;
       condition = 'ReplicaSetUpdated';
-      last = '提交 v2 模板；下一步由控制器调谐';
+      last = 'v2 模板已提交，下一步让控制器调谐';
     } else if (op === 'repair') {
       target = 'old';
       progressAt = time;
       condition = 'ReplicaSetUpdated';
-      last = '显式恢复原模板：复用旧 ReplicaSet，下一步调谐';
+      last = '已明确恢复原模板，复用旧 ReplicaSet，下一步再调谐';
     } else {
       time += 10;
       const before = { old, fresh: fresh.slice(), ...counts() };
@@ -93,12 +93,12 @@ export function rolloutModel(input = {}) {
           ? 'ProgressDeadlineExceeded'
           : 'ReplicaSetUpdated';
       last = complete
-        ? '目标模板全部可用，发布完成'
+        ? '目标模板的副本已全部可用，发布完成'
         : condition === 'ProgressDeadlineExceeded'
-          ? '超过无进展期限：记录失败条件，副本保持现状'
+          ? '超过无进展期限，记录失败条件，副本仍保持现状'
           : progress
-            ? '本轮出现扩缩容、就绪或可用进展'
-            : '本轮无进展：继续等待探针或人工修复';
+            ? '这一轮的副本数、就绪或可用状态有了进展'
+            : '这一轮没有进展，继续等探针或人工修复';
     }
     history.push({ time, old, fresh: fresh.length, ...counts(), condition, target });
   });
@@ -135,7 +135,7 @@ export function rolloutLessonFrame(index, item) {
   return lessonFrameOf(index, item, 'rollout', [
     {
       values: { ...healthy, ops: [] },
-      caption: '教学样例：选取 rollout status 成功后的双副本基线；本步未创建 Service，不推断请求结果。',
+      caption: '先看教学样例中 rollout status 成功后的双副本基线。这一步没有创建 Service，还不能判断请求结果。',
       readouts: [
         r('desired', '期望副本', '2'),
         r('complete', 'rollout status', 'deployment "atlas-web" successfully rolled out', 'green'),
@@ -144,7 +144,8 @@ export function rolloutLessonFrame(index, item) {
     },
     {
       values: { ...healthy, ops: ['start', 'tick', 'tick', 'tick', 'tick'] },
-      caption: '教学样例：选取 v2 更新完成后的 ReplicaSet 列表；两个新副本已 Ready，旧 RS 保留但缩到 0。',
+      caption:
+        '这份教学样例列出了 v2 更新完成后的 ReplicaSet。两个新副本已 Ready，旧 RS 仍保留，副本数已缩到 0。',
       readouts: [
         r('old', '旧 ReplicaSet', 'DESIRED 0 / CURRENT 0 / READY 0'),
         r('new', '新版 ReplicaSet', 'DESIRED 2 / CURRENT 2 / READY 2', 'green'),
@@ -154,7 +155,7 @@ export function rolloutLessonFrame(index, item) {
     {
       values: { ...healthy, ops: ['start', 'tick', 'tick', 'tick', 'tick'] },
       caption:
-        '教学样例：选取稳定后的 2 2 2 读数；发布中短暂 3 个端点属于另一个时刻。端点示例以已按 lab 创建 Service 为前提。',
+        '这份教学样例显示稳定后的 2 2 2 读数。发布中短暂出现的 3 个端点来自另一个时刻。看这组端点前，需要已按 lab 创建 Service。',
       readouts: [
         r('counts', '期望 / 已更新 / 可用', '2 / 2 / 2', 'green'),
         r('endpoints', '稳定时就绪端点', '两个 ready=true 端点', 'green'),
@@ -164,7 +165,7 @@ export function rolloutLessonFrame(index, item) {
     {
       values: { ...healthy, fault: 'readiness', ops: ['start', 'tick'] },
       caption:
-        '教学样例：聚焦超过 progressDeadlineSeconds 默认 600 秒后的失败条件，旧副本仍提供正文；20 秒的 rollout status 客户端等待超时不能单独证明此条件已经出现。课文没有给出故障 RS 的完整计数，不补造数量。',
+        '这份教学样例展示超过 progressDeadlineSeconds 默认 600 秒后的失败条件，此时旧副本仍提供正文。20 秒的 rollout status 客户端等待超时，不能单独证明这个条件已经出现。课文没有给出故障 RS 的完整计数，图中也不补出数量。',
       readouts: [
         r('progress', 'Progressing 条件示例', 'False / ProgressDeadlineExceeded', 'red'),
         r('ready', '故障分支', '新 Pod Running，但 readiness 持续失败', 'amber'),
@@ -175,7 +176,7 @@ export function rolloutLessonFrame(index, item) {
     {
       values: { ...healthy, ops: ['start', 'tick', 'repair', 'tick'] },
       caption:
-        '教学样例：选取显式 rollout undo 后的完成与请求结果；修订继续递增。可调模型用恢复原模板表示这一分支，双副本计数是对照条件。',
+        '接着看教学样例中明确执行 rollout undo 后的完成状态和请求结果，修订仍继续递增。可调模型通过恢复原模板表示这个分支，双副本计数属于对照条件。',
       readouts: [
         r('revision', '修订历史', '1、2、3；模板回到修订 1'),
         r('complete', 'rollout status', 'deployment "atlas-web" successfully rolled out', 'green'),
@@ -255,7 +256,7 @@ export default {
   lessonFrame: rolloutLessonFrame,
   kind: 'rollout',
   ids: ['rollout'],
-  title: '发布进度与服务可用性',
+  title: '发布到哪了，请求通了吗',
   defaults: () => ({ ...DEFAULT, ops: [] }),
   schema: () => ({
     replicas: oneOf(1, 2, 3),
@@ -274,15 +275,15 @@ export default {
   op(op, p) {
     if (op === 'pop')
       return p.ops.length
-        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退一个时间步' }
-        : { error: '尚无可回退的时间步' };
+        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退一步' }
+        : { error: '还没有时间步可回退' };
     if (!ACCEPT(op)) return null;
-    if (p.ops.length >= 32) return { error: '已记录 32 步，请回退或还原' };
+    if (p.ops.length >= 32) return { error: '已记满 32 步，先回退或还原再试' };
     const next = { ...p, ops: [...p.ops, op] },
       n = rolloutModel(next);
     return n.bad < 0
       ? { params: next, text: n.last }
-      : { error: '先开始发布；一次试验仅提交新版和恢复原模板各一次' };
+      : { error: '先开始发布。每次试验只能提交新版和恢复原模板各一次' };
   },
   render(R) {
     const p = R.params,
@@ -306,7 +307,7 @@ export default {
           R.act('repair', '恢复原模板', { disabled: !m.active || m.target === 'old' }),
           R.act('pop', '回退一步', { disabled: !p.ops.length })
         ),
-        R.seg('strategy', '滚动策略（改配置开始新试验）', [
+        R.seg('strategy', '滚动策略（更改会清空本轮已记录步骤）', [
           { v: 'safe', t: 'surge 1 / unavailable 0' },
           { v: 'replace', t: 'surge 0 / unavailable 1' },
         ]),
@@ -329,7 +330,7 @@ export default {
           'progressDeadlineSeconds',
           [30, 60, 600].map((v) => ({ v, t: `${v} s` }))
         ),
-        R.seg('route', '独立请求条件', [
+        R.seg('route', '请求转发条件', [
           { v: 'ok', t: '转发正常' },
           { v: 'broken', t: '转发故障' },
         ]),
@@ -360,13 +361,13 @@ export default {
         : h(
             'details',
             { class: 'ka-model-more' },
-            h('summary', { text: '对照单副本实测' }),
+            h('summary', { text: '看单副本实测' }),
             h('p', {
-              text: 'Kubernetes v1.34.10 的独立样例采用 surge=1、unavailable=0、deadline=30 s。停滞时实际 2、updated 1、available 1；旧副本回包。超时保留故障模板，显式恢复原探针后复用原 ReplicaSet。此图为同条件机制推演，时间步并非实测采样。',
+              text: '这份 Kubernetes v1.34.10 独立样例使用 surge=1、unavailable=0、deadline=30 s。发布停滞时，实际 2、updated 1、available 1，旧副本仍能回包。超时后故障模板保留，明确恢复原探针后复用原 ReplicaSet。图中按相同条件推演机制，时间步并非实测采样。',
             })
           ),
       boundary:
-        '每步 10 s，串行理想化调谐；旧副本始终健康，新建 Pod 下步才可能 Ready，持续就绪满 minReadySeconds 才计可用。省略调度、配额、终止宽限期和异步采样；旧副本恢复时立即可用。deadline 按最后进展后超过期限判定，超时保持副本并继续调谐；恢复按钮显式还原原模板。请求另受转发条件约束。',
+        '每步推进 10 s，按理想条件串行调谐。旧副本始终健康，新建 Pod 要到下步才可能 Ready，持续就绪满 minReadySeconds 才计为可用。模型省略调度、配额、终止宽限期与异步采样，旧副本恢复时立即可用。deadline 从最后一次进展起算，超过期限才判定超时，随后保留副本并继续调谐。恢复按钮会明确还原原模板，请求能否成功还要看转发条件。',
     };
   },
 };

@@ -354,7 +354,20 @@ function flow(parent, nodes, label, tones = []) {
       const a = add(path, 'span', 'arrow', '→');
       a.setAttribute('aria-hidden', 'true');
     }
-    chip(path, name, detail, tones[i] || '');
+    const box = chip(path, name, detail, tones[i] || '');
+    const kinds = /procfs/.test(name)
+      ? 'folder'
+      : /runc|created|running|stopped|list=/.test(name)
+        ? 'engine'
+        : /containerd|Task|shim/.test(name)
+          ? 'control'
+          : /br-|host-|peer-/.test(name)
+            ? 'network'
+            : /Pod|container/.test(name)
+              ? 'pod'
+              : 'threads';
+    const art = instrument(box, kinds, '', '');
+    art.setAttribute('aria-hidden', 'true');
   });
   return group;
 }
@@ -385,18 +398,196 @@ function ticks(parent, values) {
       value === true ? '●' : value === false ? '○' : '·'
     );
 }
+// Devices are optional decoration. The synchronous evidence projection also runs
+// in small DOM fixtures; a failed artwork import never removes labels or values.
+let artwork;
+let drawingSerial = 0;
+function instrument(parent, kind, label, value, tone = '') {
+  const item = add(parent, 'div', 'instrument' + (tone ? ` ka-trace-${tone}` : ''));
+  const art = add(item, 'div', 'instrument-art');
+  art.setAttribute('aria-hidden', 'true');
+  add(item, 'strong', 'instrument-name', label);
+  add(item, 'span', 'instrument-reading', value);
+  if (typeof parent.ownerDocument.createElementNS === 'function' && /^(https?:|file:)/.test(import.meta.url)) {
+    artwork ||= import('./ui/devices.js').catch(() => null);
+    artwork.then((module) => {
+      if (module && art.parentNode === item && item.isConnected) {
+        try {
+          art.append(module.device(kind, `trace-${kind}`));
+        } catch {
+          /* Evidence stays readable. */
+        }
+      }
+    });
+  }
+  return item;
+}
+function instruments(parent, entries, state = '') {
+  const group = add(parent, 'div', 'instruments');
+  group.dataset.state = state;
+  for (const [kind, label, value, tone] of entries) instrument(group, kind, label, value, tone);
+  return group;
+}
+function headline(parent, title, detail) {
+  const header = add(parent, 'div', 'story');
+  add(header, 'h3', 'story-title', title);
+  if (detail) add(header, 'p', 'story-detail', detail);
+  return header;
+}
+function disclosure(parent, title) {
+  const detail = add(parent, 'details', 'details');
+  add(detail, 'summary', 'details-toggle', title);
+  return add(detail, 'div', 'details-body');
+}
+function layerDrawing(parent) {
+  const doc = parent.ownerDocument;
+  if (typeof doc.createElementNS !== 'function') return;
+  const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 360 348');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  svg.classList.add('ka-trace-strata-art');
+  const id = `trace-strata-${++drawingSerial}`;
+  // Fixed, original geometry; observation strings are only inserted with textContent.
+  const plane = (y, color, name) =>
+    `<g class="ka-trace-plane-${name}" transform="translate(150 ${y})"><path d="M-121 0V12L0 74 121 12V0" fill="${color}"/><path d="M-121 0V12L0 74V61Z" fill="#12254a" opacity=".48"/><path d="M0 61V74L121 12V0Z" fill="#12254a" opacity=".26"/><path d="M-121 0L0 -61 121 0 0 61Z" fill="${color}" stroke="#d9edff" stroke-width="1.2"/><path d="M-121 0L0 -61 121 0 0 61Z" fill="url(#${id})"/><path d="M-108 0L0 -54 108 0 0 54Z" fill="none" stroke="#fff" stroke-opacity=".4" stroke-dasharray="2 5"/><path d="M122 0H158l20 ${name === 'merged' ? '-12' : name === 'lower' ? '12' : '0'}h31" stroke="${color}" fill="none" stroke-width="1.5"/><g class="ka-trace-file-mark" transform="matrix(.85 .43 -.85 .43 0 0)"><path d="M-25 -29H9L26 -12V29H-25Z" fill="#f3f8ff" stroke="#4968a6" stroke-width="1.8"/><path d="M9 -29V-12H26M-15 -2H15M-15 8H15M-15 18H6" stroke="#506da8" fill="none" stroke-width="3"/></g>${name === 'upper' ? '<g class="ka-trace-whiteout-mark" transform="scale(1 .52)"><circle r="32" fill="#69273a" stroke="#ffd4b1" stroke-width="3"/><path d="M-11 -11L11 11M-11 11L11 -11" stroke="#ffd4b1" stroke-width="6" stroke-linecap="round"/></g>' : ''}</g>`;
+  svg.innerHTML = `<defs><linearGradient id="${id}" x2=".8" y2="1"><stop stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/></linearGradient></defs><path d="M29 75V269M271 75V269" stroke="#83a3cf" stroke-dasharray="4 6" fill="none"/>${plane(265, '#4ba9a8', 'lower')}${plane(174, '#9277d8', 'upper')}${plane(83, '#608fe1', 'merged')}`;
+  parent.append(svg);
+}
+function strata(parent, values, mode = 'copy') {
+  const diagram = add(parent, 'div', 'strata');
+  diagram.dataset.view = mode;
+  const art = add(diagram, 'div', 'strata-geometry');
+  layerDrawing(art);
+  const labels = add(diagram, 'div', 'strata-labels');
+  for (const [name, role, value] of values) {
+    const row = add(labels, 'div', `strata-row ka-trace-strata-${name}`);
+    add(row, 'span', 'strata-name', name);
+    add(row, 'small', 'strata-role', role);
+    add(row, 'code', 'strata-value', value);
+  }
+  return diagram;
+}
+function servicePicture(root, frame) {
+  const d = frame.data;
+  const rc = frame.request?.rc;
+  headline(
+    root,
+    d.selected === 0
+      ? 'Pod 与空端点，分别看它们的状态'
+      : frame.allPodReadinessKnown && frame.readyPods === 0
+        ? 'Pod 就绪数为零，再看请求结果'
+        : Number.isInteger(rc) && rc !== 0
+          ? '端点已就绪，请求仍未成功'
+          : '把端点数量和请求结果放在一起看',
+    `selector ${
+      Object.entries(d.selector)
+        .map(([k, v]) => `${k}=${text(v)}`)
+        .join(', ') || '空'
+    } · targetPort ${d.targetPort}`
+  );
+  instruments(root, [
+    ['service', 'Service', `rc ${text(rc)}`, rc === 0 ? 'ok' : Number.isInteger(rc) ? 'warn' : ''],
+    ['layers', 'EndpointSlice', `Ready ${d.available} / ${d.selected}`, d.available === 0 ? 'warn' : ''],
+    [
+      'pod',
+      '工作负载',
+      frame.allPodReadinessKnown ? `Ready ${frame.readyPods} / ${frame.pods.length}` : 'Ready 未采集',
+      '',
+    ],
+  ]);
+}
+function stackPicture(root, frame) {
+  const d = frame.data;
+  if (['normal', 'fault', 'recovered'].includes(d.phase)) {
+    const client = object(d.client) ? d.client : {};
+    const failed = client.connected === false;
+    headline(
+      root,
+      failed
+        ? '桥端口关闭了，进程仍在运行'
+        : d.phase === 'recovered'
+          ? '端口恢复后，再读一次响应'
+          : '请求进入容器，读到进程与文件标记',
+      d.sameProcess === true ? '宿主视角的 runtime PID 与初始采样相同。' : '进程身份以本步记录为准。'
+    );
+    instruments(
+      root,
+      [
+        [
+          'terminal',
+          '客户端',
+          client.httpStatus === 0
+            ? '未收到状态码'
+            : count(client.httpStatus)
+              ? `HTTP ${client.httpStatus}`
+              : 'HTTP 未采集',
+          failed ? 'warn' : client.connected === true ? 'ok' : '',
+        ],
+        [
+          'network',
+          '桥端口',
+          d.bridgePortUp === true ? 'UP · 开启' : d.bridgePortUp === false ? 'DOWN · 关闭' : '未采集',
+          d.bridgePortUp === false ? 'warn' : '',
+        ],
+        ['bundle', 'runc 容器', text(d.runtimeStatus), d.runtimeStatus === 'running' ? 'ok' : ''],
+      ],
+      failed ? 'interrupted' : client.connected === true ? 'connected' : ''
+    );
+    if (typeof client.response?.marker === 'string') {
+      const marker = add(root, 'div', 'reading-strip');
+      add(marker, 'span', 'key', '响应正文');
+      add(marker, 'strong', 'reading-number', `PID ${text(client.response.pid)}`);
+      add(marker, 'code', 'reading-marker', client.response.marker);
+    } else if (failed)
+      note(root, `客户端 rc=${text(client.exitCode)}。这次请求没有返回进程或文件标记。`, 'warn');
+  } else if (d.phase === 'rootfs') {
+    headline(root, '写入 merged，比较三层里的同一标记', 'copy_up 后，upper 保存改动，lower 保留原文。');
+    strata(root, [
+      ['merged', '合并视图', d.mergedMarker],
+      ['upper', '可写层', d.upperMarker],
+      ['lower', d.lowerReadOnly === true ? '只读下层' : '下层', d.lowerMarker],
+    ]);
+  } else if (d.phase === 'isolation') {
+    headline(root, '先把实验放进独立的边界', '网络、挂载与父树预算在这里分别核对。');
+    const zone = add(root, 'div', 'isolation');
+    add(zone, 'span', 'zone-name', '外层私有 Namespace');
+    instruments(zone, [
+      ['network', '初始网络', Array.isArray(d.initialLinkNames) ? d.initialLinkNames.join(', ') : '未记录'],
+      ['folder', '挂载传播', d.mountPropagationPrivate === true ? 'private' : '未确认'],
+      ['chip', '父树任务限额', text(d.aggregateLimits?.['pids.max'])],
+    ]);
+  } else if (d.phase === 'created') {
+    headline(root, '容器已 created，程序还没有 start', '先核对容器的隔离视角与叶组限额。');
+    instruments(root, [
+      ['bundle', 'OCI 容器', d.runtimeStatus],
+      ['network', 'net Namespace', d.containerNetDifferentFromOuter === true ? '与外层不同' : '未确认'],
+      ['memory', '容器内存限额', mib(numeric(d.containerLimits?.['memory.max']))],
+    ]);
+  } else if (d.phase === 'network') {
+    headline(root, '私有桥把两个网络视角连起来', '桥成员与 veth 对端按实际拓扑排列。');
+    instruments(root, [
+      ['terminal', '客户端', '外层私有 netns'],
+      ['network', 'br-lab', Array.isArray(d.bridgePorts) ? d.bridgePorts.join(', ') : '端口未记录'],
+      ['bundle', '服务端', '容器 netns'],
+    ]);
+  } else if (d.phase === 'cleanup') {
+    headline(root, '停止进程后，逐项核对资源释放', '回看前三次请求，再看控制进程退出后的独立检查。');
+  }
+}
+
 function serviceMatrix(root, frame, goTo) {
   const history = frame.serviceHistory || [{ index: frame.index, ...frame }];
   const visible = history.slice(-5);
   if (!visible.length) return;
-  const sectionEl = section(root, '已读阶段 · 状态与请求对照', 'comparison');
-  const table = add(sectionEl, 'table', 'matrix');
-  add(
-    table,
-    'caption',
-    'matrix-caption',
-    history.length > 5 ? '最近 5 轮；可用步骤按钮查看前序' : '选择列切换步骤'
-  );
+  const sectionEl = section(root, '逐次采样 · 状态与请求对照', 'comparison');
+  const caption =
+    history.length > 5 ? '最近 5 轮，前序采样可从步骤导航回看。' : '点列头回看这次采样，按行比较状态与请求。';
+  note(sectionEl, caption, 'matrix-caption');
+  const scroll = add(sectionEl, 'div', 'matrix-scroll');
+  const table = add(scroll, 'table', 'matrix');
+  table.style.minWidth = `${100 + visible.length * 64}px`;
+  table.setAttribute('aria-label', caption);
   const head = add(table, 'thead');
   const header = add(head, 'tr');
   const key = add(header, 'th', 'matrix-key', '观察项');
@@ -472,12 +663,13 @@ function serviceMatrix(root, frame, goTo) {
   }
   note(
     sectionEl,
-    '●/○ 表示已就绪或成功 / 未就绪或失败；分子/分母是对应数量。rc 是退出码，非 HTTP 状态码。',
+    '● 表示已就绪或请求成功，○ 表示未就绪或请求失败。分数显示对应数量，rc 是退出码。',
     'matrix-legend'
   );
 }
 
 function service(root, frame, goTo) {
+  if (frame.kind === 'service') servicePicture(root, frame);
   serviceMatrix(root, frame, goTo);
   if (frame.kind !== 'service') return;
   const d = frame.data;
@@ -523,6 +715,11 @@ function service(root, frame, goTo) {
 
 function cpu(root, frame) {
   const c = frame.current;
+  headline(
+    root,
+    c.quota ? `每个周期可用 ${c.quota.budget / 1000} ms CPU 时间` : '这轮只读已采集的 CPU 时间',
+    '先看配额，再把用户态 CPU 时间与此前轮次比较。'
+  );
   const s = section(root, '当前轮 · 配额与 CPU 时间');
   const m = add(s, 'div', 'metrics');
   metric(m, '用户态 CPU 时间', measured(c.user, c.userApproximate), 's');
@@ -542,9 +739,9 @@ function cpu(root, frame) {
     pair(period, 'cpu.max', `${q.budget} ${q.period}`);
     pair(period, 'CPU 时间预算 / 周期', `${q.budget / 1000} ms / ${q.period / 1000} ms`);
     pair(period, '配额折合', `${numberText(q.cores)} 核`);
-    note(period, '色带表示配额比例；不是本次执行的逐毫秒调度轨迹。');
+    note(period, '色带表示一个周期里的 CPU 配额比例。每毫秒的实际调度过程未采集。');
   } else note(s, '这一步没有采集配额；可与此前已读轮次对照。');
-  const comparison = section(root, '已读轮次 · 不同指标分别比较');
+  const comparison = section(root, '逐轮比较 · 用户态 CPU 时间');
   const max = Math.max(...frame.samples.map((x) => x.user ?? 0), 0.001);
   for (const sample of frame.samples) {
     const row = add(comparison, 'div', 'cpu-row' + (sample.index === frame.index ? ' ka-trace-current' : ''));
@@ -567,10 +764,15 @@ function cpu(root, frame) {
       : '墙钟未采集';
     add(row, 'small', 'cpu-detail', `${budget} · ${throttle} · ${wall}`);
   }
-  note(comparison, '用户态 CPU 时间与墙钟采样起点不同；计数为单次实验增量。');
+  note(comparison, '用户态 CPU 时间与墙钟的采样起点不同。限流计数只记录本轮实验的增量。');
 }
 
 function pids(root, frame) {
+  headline(
+    root,
+    `进程 ${numberText(frame.current.procs)} 个，任务 ${numberText(frame.current.pids)} 个`,
+    '同一组的进程数与线程任务数分别计数。'
+  );
   const comparison = section(root, '已读阶段 · 进程与任务分别计数');
   const max = Math.max(1, ...frame.samples.flatMap((s) => [s.procs || 0, s.pids || 0]));
   for (const s of frame.samples) {
@@ -599,7 +801,7 @@ function pids(root, frame) {
   }
   note(
     comparison,
-    'pids.current 计数包含线程任务；cgroup.procs 列进程。本例为没有子组的 domain 叶组，观察者在组外。'
+    'pids.current 包含线程任务，cgroup.procs 只列进程。这次读取的是没有子组的 domain 叶组，观察者在组外。'
   );
 }
 function mib(value) {
@@ -609,6 +811,7 @@ function mib(value) {
   return `${rounded !== exact ? '≈' : ''}${rounded} MiB`;
 }
 function memory(root, frame) {
+  headline(root, '内存变动记在哪一类', 'anon 与 file 共用一把刻度，组内总记账单独核对。');
   const s = section(root, '已读阶段 · memory.stat 分类比较');
   const legend = add(s, 'div', 'memory-legend');
   add(legend, 'span', 'anon-key', 'anon · 匿名页');
@@ -632,17 +835,36 @@ function memory(root, frame) {
   }
   note(
     s,
-    '色段仅比较 anon 与 file；shmem 包含在 file 中，不另加一段。memory.current 独立显示，还包含其他内存记账；分次采样不能用 anon + file 推算总量。'
+    '色段比较 anon 与 file，shmem 已包含在 file 中。memory.current 还包含其他记账，且各项分次采样，不能用两段之和推算总量。'
   );
   if (frame.current.length > 1) note(s, `这一步包含 ${frame.current.length} 次采样，按输出顺序分别保留。`);
 }
 
 function rollout(root, frame, goTo) {
+  if (frame.current) {
+    const c = frame.current;
+    headline(
+      root,
+      c.progressing?.status === 'False' && c.request?.rc === 0
+        ? '发布进度失败，Service 请求仍成功'
+        : '分别看发布推进和服务访问',
+      `generation ${c.deployment.generation} · observedGeneration ${c.deployment.observedGeneration}`
+    );
+    instruments(root, [
+      ['control', 'Deployment', `updated ${c.deployment.updated} / 总数 ${c.deployment.replicas}`],
+      ['pod', '原 ReplicaSet', `Ready ${text(c.sets.find((s) => s.original === true)?.ready)}`],
+      ['pod', '候选 ReplicaSet', `Ready ${text(c.sets.find((s) => s.original === false)?.ready)}`],
+    ]);
+  }
   const history = frame.rolloutHistory.slice(-5);
   if (history.length) {
-    const comparison = section(root, '已读阶段 · 发布进度与服务结果', 'comparison');
-    const table = add(comparison, 'table', 'matrix');
-    add(table, 'caption', 'matrix-caption', '选择列切换步骤；数值分别来自对应状态字段');
+    const comparison = section(root, '逐次采样 · 发布进度与服务结果', 'comparison');
+    const caption = '点列头回看这次采样，各行对应一个状态字段。';
+    note(comparison, caption, 'matrix-caption');
+    const scroll = add(comparison, 'div', 'matrix-scroll');
+    const table = add(scroll, 'table', 'matrix');
+    table.style.minWidth = `${108 + history.length * 68}px`;
+    table.setAttribute('aria-label', caption);
     const head = add(add(table, 'thead'), 'tr');
     const key = add(head, 'th', 'matrix-key', '观察项');
     key.setAttribute('scope', 'col');
@@ -711,7 +933,7 @@ function rollout(root, frame, goTo) {
     }
     note(
       comparison,
-      '原/候为原始/候选 ReplicaSet；RS 就绪为 Ready/实际副本。代次/观测是 generation/observedGeneration。? 表示归属未核对；rc 非 HTTP 状态码。',
+      '原/候对应原始/候选 ReplicaSet，RS 就绪显示 Ready/实际副本。代次/观测对应 generation/observedGeneration。? 表示归属未核对，rc 是退出码。',
       'matrix-legend'
     );
   }
@@ -809,6 +1031,15 @@ function rollout(root, frame, goTo) {
 
 function pid(root, frame) {
   const f = frame.fields;
+  headline(
+    root,
+    truth(f.procSelfEqualsGetpid) === true
+      ? `getpid=${text(f.getpid)}，procfs 视图已对应当前空间`
+      : truth(f.procSelfEqualsGetpid) === false
+        ? `getpid=${text(f.getpid)}，procfs 仍指向另一层视图`
+        : '先核对进程编号与 procfs 视图',
+    '两步来自独立进程；对比进程自身编号与挂载的 procfs。'
+  );
   flow(
     root,
     [
@@ -829,43 +1060,100 @@ function pid(root, frame) {
 
 function overlay(root, frame) {
   const f = frame.fields;
-  const layers = section(root, '当前文件观察');
-  const grid = add(layers, 'div', 'layers');
-  const lower = add(grid, 'div', 'layer');
-  add(lower, 'h5', 'layer-name', 'lower · 原有内容');
-  const upper = add(grid, 'div', 'layer');
-  add(upper, 'h5', 'layer-name', 'upper · 写入层');
-  const merged = add(grid, 'div', 'layer');
-  add(merged, 'h5', 'layer-name', 'merged · 合并视图');
-  let found = 0;
-  for (const [k, v] of Object.entries(f)) {
-    if (/^lower\//.test(k)) {
-      pair(lower, k, v);
-      found++;
-    }
-    if (/^upper\//.test(k)) {
-      if (k === 'upper/base.txt' && v.startsWith('merged/base.txt=')) {
-        const value = v.slice('merged/base.txt='.length);
-        pair(upper, k, value);
-        pair(merged, 'merged/base.txt', value);
-      } else pair(upper, k, v);
-      found++;
-    }
-    if (/^merged\//.test(k) || ['same.txt', 'restoredMergedContent'].includes(k)) {
-      pair(merged, k, v);
-      found++;
-    }
+  if (f['upper/base.txt']?.startsWith('merged/base.txt=')) {
+    headline(root, '同一次写入，沿三层核对文件', '切换文件，分别观察追加与删除留下的结果。');
+    const views = add(root, 'div', 'file-views');
+    views.setAttribute('role', 'group');
+    views.setAttribute('aria-label', '查看本步的文件观察');
+    const readout = add(root, 'div', 'file-readout');
+    const buttons = [];
+    const update = (mode) => {
+      buttons.forEach((b, i) => {
+        b.setAttribute('aria-pressed', String(i === mode));
+      });
+      readout.replaceChildren();
+      const value = f['upper/base.txt'].slice('merged/base.txt='.length);
+      if (mode === 0) {
+        strata(
+          readout,
+          [
+            ['merged', '合并视图', value],
+            ['upper', '可写层', value],
+            ['lower', '只读下层', f['lower/base.txt']],
+          ],
+          'copy'
+        );
+        note(readout, 'base.txt 追加后触发 copy_up。新增的 changed 出现在 upper 和 merged，lower 保留 base。');
+      } else {
+        strata(
+          readout,
+          [
+            ['merged', '合并视图', f['merged/gone.txt absent'] === 'true' ? '文件不可见' : '未确认'],
+            ['upper', '删除标记', f.whiteout || '未记录'],
+            ['lower', '只读下层', f['lower/gone.txt present'] === 'true' ? '文件仍在' : '未确认'],
+          ],
+          'delete'
+        );
+        note(readout, 'gone.txt 从合并视图消失，lower 的同名文件仍在。这次实测以字符设备 0:0 记录 whiteout。');
+      }
+    };
+    ['追加 · base.txt', '删除 · gone.txt'].forEach((label, i) => {
+      const b = add(views, 'button', 'file-view', label);
+      b.type = 'button';
+      b.addEventListener('click', () => update(i));
+      b.addEventListener('keydown', (e) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - i;
+        update(next);
+        buttons[next].focus?.();
+      });
+      buttons.push(b);
+    });
+    readout.setAttribute('aria-live', 'polite');
+    update(0);
+    const fields = disclosure(root, '核对本步的文件字段');
+    for (const [key, value] of Object.entries(f)) pair(fields, key, value);
+  } else if (frame.index === 0) {
+    headline(
+      root,
+      '先确认层序与写入位置',
+      `同名文件先读到 ${text(f['same.txt'])}，upper/base.txt 的存在状态单独核对。`
+    );
+    strata(
+      root,
+      [
+        ['merged', '同名文件 same.txt', f['same.txt']],
+        ['upper', 'base.txt', f['upper/base.txt exists'] === 'false' ? '尚无副本' : '未确认'],
+        ['lower', '层序优先命中', f['same.txt'] === 'A' ? 'lower-a' : '未确认'],
+      ],
+      'initial'
+    );
+    pair(root, 'upper 与 work 同文件系统', boolText(truth(f.upperWorkSameFilesystem)));
+  } else {
+    headline(root, '重挂后，合并视图读到了什么', '原输出分别记录内容恢复、层序与卸载结果。');
+    strata(
+      root,
+      [
+        ['merged', '恢复后的内容', f.restoredMergedContent],
+        ['upper', '本步写入', '这一步未记录'],
+        ['lower', 'same.txt 层序观察', f['same.txt']],
+      ],
+      'restored'
+    );
   }
-  if (f.whiteout) pair(upper, 'whiteout', f.whiteout);
-  for (const box of [lower, upper, merged]) if (box.children.length === 1) note(box, '这一步未记录');
-  if (f.upperWorkSameFilesystem)
-    pair(layers, 'upper 与 work 同文件系统', boolText(truth(f.upperWorkSameFilesystem)));
-  if (!found) note(layers, '这一步没有可适配的文件字段，保留原始输出供核对。');
-  if (f['upper/base.txt']?.startsWith('merged/base.txt='))
-    note(layers, 'upper/base.txt 与 merged/base.txt 的相等关系来自当前输出。');
 }
 
 function bridge(root, frame) {
+  headline(
+    root,
+    frame.faultPortUp === false
+      ? '关闭 host-b 后，ping 未收到回包'
+      : frame.rc === 0
+        ? '沿原拓扑核对这一次收发'
+        : '先看 veth 对端与网桥成员',
+    '端口关系与这一步的请求结果分别保留。'
+  );
   if (frame.nodes.length) {
     const entries = frame.nodes.map((name) => [
       name,
@@ -893,10 +1181,11 @@ function bridge(root, frame) {
   for (const line of frame.raw.split('\n'))
     if (/Δrx=|bridgePorts=|left route/.test(line)) add(s, 'code', 'counter', line);
   if (frame.faultPortUp !== null) pair(s, '故障桥端口 UP', boolText(frame.faultPortUp));
-  note(s, '拓扑连线表示连接关系；端点收发计数包含 ARP 等协议，不是逐包抓包。ping rc 不是 HTTP 状态码。');
+  note(s, '连线表示端口关系。收发计数包含 ARP 等协议，不能当作逐包抓包结果。ping rc 是退出码。');
 }
 
 function runc(root, frame) {
+  headline(root, `当前已观察到 ${text(frame.states.at(-1))}`, '沿 create、start、退出与 delete 的顺序读状态。');
   flow(
     root,
     frame.states.map((s) => [s, s === 'list=[]' ? '独立 state root 无对象' : '已读取的 runc 状态']),
@@ -904,10 +1193,11 @@ function runc(root, frame) {
   );
   const s = section(root, '当前步骤字段');
   for (const line of frame.raw.split('\n')) if (line.trim()) add(s, 'code', 'counter', line);
-  note(s, 'create、start、退出与 delete 是不同阶段；程序打印的 exitCode 不替代 wait 返回码。');
+  note(s, 'created、running、stopped 与删除按实际读取顺序排列。程序打印的 exitCode 与 wait 返回码需分别采集。');
 }
 
 function versions(root, frame) {
+  headline(root, '二进制版本与接口版本分别核对', 'runc、containerd 与 ctr 的版本来自各自命令输出。');
   const v = frame.versions;
   flow(
     root,
@@ -922,11 +1212,16 @@ function versions(root, frame) {
   pair(s, 'Server', v.server);
   if (frame.rc !== null) pair(s, '版本请求退出码', `rc=${frame.rc}`);
   if (v.oci) pair(s, 'runc 报告的 OCI spec', v.oci);
-  note(s, '版本字段不代表容器、Task 或 kubelet 业务路径已验收。');
+  note(s, '版本相同只说明这次接口响应，容器、Task 与 kubelet 的运行情况还需单独检查。');
 }
 
 function pending(root, frame) {
   const d = frame.data;
+  headline(
+    root,
+    d.bound ? 'Pod 已绑定到节点' : 'Pod 在 API 中，节点尚未绑定',
+    '查看 phase、绑定结果和调度条件。'
+  );
   flow(
     root,
     [
@@ -962,6 +1257,11 @@ const criLabels = {
 };
 function cri(root, frame) {
   const d = frame.data;
+  headline(
+    root,
+    typeof d['cpu.max'] === 'string' ? '沿 cgroup 层级读到容器限额' : '用 ID 与 PID 核对运行时对象',
+    '每条对应关系只取自当前步骤实际读到的字段。'
+  );
   if (typeof d.containerState === 'string' || typeof d.sandboxState === 'string') {
     flow(
       root,
@@ -1002,7 +1302,7 @@ function cri(root, frame) {
     if (memory !== null) metric(m, '内存上限', numberText(memory / 1048576), 'MiB');
     for (const key of ['cpu.max', 'memory.max', 'pids.max', 'pids.current'])
       if (Object.hasOwn(d, key)) pair(limits, key, d[key]);
-    note(limits, 'pids.max 为继承值；此实验没有新增每 Pod PID 硬限制。');
+    note(limits, '这里读的是容器这一层。判断整个 Pod 的任务上限，还要查上级 cgroup 和 kubelet 配置。');
   }
 }
 function stackLimit(parent, limits, label) {
@@ -1049,15 +1349,19 @@ function stackNetwork(root, frame, data) {
       }
     });
   });
-  note(s, '连线表示桥成员与 veth 对端关系，不是逐包抓包。请求状态单独显示。');
+  note(s, '连线只表示桥成员与 veth 对端关系。是否收到响应，查看本步请求。');
 }
 
 function stackRequestMatrix(root, frame, goTo) {
   const samples = frame.stackHistory.filter((s) => object(s.data.client));
   if (!samples.length) return;
-  const comparison = section(root, '已读请求 · 进程与链路对照', 'comparison');
-  const table = add(comparison, 'table', 'matrix');
-  add(table, 'caption', 'matrix-caption', '选择列查看对应步骤；各字段使用各自身份口径');
+  const comparison = section(root, '逐次请求 · 进程与链路对照', 'comparison');
+  const caption = '点列头回看这次请求，按行比较端口、进程与响应。';
+  note(comparison, caption, 'matrix-caption');
+  const scroll = add(comparison, 'div', 'matrix-scroll');
+  const table = add(scroll, 'table', 'matrix');
+  table.style.minWidth = `${80 + samples.length * 62}px`;
+  table.setAttribute('aria-label', caption);
   const head = add(add(table, 'thead'), 'tr');
   const key = add(head, 'th', 'matrix-key', '观察项');
   key.setAttribute('scope', 'col');
@@ -1099,29 +1403,32 @@ function stackRequestMatrix(root, frame, goTo) {
   }
   note(
     comparison,
-    'sameProcess 比较宿主视角的 runtime PID；响应 PID 是容器内编号。PID 1 本身不能证明是同一进程。',
+    'sameProcess 比较宿主视角的 runtime PID，响应 PID 是容器内编号。核对是否为同一进程，要看前一项。',
     'matrix-legend'
   );
 }
 
 function stack(root, frame, goTo) {
   const d = frame.data;
-  const trail = add(root, 'nav', 'stack-trail');
-  trail.setAttribute('aria-label', '已观察的装配阶段');
-  for (const sample of frame.stackHistory) {
-    const b = add(
-      trail,
-      'button',
-      'stack-stage',
-      `${sample.index + 1} · ${stackPhases.get(sample.data.phase)}`
-    );
-    b.type = 'button';
-    b.dataset.assembly = String(sample.index);
-    b.disabled = typeof goTo !== 'function';
-    if (sample.index === frame.index) b.setAttribute('aria-current', 'step');
-    b.addEventListener('click', () => {
-      if (typeof goTo === 'function') goTo(sample.index);
-    });
+  stackPicture(root, frame);
+  if (frame.navigation) {
+    const trail = add(root, 'nav', 'stack-trail');
+    trail.setAttribute('aria-label', '已观察的装配阶段');
+    for (const sample of frame.stackHistory) {
+      const b = add(
+        trail,
+        'button',
+        'stack-stage',
+        `${sample.index + 1} · ${stackPhases.get(sample.data.phase)}`
+      );
+      b.type = 'button';
+      b.dataset.assembly = String(sample.index);
+      b.disabled = typeof goTo !== 'function';
+      if (sample.index === frame.index) b.setAttribute('aria-current', 'step');
+      b.addEventListener('click', () => {
+        if (typeof goTo === 'function') goTo(sample.index);
+      });
+    }
   }
   if (d.phase === 'isolation') {
     const s = section(root, '先验证外层隔离域');
@@ -1137,19 +1444,9 @@ function stack(root, frame, goTo) {
     return;
   }
   if (d.phase === 'rootfs') {
-    const s = section(root, '同一 marker · lower → upper → merged');
-    const layers = add(s, 'div', 'layers');
-    for (const [name, key] of [
-      ['lower', 'lowerMarker'],
-      ['upper', 'upperMarker'],
-      ['merged', 'mergedMarker'],
-    ]) {
-      const layer = add(layers, 'div', 'layer');
-      add(layer, 'h5', 'layer-name', name);
-      add(layer, 'code', 'stack-marker', d[key]);
-    }
+    const s = section(root, '下层写保护与合并视图');
     pair(s, 'lower 实际只读', boolText(d.lowerReadOnly));
-    note(s, '修改合并视图形成 upper 副本；各层内容按这一步输出分别显示。');
+    note(s, '修改合并视图形成 upper 副本，lower 仍保留原标记。容器稍后从 merged 读取文件。');
     return;
   }
   if (d.phase === 'created') {
@@ -1211,6 +1508,7 @@ function stack(root, frame, goTo) {
     return;
   }
   stackRequestMatrix(root, frame, goTo);
+  root = disclosure(root, '核对网络、进程与响应字段');
   stackNetwork(root, frame, network);
   const client = object(d.client) ? d.client : {};
   const s = section(root, '当前请求 · 进程存活与访问结果分开');
@@ -1245,12 +1543,13 @@ function stack(root, frame, goTo) {
     stackLimit(body, response.cgroupLimits, '响应中的本容器限额');
     note(
       body,
-      '容器内 PID 1 与宿主视角 sameProcess 是不同观察。本例固定程序的 Seccomp=0，未启用 User Namespace。'
+      '容器内 PID 1 与宿主视角 sameProcess 分别记录。这个固定程序的 Seccomp=0，未启用 User Namespace。'
     );
   }
 }
 
 function cleanup(root, frame) {
+  if (frame.kind === 'cleanup') headline(root, '回收之后，再数一次残留', '各项结果只覆盖本次实验记录的对象。');
   const s = section(root, '这一步回收结果');
   const labels = {
     namespaceRemaining: 'Namespace 残留',
@@ -1284,15 +1583,38 @@ const render = {
 };
 
 /** Mount synchronously into an empty host. The page owns selection and persistence. */
-export function mountTrace(el, observation, index, goTo) {
+export function mountTrace(el, observation, index, goTo, options = {}) {
   if (!el?.ownerDocument || typeof el.replaceChildren !== 'function') return () => {};
   const frame = evidenceFrame(observation, index);
+  const externalNavigation = el.closest?.('article')?.querySelector?.('.observation-steps');
+  frame.navigation = options.navigation !== false && !externalNavigation;
+  if (typeof goTo === 'function') {
+    const navigate = goTo;
+    goTo = (destination) => {
+      const active = el.ownerDocument.activeElement;
+      const restore = el.contains?.(active) && active?.matches?.('button');
+      const key =
+        active?.dataset?.column !== undefined
+          ? 'column'
+          : active?.dataset?.assembly !== undefined
+            ? 'assembly'
+            : 'step';
+      navigate(destination);
+      if (restore && el.isConnected) {
+        const next =
+          el.querySelector?.(`[data-${key}="${destination}"]`) ||
+          el.querySelector?.('.ka-trace-stages button:not(:disabled)');
+        next?.focus({ preventScroll: true });
+      }
+    };
+  }
   const root = node(el.ownerDocument, 'div', 'root');
   root.classList.add('ka-trace');
   root.dataset.kind = frame.kind;
   root.setAttribute('aria-label', '当前步骤的实测读图');
   const head = add(root, 'div', 'head');
-  add(head, 'span', 'badge', '现场实测');
+  add(head, 'span', 'badge', '实测读图');
+  if (observation?.date) add(head, 'span', 'sample-date', observation.date);
   add(
     head,
     'span',
@@ -1301,7 +1623,7 @@ export function mountTrace(el, observation, index, goTo) {
       ? `${index + 1} / ${frame.total}`
       : '步骤不可用'
   );
-  if (frame.total > 1) {
+  if (frame.total > 1 && frame.navigation) {
     const nav = add(root, 'nav', 'stages');
     nav.setAttribute('aria-label', '切换实测步骤');
     const compact = compactIds.has(observation?.id);
@@ -1316,6 +1638,17 @@ export function mountTrace(el, observation, index, goTo) {
       b.disabled = typeof goTo !== 'function';
       b.addEventListener('click', () => {
         if (typeof goTo === 'function') goTo(i);
+      });
+      b.addEventListener('keydown', (e) => {
+        if (typeof goTo !== 'function' || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const next =
+          e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? frame.total - 1
+              : (i + (e.key === 'ArrowRight' ? 1 : -1) + frame.total) % frame.total;
+        goTo(next);
       });
     }
   }
@@ -1336,6 +1669,14 @@ export function mountTrace(el, observation, index, goTo) {
     note(body, '当前字段无法完整读图，请以下方原始输出为准。');
   }
   el.replaceChildren(root);
+  for (const scroll of root.querySelectorAll?.('.ka-trace-matrix-scroll') || []) {
+    const current = scroll.querySelector('thead .ka-trace-matrix-current');
+    if (current)
+      scroll.scrollLeft = Math.max(
+        0,
+        current.getBoundingClientRect().right - scroll.getBoundingClientRect().right
+      );
+  }
   return () => {
     if (root.parentNode === el) root.remove();
   };

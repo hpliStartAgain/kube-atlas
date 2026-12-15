@@ -1,207 +1,120 @@
 /* SPDX-License-Identifier: MIT */
 .ka-trace {
-  --trace-blue: #245ce0;
-  --trace-text: #152239;
-  --trace-muted: #596b83;
-  --trace-line: #dce4ef;
-  --trace-green: #19734b;
-  --trace-amber: #8b580c;
+  --trace-bg: var(--atlas-panel, #141920);
+  --trace-raised: var(--atlas-raised, #1b2330);
+  --trace-text: var(--atlas-ink, #f1f4fd);
+  --trace-muted: var(--atlas-muted, #a8b2c1);
+  --trace-line: var(--atlas-line, #303a48);
+  --trace-control: var(--atlas-control-line, #7384a0);
+  --trace-blue: var(--atlas-info, #a8c6ff);
+  --trace-green: var(--atlas-pass, #77e2bb);
+  --trace-amber: var(--atlas-warn, #f7b47a);
+  --trace-violet: var(--atlas-violet, #c6b6ff);
+  --trace-accent: var(--atlas-accent, #bdf580);
+  --trace-on-accent: var(--atlas-on-accent, #111c1c);
+  --trace-mono: var(--atlas-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
   color: var(--trace-text);
-  font-size: 14px;
-  line-height: 1.55;
+  background:
+    radial-gradient(ellipse at 27% 13%, color-mix(in srgb, var(--trace-blue) 9%, transparent), transparent 58%),
+    var(--trace-bg);
+  border: 1px solid var(--trace-line);
+  border-radius: 14px;
+  overflow: hidden;
   min-width: 0;
   max-width: 100%;
+  font:
+    14px/1.65 system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    sans-serif;
   overflow-wrap: anywhere;
-  background: linear-gradient(150deg, #f8faff, #fbfcfe 70%);
-  border: 1px solid var(--trace-line);
-  border-radius: 12px;
-  overflow: hidden;
+  container-type: inline-size;
 }
-.ka-trace * {
+html[data-theme='light'] .ka-trace {
+  --trace-bg: var(--atlas-panel, #ffffff);
+  --trace-raised: var(--atlas-raised, #f1f3f6);
+  --trace-text: var(--atlas-ink, #1a2334);
+  --trace-muted: var(--atlas-muted, #465169);
+  --trace-line: var(--atlas-line, #d3d8da);
+  --trace-control: var(--atlas-control-line, #6a7891);
+  --trace-blue: var(--atlas-info, #143fc8);
+  --trace-green: var(--atlas-pass, #116343);
+  --trace-amber: var(--atlas-warn, #905007);
+  --trace-violet: var(--atlas-violet, #663ba9);
+  --trace-accent: var(--atlas-accent, #bb380d);
+  --trace-on-accent: var(--atlas-on-accent, #ffffff);
+}
+.ka-trace *,
+.ka-trace *::before,
+.ka-trace *::after {
   box-sizing: border-box;
   min-width: 0;
 }
 .ka-trace .ka-trace-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
-  background: #fff;
-  border-bottom: 1px solid #e6ebf3;
+  padding: 15px 22px 0;
+  font: 12px/1.5 var(--trace-mono);
+  color: var(--trace-muted);
 }
 .ka-trace .ka-trace-badge {
-  color: #2858bc;
-  background: #eaf1ff;
-  border-radius: 5px;
-  padding: 2px 8px;
-  font-size: 12px;
+  color: var(--trace-green);
+  font-family: system-ui, sans-serif;
   font-weight: 650;
-  letter-spacing: 0.03em;
 }
 .ka-trace .ka-trace-position {
-  font:
-    12px ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  color: var(--trace-muted);
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
-.ka-trace .ka-trace-stages {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 10px 14px 0;
+.ka-trace .ka-trace-sample-date {
+  margin-left: auto;
 }
-.ka-trace .ka-trace-stage {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 1 auto;
-  width: auto;
-  min-height: 36px;
-  padding: 6px 11px;
-  margin: 0;
-  background: #fff;
-  border: 1px solid #dce4ef;
-  color: #52657f;
-  border-radius: 7px;
-  box-shadow: none;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-}
-.ka-trace .ka-trace-stage:hover {
-  border-color: #7296e9;
-  background: #f1f5ff;
-}
-.ka-trace .ka-trace-stage[aria-current='step'] {
-  background: var(--trace-blue);
-  border-color: var(--trace-blue);
-  color: #fff;
-  font-weight: 650;
-}
-.ka-trace .ka-trace-stage:focus-visible {
-  outline: 3px solid #e0a229;
-  outline-offset: 2px;
-}
-.ka-trace .ka-trace-stage:disabled {
-  cursor: default;
-  opacity: 0.7;
+.ka-trace .ka-trace-sample-date + .ka-trace-position {
+  margin-left: 0;
 }
 .ka-trace .ka-trace-canvas {
-  padding: 14px;
   display: grid;
-  gap: 12px;
+  gap: 18px;
+  padding: 14px 22px 22px;
+}
+.ka-trace .ka-trace-story-title {
+  margin: 0;
+  color: var(--trace-text);
+  font-size: clamp(19px, 3cqi, 25px);
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.ka-trace .ka-trace-story-detail {
+  margin: 7px 0 0;
+  color: var(--trace-muted);
+  font-size: 14px;
+  line-height: 1.7;
 }
 .ka-trace .ka-trace-section {
-  padding: 13px 15px;
-  background: #fff;
-  border: 1px solid #e0e6ef;
-  border-radius: 9px;
+  margin: 0;
+  padding: 16px 0 0;
+  border: 0;
+  border-top: 1px solid var(--trace-line);
+  border-radius: 0;
+  background: transparent;
 }
 .ka-trace .ka-trace-label {
-  margin: 0 0 11px;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  color: #50617b;
-  letter-spacing: 0.03em;
-}
-.ka-trace .ka-trace-control {
-  border-style: dashed;
-  background: #f5f8ff;
-}
-.ka-trace .ka-trace-traffic {
-  border-left: 3px solid #477ada;
-}
-.ka-trace .ka-trace-config {
-  display: grid;
-  gap: 3px;
-  margin-bottom: 10px;
-}
-.ka-trace .ka-trace-metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
-  gap: 9px;
-}
-.ka-trace .ka-trace-metric {
-  padding: 10px 12px;
-  background: #f7f9fc;
-  border: 1px solid #e8edf4;
-  border-radius: 7px;
-}
-.ka-trace .ka-trace-metric-label {
-  font-size: 12px;
+  margin: 0 0 12px;
   color: var(--trace-muted);
-  display: block;
-}
-.ka-trace .ka-trace-metric-line {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-}
-.ka-trace .ka-trace-metric-value {
-  font-size: clamp(20px, 3vw, 28px);
-  font-weight: 670;
-  line-height: 1.25;
-  letter-spacing: -0.5px;
-  font-variant-numeric: tabular-nums;
-}
-.ka-trace .ka-trace-unit {
-  font-size: 12px;
-  color: var(--trace-muted);
-}
-.ka-trace .ka-trace-pair {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 5px 0;
-  border-bottom: 1px solid #eff2f7;
-}
-.ka-trace .ka-trace-pair:last-child {
-  border-bottom: 0;
-}
-.ka-trace .ka-trace-key {
-  font-size: 12px;
-  color: var(--trace-muted);
-  flex: 1 1 42%;
-}
-.ka-trace .ka-trace-value {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  flex: 1 1 50%;
-}
-.ka-trace .ka-trace-pods {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
-  gap: 10px;
-}
-.ka-trace .ka-trace-pod {
-  padding: 10px 12px;
-  border: 1px solid #d9e3f2;
-  border-radius: 8px;
-  background: #fbfdff;
-}
-.ka-trace .ka-trace-pod-name {
-  display: block;
-  color: #254f98;
-  font-size: 14px;
-  margin-bottom: 4px;
+  font:
+    600 13px/1.55 system-ui,
+    sans-serif;
+  letter-spacing: 0;
 }
 .ka-trace .ka-trace-note {
-  margin: 10px 0 0;
-  font-size: 12px;
+  margin: 7px 0 0;
   color: var(--trace-muted);
-  line-height: 1.65;
+  font-size: 13px;
+  line-height: 1.75;
 }
 .ka-trace .ka-trace-note:first-child {
   margin-top: 0;
@@ -213,260 +126,513 @@
   color: var(--trace-amber);
 }
 .ka-trace .ka-trace-note.ka-trace-warn {
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: #fff7e7;
-  border: 1px solid #f1dfb7;
-}
-.ka-trace .ka-trace-request {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 3px 10px;
-  padding: 10px 0;
-  border-bottom: 1px solid #e8edf5;
-}
-.ka-trace .ka-trace-request:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
-}
-.ka-trace .ka-trace-request-name {
-  font-size: 12px;
-  font-weight: 600;
-}
-.ka-trace .ka-trace-rc {
-  font:
-    12px ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-}
-.ka-trace .ka-trace-body {
-  display: block;
-  grid-column: 1/-1;
-  color: #243853;
-  font:
-    13px ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  white-space: pre-wrap;
+  padding: 10px 13px;
+  border-left: 2px solid var(--trace-amber);
+  background: color-mix(in srgb, var(--trace-amber) 6%, transparent);
 }
 .ka-trace .ka-trace-muted {
   color: var(--trace-muted);
-  font-size: 11px;
-  grid-column: 1/-1;
+  font-size: 13px;
 }
-.ka-trace .ka-trace-flow {
+.ka-trace .ka-trace-key,
+.ka-trace .ka-trace-metric-label {
+  color: var(--trace-muted);
+  font-size: 13px;
+}
+.ka-trace .ka-trace-pair {
   display: flex;
-  align-items: stretch;
-  gap: 6px;
+  align-items: baseline;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 7px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--trace-line) 65%, transparent);
+}
+.ka-trace .ka-trace-pair:last-child {
+  border-bottom: 0;
+}
+.ka-trace .ka-trace-key {
+  flex: 1 1 47%;
+}
+.ka-trace .ka-trace-value {
+  flex: 1 1 50%;
+  text-align: right;
+  white-space: pre-wrap;
+  font: 13px/1.6 var(--trace-mono);
+}
+.ka-trace .ka-trace-stages,
+.ka-trace .ka-trace-stack-trail,
+.ka-trace .ka-trace-file-views {
+  display: flex;
+  gap: 8px;
   flex-wrap: wrap;
 }
-.ka-trace .ka-trace-chip {
+.ka-trace .ka-trace-stages {
+  padding: 13px 22px 0;
+}
+.ka-trace button {
+  font:
+    550 13px/1.4 system-ui,
+    sans-serif;
+  color: var(--trace-muted);
+  background: transparent;
+  border: 1px solid var(--trace-control);
+  border-radius: 7px;
+  min-height: 44px;
+  padding: 9px 12px;
+  margin: 0;
+  box-shadow: none;
+  cursor: pointer;
+  width: auto;
+}
+.ka-trace button:hover {
+  color: var(--trace-text);
+  background: color-mix(in srgb, var(--trace-blue) 8%, transparent);
+}
+.ka-trace button[aria-current='step'],
+.ka-trace button[aria-pressed='true'] {
+  color: var(--trace-accent);
+  background: color-mix(in srgb, var(--trace-accent) 9%, var(--trace-bg));
+  border-color: var(--trace-accent);
+}
+.ka-trace button:disabled {
+  cursor: default;
+}
+.ka-trace :is(button, summary):focus-visible {
+  outline: 2px solid var(--trace-blue);
+  outline-offset: 3px;
+}
+.ka-trace .ka-trace-stack-stage {
+  flex: 1 1 auto;
+}
+/* Device artwork and labels occupy separate rows. Connections describe only the
+   sampled request in the container experiment; control objects have no arrows. */
+.ka-trace .ka-trace-instruments {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  isolation: isolate;
+}
+.ka-trace .ka-trace-instrument {
+  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  flex: 1 1 100px;
-  padding: 12px 10px;
-  background: #f4f7fc;
-  border: 1px solid #dce5f1;
-  border-radius: 8px;
+  align-items: center;
+  text-align: center;
+  z-index: 1;
 }
-.ka-trace .ka-trace-chip-label {
+.ka-trace .ka-trace-instrument-art {
+  width: min(100%, 185px);
+  aspect-ratio: 1.3;
+  display: grid;
+  align-items: center;
+}
+.ka-trace .ka-trace-instrument-art svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.ka-trace .ka-trace-instrument-name {
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 550;
+  color: var(--trace-text);
 }
-.ka-trace .ka-trace-chip-value {
-  font-size: 12px;
-  color: var(--trace-muted);
+.ka-trace .ka-trace-instrument-reading {
+  font: 13px/1.6 var(--trace-mono);
+  margin-top: 4px;
 }
-.ka-trace .ka-trace-chip.ka-trace-warn {
-  background: #fff8eb;
-  border-color: #ead6ae;
+.ka-trace .ka-trace-instruments[data-state='connected']::before,
+.ka-trace .ka-trace-instruments[data-state='interrupted']::before {
+  content: '';
+  position: absolute;
+  z-index: 0;
+  left: 15%;
+  right: 15%;
+  top: 49%;
+  height: 2px;
+  background: var(--trace-green);
 }
-.ka-trace .ka-trace-chip.ka-trace-ok {
-  background: #f1faf5;
-  border-color: #cce4d7;
+.ka-trace .ka-trace-instruments[data-state='interrupted']::before {
+  background: repeating-linear-gradient(90deg, var(--trace-amber) 0 5px, transparent 5px 11px);
 }
-.ka-trace .ka-trace-arrow {
+.ka-trace .ka-trace-instruments[data-state='interrupted']::after {
+  content: '×';
+  position: absolute;
+  z-index: 2;
+  top: calc(49% - 17px);
+  left: 74%;
+  background: var(--trace-bg);
+  color: var(--trace-amber);
+  font: 25px/32px var(--trace-mono);
+  padding: 0 3px;
+}
+.ka-trace .ka-trace-reading-strip {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  border-left: 2px solid var(--trace-green);
+  padding: 9px 13px;
+  background: color-mix(in srgb, var(--trace-green) 5%, transparent);
+}
+.ka-trace .ka-trace-reading-number,
+.ka-trace .ka-trace-reading-marker {
+  font: 550 14px/1.65 var(--trace-mono);
+  color: var(--trace-text);
+}
+.ka-trace .ka-trace-isolation {
+  position: relative;
+  border: 1px dashed var(--trace-control);
+  border-radius: 18px;
+  padding: 30px 16px 16px;
+}
+.ka-trace .ka-trace-zone-name {
+  position: absolute;
+  top: -11px;
+  left: 17px;
+  padding: 0 8px;
+  background: var(--trace-bg);
+  color: var(--trace-blue);
+  font-size: 13px;
+}
+/* A file has three aligned observations. Only geometry scales; text stays HTML. */
+.ka-trace .ka-trace-strata {
+  display: grid;
+  grid-template-columns: 48% minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+}
+.ka-trace .ka-trace-strata-geometry {
+  display: flex;
+  align-items: center;
+}
+.ka-trace .ka-trace-strata-art {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.ka-trace .ka-trace-strata-labels {
+  display: grid;
+  grid-template-rows: repeat(3, 1fr);
+  padding: 8% 0 6%;
+  gap: 10px;
+}
+.ka-trace .ka-trace-strata-row {
+  border-left: 2px solid var(--trace-blue);
+  padding-left: 14px;
   align-self: center;
-  color: #7e91ad;
-  font-size: 18px;
-  padding: 0 1px;
+}
+.ka-trace .ka-trace-strata-upper {
+  border-color: var(--trace-violet);
+}
+.ka-trace .ka-trace-strata-lower {
+  border-color: var(--trace-green);
+}
+.ka-trace .ka-trace-strata-name {
+  color: var(--trace-blue);
+  font: 600 14px/1.6 var(--trace-mono);
+}
+.ka-trace .ka-trace-strata-upper .ka-trace-strata-name {
+  color: var(--trace-violet);
+}
+.ka-trace .ka-trace-strata-lower .ka-trace-strata-name {
+  color: var(--trace-green);
+}
+.ka-trace .ka-trace-strata-role {
+  color: var(--trace-muted);
+  font-size: 13px;
+  margin-left: 9px;
+}
+.ka-trace .ka-trace-strata-value {
+  display: block;
+  margin-top: 3px;
+  white-space: pre-wrap;
+  color: var(--trace-text);
+  font: 550 clamp(13px, 2.5cqi, 18px)/1.6 var(--trace-mono);
+  background: transparent;
+  padding: 0;
+}
+.ka-trace .ka-trace-whiteout-mark {
+  display: none;
+}
+.ka-trace [data-view='delete'] .ka-trace-plane-upper .ka-trace-file-mark,
+.ka-trace [data-view='delete'] .ka-trace-plane-merged .ka-trace-file-mark {
+  display: none;
+}
+.ka-trace [data-view='delete'] .ka-trace-whiteout-mark {
+  display: initial;
+}
+.ka-trace [data-view='delete'] .ka-trace-plane-merged {
+  opacity: 0.25;
+}
+.ka-trace [data-view='delete'] .ka-trace-strata-upper .ka-trace-strata-value {
+  color: var(--trace-amber);
+}
+.ka-trace [data-view='initial'] .ka-trace-plane-upper .ka-trace-file-mark,
+.ka-trace [data-view='restored'] .ka-trace-plane-upper .ka-trace-file-mark {
+  display: none;
+}
+.ka-trace .ka-trace-file-views {
+  gap: 8px;
+}
+.ka-trace .ka-trace-file-view {
+  flex: 0 1 auto;
+}
+.ka-trace .ka-trace-file-readout > .ka-trace-note {
+  padding-top: 12px;
+  border-top: 1px solid var(--trace-line);
+}
+/* Measurement plots share a zero baseline. Amounts are not animation lengths. */
+.ka-trace .ka-trace-metrics,
+.ka-trace .ka-trace-stack-limits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.ka-trace .ka-trace-metric {
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 2px solid var(--trace-line);
+  background: transparent;
+  border-radius: 0;
+}
+.ka-trace .ka-trace-metric-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.ka-trace .ka-trace-metric-value {
+  font: 550 clamp(22px, 4cqi, 32px)/1.25 var(--trace-mono);
+  letter-spacing: -0.04em;
+}
+.ka-trace .ka-trace-unit {
+  color: var(--trace-muted);
+  font-size: 13px;
 }
 .ka-trace .ka-trace-budget {
-  height: 24px;
+  height: 32px;
+  border: 1px solid var(--trace-control);
+  border-radius: 4px;
   background: repeating-linear-gradient(
     90deg,
-    #edf1f7 0,
-    #edf1f7 calc(10% - 1px),
-    #d8e1ee calc(10% - 1px),
-    #d8e1ee 10%
+    transparent 0 calc(10% - 1px),
+    var(--trace-line) calc(10% - 1px) 10%
   );
-  border-radius: 5px;
   overflow: hidden;
   margin-bottom: 10px;
-  border: 1px solid #dbe4f1;
 }
 .ka-trace .ka-trace-budget-fill {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, #235bd7, #6994ec);
+  background: color-mix(in srgb, var(--trace-blue) 65%, transparent);
+  border-right: 2px solid var(--trace-blue);
 }
 .ka-trace .ka-trace-cpu-row {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr) 120px;
+  grid-template-columns: 65px minmax(0, 1fr) minmax(125px, 180px);
   align-items: center;
-  gap: 7px 10px;
-  padding: 10px 8px;
-  border-radius: 6px;
-}
-.ka-trace .ka-trace-cpu-row + .ka-trace-cpu-row {
-  border-top: 1px solid #edf1f6;
-}
-.ka-trace .ka-trace-current {
-  background: #f0f5ff;
+  gap: 8px 12px;
+  padding: 13px 8px;
+  border-bottom: 1px solid var(--trace-line);
 }
 .ka-trace .ka-trace-round {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 550;
 }
 .ka-trace .ka-trace-time-track {
-  height: 9px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: #e6edf8;
+  height: 12px;
+  background: color-mix(in srgb, var(--trace-blue) 9%, transparent);
+  border-left: 1px solid var(--trace-control);
 }
 .ka-trace .ka-trace-time-fill {
-  height: 100%;
   display: block;
-  background: #527edf;
-  border-radius: 3px;
+  height: 100%;
+  background: var(--trace-blue);
 }
 .ka-trace .ka-trace-cpu-value {
-  font-size: 12px;
+  color: var(--trace-text);
   text-align: right;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.5 var(--trace-mono);
 }
 .ka-trace .ka-trace-cpu-detail {
   grid-column: 2/-1;
-  font-size: 11px;
+  color: var(--trace-muted);
+  font-size: 13px;
+}
+.ka-trace .ka-trace-current {
+  background: color-mix(in srgb, var(--trace-blue) 6%, transparent);
+}
+.ka-trace .ka-trace-resource-row {
+  padding: 14px 10px;
+  border-bottom: 1px solid var(--trace-line);
+}
+.ka-trace .ka-trace-resource-phase {
+  display: block;
+  font-size: 14px;
+  font-weight: 550;
+  margin-bottom: 11px;
+}
+.ka-trace .ka-trace-count-line {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.ka-trace .ka-trace-count-name {
+  color: var(--trace-muted);
+  font-size: 13px;
+}
+.ka-trace .ka-trace-count-number {
+  text-align: right;
+  font: 14px/1.5 var(--trace-mono);
+}
+.ka-trace .ka-trace-count-track {
+  display: block;
+  height: 9px;
+  background: color-mix(in srgb, var(--trace-blue) 8%, transparent);
+}
+.ka-trace .ka-trace-count-fill {
+  display: block;
+  height: 100%;
+  background: var(--trace-violet);
+}
+.ka-trace .ka-trace-count-fill.ka-trace-task {
+  background: var(--trace-blue);
+}
+.ka-trace .ka-trace-resource-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 15px;
+}
+.ka-trace .ka-trace-resource-meta {
+  font-size: 13px;
   color: var(--trace-muted);
 }
-.ka-trace .ka-trace-layers {
+.ka-trace .ka-trace-memory-legend {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  color: var(--trace-muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.ka-trace .ka-trace-anon-key::before,
+.ka-trace .ka-trace-file-key::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 7px;
+  background: var(--trace-blue);
+}
+.ka-trace .ka-trace-file-key::before {
+  background: var(--trace-green);
+}
+.ka-trace .ka-trace-memory-track {
+  display: flex;
+  height: 18px;
+  background: color-mix(in srgb, var(--trace-blue) 8%, transparent);
+  border-left: 1px solid var(--trace-control);
+  margin-bottom: 10px;
+}
+.ka-trace .ka-trace-memory-segment {
+  display: block;
+  height: 100%;
+}
+.ka-trace .ka-trace-memory-segment.ka-trace-anon {
+  background: var(--trace-blue);
+}
+.ka-trace .ka-trace-memory-segment.ka-trace-file {
+  background: var(--trace-green);
+}
+.ka-trace .ka-trace-memory-categories {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
+  gap: 10px;
 }
-.ka-trace .ka-trace-layer {
-  padding: 12px;
-  background: #f7f9fd;
-  border: 1px solid #dce5f1;
-  border-radius: 8px;
-  border-top: 3px solid #a6badb;
-}
-.ka-trace .ka-trace-layer:last-child {
-  border-top-color: #4777d9;
-  background: #f1f6ff;
-}
-.ka-trace .ka-trace-layer-name {
-  font: inherit;
-  font-size: 12px;
-  font-weight: 650;
-  margin: 0 0 8px;
-}
-.ka-trace .ka-trace-layer .ka-trace-pair {
+.ka-trace .ka-trace-memory-categories .ka-trace-pair {
   display: block;
+  padding: 0;
+  border: 0;
 }
-.ka-trace .ka-trace-layer .ka-trace-key,
-.ka-trace .ka-trace-layer .ka-trace-value {
+.ka-trace .ka-trace-memory-categories .ka-trace-value {
   display: block;
   text-align: left;
-  white-space: pre-wrap;
+  font-size: 13px;
 }
-.ka-trace .ka-trace-counter {
-  display: block;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font:
-    12px/1.75 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  padding: 4px 0;
-  color: #304b70;
+.ka-trace .ka-trace-memory-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 11px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--trace-line);
 }
+/* State matrices are a local evidence comparison, separate from the timeline. */
 .ka-trace .ka-trace-comparison {
-  padding: 10px 11px;
-}
-.ka-trace .ka-trace-comparison .ka-trace-label {
-  margin-bottom: 7px;
+  overflow-x: auto;
 }
 .ka-trace .ka-trace-matrix {
-  width: 100%;
   table-layout: fixed;
+  width: 100%;
   border-collapse: collapse;
-  border-spacing: 0;
-  font-size: 12px;
-  line-height: 1.4;
+  font-size: 13px;
+  line-height: 1.5;
   margin: 0;
+  background: transparent;
 }
 .ka-trace .ka-trace-matrix-caption {
-  caption-side: top;
-  text-align: left;
   color: var(--trace-muted);
-  font-size: 11px;
-  line-height: 1.5;
-  padding: 0 0 6px;
+  text-align: left;
+  caption-side: top;
+  font-size: 13px;
+  padding-bottom: 10px;
 }
 .ka-trace .ka-trace-matrix th,
 .ka-trace .ka-trace-matrix td {
-  padding: 5px 2px;
   border: 0;
-  border-bottom: 1px solid #e6edf6;
+  border-bottom: 1px solid var(--trace-line);
+  padding: 8px 5px;
   text-align: center;
-  font-weight: 400;
   vertical-align: middle;
   background: transparent;
+  color: inherit;
 }
 .ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
-  width: 76px;
+  width: 30%;
   text-align: left;
   color: var(--trace-muted);
-  font-size: 11px;
-  padding-right: 4px;
+  font-weight: 500;
+  font-size: 13px;
 }
 .ka-trace .ka-trace-matrix .ka-trace-matrix-current {
-  background: #eaf1ff;
-  color: #214c9c;
+  background: color-mix(in srgb, var(--trace-blue) 8%, transparent);
 }
 .ka-trace .ka-trace-matrix-cell {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-height: 19px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .ka-trace .ka-trace-matrix-number {
-  font:
-    12px/1.4 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  white-space: nowrap;
+  font: 13px/1.5 var(--trace-mono);
+}
+.ka-trace .ka-trace-matrix-step {
+  min-width: 44px;
+  width: auto;
+  padding: 5px 9px;
 }
 .ka-trace .ka-trace-ticks {
   display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  white-space: nowrap;
-  line-height: 1;
-}
-.ka-trace .ka-trace-tick {
-  font-size: 8px;
-  line-height: 1;
+  gap: 3px;
+  font-size: 12px;
 }
 .ka-trace .ka-trace-filled {
   color: var(--trace-green);
@@ -475,7 +641,7 @@
   color: var(--trace-amber);
 }
 .ka-trace .ka-trace-unknown {
-  color: #7c8ca3;
+  color: var(--trace-muted);
 }
 .ka-trace .ka-trace-matrix .ka-trace-ok {
   color: var(--trace-green);
@@ -483,279 +649,304 @@
 .ka-trace .ka-trace-matrix .ka-trace-warn {
   color: var(--trace-amber);
 }
-.ka-trace .ka-trace-matrix-step {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  max-width: 100%;
-  min-height: 32px;
-  padding: 3px;
-  margin: 0;
-  background: #f5f8fd;
-  border: 1px solid #d5e1f1;
-  color: #49617f;
-  border-radius: 6px;
-  box-shadow: none;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.2;
-  cursor: pointer;
-}
-.ka-trace .ka-trace-matrix-step[aria-pressed='true'] {
-  color: white;
-  background: #245ce0;
-  border-color: #245ce0;
-}
-.ka-trace .ka-trace-matrix-step:focus-visible,
-.ka-trace .ka-trace-details-toggle:focus-visible {
-  outline: 3px solid #c28a22;
-  outline-offset: 2px;
-}
 .ka-trace .ka-trace-matrix-legend {
-  font-size: 11px;
-  line-height: 1.5;
-  margin-top: 6px;
+  margin-top: 12px;
 }
 .ka-trace .ka-trace-service-result {
-  padding: 0 10px;
-  background: #f5f9ff;
-  border-left: 3px solid #5a83d8;
-  border-radius: 5px;
+  padding: 13px 15px;
+  border-left: 2px solid var(--trace-blue);
+  background: color-mix(in srgb, var(--trace-blue) 5%, transparent);
 }
-.ka-trace .ka-trace-service-result .ka-trace-request {
-  padding: 7px 0;
+.ka-trace .ka-trace-request {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: 6px 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--trace-line);
 }
-.ka-trace .ka-trace-service-result .ka-trace-body {
-  font-size: 12px;
-}
-.ka-trace .ka-trace-details {
-  border-top: 1px solid #e0e8f3;
-}
-.ka-trace .ka-trace-details-toggle {
-  font-size: 12px;
-  line-height: 1.5;
-  color: #3761aa;
-  cursor: pointer;
-  padding: 8px 1px;
-}
-.ka-trace .ka-trace-details-body {
-  padding: 4px 0 8px;
-}
-.ka-trace[data-kind='cpu'] .ka-trace-metric {
-  padding: 8px 10px;
-}
-.ka-trace[data-kind='service'] .ka-trace-canvas {
-  gap: 8px;
-}
-.ka-trace .ka-trace-resource-row {
-  padding: 9px 8px;
-  border-bottom: 1px solid #e4eaf3;
-  border-radius: 5px;
-}
-.ka-trace .ka-trace-resource-row:last-child {
+.ka-trace .ka-trace-request:last-child {
   border-bottom: 0;
 }
-.ka-trace .ka-trace-resource-phase {
-  display: block;
-  font-size: 12px;
-  margin-bottom: 6px;
-  font-weight: 600;
+.ka-trace .ka-trace-request-name {
+  color: var(--trace-text);
+  font-size: 14px;
+  font-weight: 550;
 }
-.ka-trace .ka-trace-count-line {
+.ka-trace .ka-trace-rc {
+  font: 13px/1.6 var(--trace-mono);
+}
+.ka-trace .ka-trace-body {
+  grid-column: 1/-1;
+  white-space: pre-wrap;
+  font: 14px/1.6 var(--trace-mono);
+  background: transparent;
+  color: var(--trace-text);
+}
+.ka-trace .ka-trace-request .ka-trace-muted {
+  grid-column: 1/-1;
+}
+.ka-trace .ka-trace-details {
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--trace-line);
+  background: transparent;
+  border-radius: 0;
+}
+.ka-trace .ka-trace-details-toggle {
+  color: var(--trace-blue);
+  cursor: pointer;
+  font-size: 14px;
+  min-height: 44px;
+  padding: 10px 0;
+  line-height: 1.65;
+}
+.ka-trace .ka-trace-details-body {
+  padding-top: 4px;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 38px;
-  align-items: center;
-  gap: 8px;
-  margin: 5px 0;
+  gap: 12px;
 }
-.ka-trace .ka-trace-count-name,
-.ka-trace .ka-trace-count-number {
-  font-size: 12px;
-  color: #52657f;
+.ka-trace .ka-trace-config {
+  display: grid;
 }
-.ka-trace .ka-trace-count-number {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.ka-trace .ka-trace-pods,
+.ka-trace .ka-trace-rollout-sets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
 }
-.ka-trace .ka-trace-count-track {
-  background: #e8eef6;
-  border-radius: 3px;
-  height: 8px;
-  overflow: hidden;
+.ka-trace .ka-trace-pod,
+.ka-trace .ka-trace-rollout-set {
+  border-top: 2px solid var(--trace-violet);
+  padding-top: 10px;
 }
-.ka-trace .ka-trace-count-fill {
+.ka-trace .ka-trace-pod-name {
   display: block;
-  height: 100%;
-  border-radius: 3px;
+  color: var(--trace-blue);
+  font-size: 14px;
+  margin-bottom: 6px;
 }
-.ka-trace .ka-trace-count-fill.ka-trace-process {
-  background: #75859d;
-}
-.ka-trace .ka-trace-count-fill.ka-trace-task {
-  background: #4778dd;
-}
-.ka-trace .ka-trace-resource-foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-}
-.ka-trace .ka-trace-resource-meta {
-  font-size: 11px;
-  color: var(--trace-muted);
-}
-.ka-trace .ka-trace-memory-legend {
-  display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--trace-muted);
-  margin-bottom: 7px;
-}
-.ka-trace .ka-trace-anon-key:before,
-.ka-trace .ka-trace-file-key:before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  background: #4c7cdd;
-  margin-right: 5px;
-  border-radius: 2px;
-}
-.ka-trace .ka-trace-file-key:before {
-  background: #278d83;
-}
-.ka-trace .ka-trace-memory-track {
+.ka-trace .ka-trace-flow {
   display: flex;
   align-items: stretch;
-  height: 10px;
-  overflow: hidden;
-  background: #e8eef6;
-  border-radius: 3px;
+  gap: 12px;
 }
-.ka-trace .ka-trace-memory-segment.ka-trace-anon {
-  background: #4c7cdd;
-}
-.ka-trace .ka-trace-memory-segment.ka-trace-file {
-  background: #278d83;
-}
-.ka-trace .ka-trace-memory-categories {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
-  margin-top: 5px;
-}
-.ka-trace .ka-trace-memory-categories .ka-trace-pair {
-  display: block;
-  border: 0;
-  padding: 0;
-}
-.ka-trace .ka-trace-memory-categories .ka-trace-key,
-.ka-trace .ka-trace-memory-categories .ka-trace-value {
-  display: block;
-  text-align: left;
-  font-size: 11px;
-}
-.ka-trace .ka-trace-memory-total {
+.ka-trace .ka-trace-chip {
+  flex: 1 1 0;
+  position: relative;
   display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 5px;
-  border-top: 1px solid #e4eaf3;
-  padding-top: 4px;
+  flex-direction: column;
+  padding-top: 85px;
+  align-items: center;
+  text-align: center;
 }
-.ka-trace .ka-trace-memory-total .ka-trace-key,
-.ka-trace .ka-trace-memory-total .ka-trace-value {
-  font-size: 11px;
+.ka-trace .ka-trace-chip-label {
+  font-size: 14px;
+  color: var(--trace-text);
+  font-weight: 550;
+}
+.ka-trace .ka-trace-chip-value {
+  font-size: 13px;
+}
+.ka-trace .ka-trace-chip > .ka-trace-instrument {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+.ka-trace .ka-trace-chip .ka-trace-instrument-art {
+  width: 100px;
+  height: 90px;
+}
+.ka-trace .ka-trace-chip .ka-trace-instrument-name,
+.ka-trace .ka-trace-chip .ka-trace-instrument-reading {
+  display: none;
+}
+.ka-trace .ka-trace-arrow {
+  display: flex;
+  align-items: center;
+  font-size: 20px;
+  color: var(--trace-control);
+}
+.ka-trace .ka-trace-counter {
+  display: block;
+  font: 13px/1.75 var(--trace-mono);
+  white-space: pre-wrap;
+  padding: 4px 0;
+  color: var(--trace-text);
+  background: transparent;
 }
 .ka-trace .ka-trace-rollout-conditions {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-  gap: 8px;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
 }
 .ka-trace .ka-trace-rollout-condition {
-  border-left: 3px solid #87a7df;
-  background: #f1f6ff;
-  border-radius: 5px;
-  padding: 8px 10px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--trace-blue);
+  background: color-mix(in srgb, var(--trace-blue) 5%, transparent);
 }
 .ka-trace .ka-trace-rollout-condition.ka-trace-warn {
-  border-color: #c58b2d;
-  background: #fff7e8;
+  border-color: var(--trace-amber);
 }
 .ka-trace .ka-trace-condition-state {
   display: block;
-  font-size: 12px;
-  font-weight: 650;
+  font: 550 14px/1.65 var(--trace-mono);
 }
 .ka-trace .ka-trace-condition-reason {
   display: block;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  font:
-    11px/1.6 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  margin-top: 2px;
-}
-.ka-trace .ka-trace-rollout-sets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
-  gap: 8px;
-}
-.ka-trace .ka-trace-rollout-set {
-  background: #f9fbfe;
-  border: 1px solid #dbe4f2;
-  border-radius: 7px;
-  padding: 9px 11px;
+  font: 13px/1.65 var(--trace-mono);
+  background: transparent;
+  padding: 0;
+  color: var(--trace-muted);
 }
 .ka-trace .ka-trace-rollout-cleanup {
-  margin-top: 10px;
-  border-top: 1px solid #dce5f1;
+  padding-top: 12px;
+  border-top: 1px solid var(--trace-line);
+}
+.ka-trace .ka-trace-stack-network {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) 60px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.ka-trace .ka-trace-stack-zone {
+  padding: 14px 10px;
+  border: 1px dashed var(--trace-control);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--trace-blue) 4%, transparent);
+}
+.ka-trace .ka-trace-stack-zone:last-child {
+  background: color-mix(in srgb, var(--trace-green) 4%, transparent);
+}
+.ka-trace .ka-trace-stack-nodes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ka-trace .ka-trace-stack-node {
+  padding: 6px;
+  font: 13px/1.6 var(--trace-mono);
+}
+.ka-trace .ka-trace-stack-port-state {
+  display: block;
+  text-align: center;
+  font-size: 13px;
+  color: var(--trace-blue);
+}
+.ka-trace .ka-trace-port-down .ka-trace-stack-port-state {
+  color: var(--trace-amber);
+}
+.ka-trace .ka-trace-stack-veth {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-stack-veth-arrow {
+  font-size: 26px;
+}
+.ka-trace .ka-trace-stack-veth-label {
+  font-size: 13px;
+  text-align: center;
+}
+.ka-trace .ka-trace-stack-marker {
+  display: block;
+  font: 13px/1.65 var(--trace-mono);
+  background: transparent;
+  color: var(--trace-text);
+}
+.ka-trace .ka-trace-layers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.ka-trace .ka-trace-layer {
+  border-top: 2px solid var(--trace-violet);
   padding-top: 10px;
 }
-.ka-trace[data-kind='rollout'] .ka-trace-canvas {
-  gap: 8px;
+.ka-trace .ka-trace-layer-name {
+  margin: 0 0 6px;
+  font: 550 14px/1.6 var(--trace-mono);
 }
-@media (max-width: 520px) {
+@container (max-width: 520px) {
   .ka-trace .ka-trace-head {
-    padding: 10px 12px;
-  }
-  .ka-trace .ka-trace-stages {
-    padding: 9px 10px 0;
-    gap: 5px;
-  }
-  .ka-trace .ka-trace-stage {
-    min-height: 38px;
-    padding: 6px 9px;
+    padding: 14px 13px 0;
+    gap: 8px;
   }
   .ka-trace .ka-trace-canvas {
-    padding: 10px;
-    gap: 9px;
+    padding: 12px 13px 16px;
+    gap: 15px;
   }
-  .ka-trace .ka-trace-section {
-    padding: 11px;
+  .ka-trace .ka-trace-stages {
+    padding: 12px 13px 0;
   }
-  .ka-trace .ka-trace-layers {
-    grid-template-columns: 1fr;
+  .ka-trace .ka-trace-story-title {
+    font-size: 19px;
   }
-  .ka-trace .ka-trace-flow {
-    flex-direction: column;
+  .ka-trace .ka-trace-story-detail {
+    font-size: 13px;
   }
-  .ka-trace .ka-trace-chip {
-    flex-basis: auto;
-    min-height: 58px;
+  .ka-trace .ka-trace-instruments {
+    gap: 5px;
   }
-  .ka-trace .ka-trace-arrow {
-    transform: rotate(90deg);
-    line-height: 1;
+  .ka-trace .ka-trace-instrument-art {
+    width: 100%;
+    aspect-ratio: 1.1;
+  }
+  .ka-trace .ka-trace-instrument-name,
+  .ka-trace .ka-trace-instrument-reading {
+    font-size: 13px;
+  }
+  .ka-trace .ka-trace-instruments[data-state]::before {
+    top: 42%;
+  }
+  .ka-trace .ka-trace-instruments[data-state='interrupted']::after {
+    top: calc(42% - 17px);
+  }
+  .ka-trace .ka-trace-isolation {
+    padding: 22px 6px 12px;
+  }
+  .ka-trace .ka-trace-strata {
+    grid-template-columns: 45% minmax(0, 1fr);
+  }
+  .ka-trace .ka-trace-strata-row {
+    padding-left: 9px;
+  }
+  .ka-trace .ka-trace-strata-name,
+  .ka-trace .ka-trace-strata-value {
+    font-size: 13px;
+  }
+  .ka-trace .ka-trace-strata-role {
+    display: block;
+    font-size: 13px;
+    margin-left: 0;
+  }
+  .ka-trace .ka-trace-strata-labels {
+    padding: 0;
+    gap: 8px;
+  }
+  .ka-trace .ka-trace-strata-value {
+    margin-top: 0;
+  }
+  .ka-trace .ka-trace-strata-geometry {
+    align-self: center;
+  }
+  .ka-trace .ka-trace-strata-art {
+    min-height: 230px;
+    object-fit: contain;
+  }
+  .ka-trace .ka-trace-file-view {
+    flex: 1;
+    font-size: 13px;
+    padding: 9px 6px;
   }
   .ka-trace .ka-trace-cpu-row {
-    grid-template-columns: 49px minmax(0, 1fr);
-    gap: 5px 8px;
+    grid-template-columns: 55px minmax(0, 1fr);
+    padding: 13px 5px;
   }
   .ka-trace .ka-trace-cpu-value {
     grid-column: 2;
@@ -764,205 +955,143 @@
   .ka-trace .ka-trace-cpu-detail {
     grid-column: 1/-1;
   }
-  .ka-trace .ka-trace-request {
-    grid-template-columns: 1fr;
+  .ka-trace .ka-trace-metric-value {
+    font-size: 23px;
   }
-  .ka-trace .ka-trace-value {
-    font-size: 12px;
-  }
-  .ka-trace .ka-trace-pair {
-    gap: 8px;
-  }
-  .ka-trace .ka-trace-note {
-    font-size: 12px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .ka-trace * {
-    animation: none !important;
-    transition: none !important;
-  }
-}
-@media (max-width: 520px) {
-  .ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
-    width: 63px;
-    font-size: 10px;
-  }
-  .ka-trace .ka-trace-matrix-number {
-    font-size: 11px;
-  }
-  .ka-trace .ka-trace-matrix-cell {
-    gap: 2px;
-    flex-wrap: nowrap;
-  }
-  .ka-trace .ka-trace-tick {
-    font-size: 6px;
+  .ka-trace .ka-trace-metrics,
+  .ka-trace .ka-trace-stack-limits {
+    gap: 9px;
   }
   .ka-trace .ka-trace-matrix th,
   .ka-trace .ka-trace-matrix td {
-    padding: 5px 1px;
+    padding: 8px 3px;
   }
-  .ka-trace .ka-trace-matrix-legend {
-    font-size: 10px;
+  .ka-trace .ka-trace-matrix-step {
+    padding: 5px;
+    min-width: 44px;
   }
-  .ka-trace[data-kind='cpu'] .ka-trace-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
+    width: 32%;
   }
-  .ka-trace[data-kind='cpu'] .ka-trace-metric {
-    padding: 7px 5px;
-  }
-  .ka-trace[data-kind='cpu'] .ka-trace-metric-value {
-    font-size: 14px;
-    letter-spacing: -0.4px;
-  }
-  .ka-trace[data-kind='cpu'] .ka-trace-metric-label {
-    font-size: 10px;
-  }
-  .ka-trace[data-kind='cpu'] .ka-trace-unit {
-    font-size: 10px;
-  }
-}
-.ka-trace .ka-trace-stack-trail {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.ka-trace .ka-trace-stack-stage {
-  appearance: none;
-  display: inline-flex;
-  width: auto;
-  min-height: 30px;
-  padding: 5px 8px;
-  margin: 0;
-  background: #f5f8fd;
-  border: 1px solid #dce5f1;
-  border-radius: 5px;
-  color: #526a8a;
-  font: inherit;
-  font-size: 11px;
-  line-height: 1.4;
-  cursor: pointer;
-}
-.ka-trace .ka-trace-stack-stage[aria-current='step'] {
-  color: #fff;
-  border-color: #245ce0;
-  background: #245ce0;
-}
-.ka-trace .ka-trace-stack-stage:focus-visible {
-  outline: 3px solid #c28a22;
-  outline-offset: 2px;
-}
-.ka-trace .ka-trace-stack-limits {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
-}
-.ka-trace .ka-trace-stack-network {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) 58px minmax(0, 1fr);
-  gap: 8px;
-  align-items: stretch;
-}
-.ka-trace .ka-trace-stack-zone {
-  padding: 10px;
-  border: 1px dashed #9eb5d9;
-  background: #f3f7ff;
-  border-radius: 8px;
-}
-.ka-trace .ka-trace-stack-zone:last-child {
-  background: #f1f8f7;
-  border-color: #9ebfb8;
-}
-.ka-trace .ka-trace-stack-nodes {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.ka-trace .ka-trace-stack-node {
-  flex: 1 1 65px;
-  padding: 8px 5px;
-  border: 1px solid #cfdced;
-  border-radius: 5px;
-  background: #fff;
-  font:
-    11px/1.5 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  text-align: center;
-}
-.ka-trace .ka-trace-stack-node.ka-trace-port-down {
-  background: #fff3db;
-  color: #8b580c;
-  border-color: #d8ae61;
-}
-.ka-trace .ka-trace-stack-port-state {
-  display: block;
-  font-size: 10px;
-  line-height: 1.3;
-}
-.ka-trace .ka-trace-stack-node-arrow {
-  color: #7087a7;
-  font-size: 16px;
-}
-.ka-trace .ka-trace-stack-veth {
-  align-self: center;
-  text-align: center;
-  color: #4d6d9b;
-}
-.ka-trace .ka-trace-stack-veth-arrow {
-  display: block;
-  font-size: 23px;
-  line-height: 1.4;
-}
-.ka-trace .ka-trace-stack-veth-label {
-  display: block;
-  font-size: 10px;
-}
-.ka-trace .ka-trace-stack-marker {
-  display: block;
-  font:
-    12px/1.6 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  color: #335988;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 520px) {
-  .ka-trace .ka-trace-stack-network {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 5px;
-  }
-  .ka-trace .ka-trace-stack-node {
-    flex-basis: 55px;
-    font-size: 10px;
-    padding: 7px 3px;
-  }
-  .ka-trace .ka-trace-stack-nodes {
+  .ka-trace .ka-trace-matrix-cell {
     gap: 3px;
   }
-  .ka-trace .ka-trace-stack-node-arrow {
-    font-size: 12px;
+  .ka-trace .ka-trace-ticks {
+    display: none;
+  }
+  .ka-trace .ka-trace-chip {
+    padding-top: 64px;
+  }
+  .ka-trace .ka-trace-chip .ka-trace-instrument-art {
+    width: 75px;
+    height: 70px;
+  }
+  .ka-trace .ka-trace-flow {
+    gap: 4px;
+  }
+  .ka-trace .ka-trace-chip-label {
+    font-size: 13px;
+  }
+  .ka-trace .ka-trace-arrow {
+    font-size: 17px;
+  }
+  .ka-trace .ka-trace-pods,
+  .ka-trace .ka-trace-rollout-sets {
+    grid-template-columns: 1fr;
+  }
+  .ka-trace .ka-trace-rollout-conditions {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .ka-trace .ka-trace-stack-network {
+    grid-template-columns: 1fr;
   }
   .ka-trace .ka-trace-stack-veth {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
+    flex-direction: row;
+    gap: 10px;
   }
   .ka-trace .ka-trace-stack-veth-arrow {
     transform: rotate(90deg);
   }
-  .ka-trace .ka-trace-stack-limits .ka-trace-metric {
-    padding: 7px 5px;
+  .ka-trace .ka-trace-layers {
+    grid-template-columns: 1fr;
   }
-  .ka-trace .ka-trace-stack-limits .ka-trace-metric-label,
-  .ka-trace .ka-trace-stack-limits .ka-trace-unit {
-    font-size: 10px;
+  .ka-trace .ka-trace-reading-strip {
+    gap: 5px 12px;
   }
-  .ka-trace .ka-trace-stack-limits .ka-trace-metric-value {
-    font-size: 18px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ka-trace *,
+  .ka-trace *::before,
+  .ka-trace *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
   }
+}
+@container (max-width: 520px) {
+  .ka-trace[data-kind='cpu'] .ka-trace-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metric:first-child {
+    grid-column: 1/-1;
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metric:first-child .ka-trace-metric-value {
+    font-size: 30px;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) > .ka-trace-chip {
+    display: grid;
+    grid-template-columns: 85px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    column-gap: 10px;
+    padding: 0;
+    min-height: 84px;
+    align-items: end;
+    text-align: left;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) .ka-trace-chip-label {
+    grid-column: 2;
+    align-self: end;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) .ka-trace-chip-value {
+    grid-column: 2;
+    align-self: start;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) .ka-trace-instrument {
+    position: static;
+    grid-row: 1/3;
+    grid-column: 1;
+    align-self: center;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) .ka-trace-instrument-art {
+    width: 90px;
+    height: 84px;
+  }
+  .ka-trace .ka-trace-flow:has(> .ka-trace-chip:nth-child(5)) > .ka-trace-arrow {
+    height: 22px;
+    width: 85px;
+    justify-content: center;
+    transform: rotate(90deg);
+  }
+}
+.ka-trace .ka-trace-matrix-number {
+  white-space: nowrap;
+}
+.ka-trace .ka-trace-comparison {
+  overflow: visible;
+}
+.ka-trace .ka-trace-matrix-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--trace-bg);
 }

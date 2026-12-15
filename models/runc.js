@@ -17,7 +17,7 @@ export function step(state, op) {
       if (state === 'stopped') return { error: 'cannot start a container that has stopped' };
       return { error: 'container does not exist' };
     case 'exit':
-      return state === 'running' ? { to: 'stopped' } : { error: '没有正在运行的业务进程' };
+      return state === 'running' ? { to: 'stopped' } : { error: '业务进程还没运行或已经退出' };
     case 'kill':
       if (state === 'created' || state === 'running') return { to: 'stopped' };
       if (state === 'stopped') return { error: 'container not running' };
@@ -27,7 +27,7 @@ export function step(state, op) {
       if (state === 'running') return { error: 'cannot delete container lab that is not stopped: running' };
       return { error: 'container does not exist' };
     default:
-      return { error: '未知操作' };
+      return { error: '无法识别这个操作' };
   }
 }
 
@@ -54,19 +54,19 @@ export function runcModel(p) {
     },
     created: {
       status: 'status=created',
-      proc: 'runc init 已在新 Namespace 中，阻塞于 exec.fifo',
+      proc: 'runc init 已进入新 Namespace，正等在 exec.fifo',
       fifo: '存在',
       dir: '存在',
       cg: '1 个进程',
     },
     running: {
       status: 'status=running',
-      proc: '同一 PID 已 exec 为 /lab-init（容器内 PID 1）',
+      proc: '同一 PID 已 exec 成 /lab-init（容器内 PID 1）',
       fifo: '已移除',
       dir: '存在',
       cg: '1 个进程',
     },
-    stopped: { status: 'status=stopped', proc: '已退出', fifo: '无', dir: '仍保留，需要 delete', cg: '空' },
+    stopped: { status: 'status=stopped', proc: '已退出', fifo: '无', dir: '仍在，需执行 delete', cg: '空' },
   }[state];
   return { state, bad, last, obs, deleted: state === 'none' && p.ops.length > 0 };
 }
@@ -206,11 +206,11 @@ export default {
       values: { ops },
       schematic: index === 0,
       caption: [
-        '独立 state root 的起点：无容器对象。',
-        'create 后：对象为 created，用户程序尚未启动；FIFO 与 cgroup 为状态机机制示意。',
-        'start 后：对象为 running，程序已打印 started 与内部 PID；FIFO 为机制示意。',
-        '退出后：对象为 stopped；日志中的 exitCode=0 为程序自报，独立 wait 结果未取得。',
-        'delete 后：state 查无对象，独立 list 为空；外部资源回收另有检查。',
+        '从独立的 state root 开始，此时没有容器对象。',
+        'create 后，对象处于 created，用户程序还没启动。FIFO 和 cgroup 只作状态机机制示意。',
+        'start 后，对象进入 running，程序打印了 started 和内部 PID。FIFO 仍只作机制示意。',
+        '进程退出后，对象变为 stopped。日志中的 exitCode=0 是程序自报，尚未取得独立 wait 结果。',
+        'delete 后，state 查不到对象，独立 list 也为空。外部资源是否回收，还要另查。',
       ][index],
       readouts: [
         [
@@ -241,16 +241,16 @@ export default {
   compute: runcModel,
   op(op, params, state) {
     if (op === 'pop') {
-      if (!params.ops.length) return { error: '没有可回退的操作' };
+      if (!params.ops.length) return { error: '还没有操作可回退' };
       return { params: { ops: params.ops.slice(0, -1) }, text: '已回退一步' };
     }
     if (!VOCAB.has(op)) return null;
     const r = step(state.state, op);
     if (r.error)
       return {
-        error: `runc ${op === 'exit' ? '（进程退出）' : op}：${r.error}；状态保持 ${LABEL[state.state]}`,
+        error: `runc ${op === 'exit' ? '（进程退出）' : op}：${r.error}。状态仍为 ${LABEL[state.state]}`,
       };
-    if (params.ops.length >= 12) return { error: '记录已满 12 条，请回退或还原' };
+    if (params.ops.length >= 12) return { error: '已记满 12 条，先回退或还原再试' };
     return {
       params: { ops: [...params.ops, op] },
       text: `${op === 'exit' ? '业务进程退出' : `runc ${op}`}：${LABEL[state.state]} → ${LABEL[r.to]}`,
@@ -270,7 +270,7 @@ export default {
       wide: draw(R, 'w', m),
       narrow: draw(R, 'n', m),
       legend: legend([
-        { line: 'control', text: '命令或事件引起的状态迁移' },
+        { line: 'control', text: '命令或事件改变状态' },
         { tone: 'blue', text: '当前：created' },
         { tone: 'green', text: '当前：running' },
         { tone: 'amber', text: '当前：stopped' },
@@ -290,7 +290,7 @@ export default {
         ),
         h('p', {
           class: 'ka-model-note',
-          text: '不允许的命令也可以按下：模型会给出 runc 的拒绝原因，状态不变。',
+          text: '也可以试试当前不允许的命令。模型会显示 runc 的拒绝原因，并保留当前状态。',
         }),
       ],
       readouts: [
@@ -318,7 +318,7 @@ export default {
           )
         : null,
       boundary:
-        '状态与报错按 runc 1.3 归纳，措辞随版本变化；未模拟 pause/resume、checkpoint 与 --force。2026-12-15 实测覆盖 create、start、退出与 delete 四步。',
+        '状态和报错来自对 runc 1.3 的归纳，措辞会随版本变化。模型未包含 pause/resume、checkpoint 与 --force。2026-12-15 实测走过 create、start、退出与 delete 四步。',
     };
   },
 };

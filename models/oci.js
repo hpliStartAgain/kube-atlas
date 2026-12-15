@@ -42,8 +42,8 @@ export function ociModel(p) {
     created,
     uid,
     start: created
-      ? `running：/lab-init 以 UID ${uid} 运行，根文件系统${p.readonly === 'yes' ? '只读' : '可写'}`
-      : '无对象可启动',
+      ? `running，/lab-init 以 UID ${uid} 运行，根文件系统${p.readonly === 'yes' ? '只读' : '可写'}`
+      : '还没有对象可启动',
   };
 }
 
@@ -59,9 +59,9 @@ function draw(R, variant, m) {
   const pending = frame && frame.lifecycle === 'none';
   const deleted = frame && frame.lifecycle === 'deleted';
   const label = pending
-    ? 'OCI bundle：输入准备中，runc create 尚未执行。'
+    ? 'OCI bundle 还在准备输入，尚未执行 runc create。'
     : deleted
-      ? 'OCI bundle：已依次启动、退出并删除；当前 list 为空。'
+      ? 'OCI bundle 已走完启动、退出和删除，当前 list 为空。'
       : `OCI bundle：${m.created ? 'runc create 成功，进入 created；start 为后续操作示意' : `在「${STAGES[m.failIndex].title}」失败：${m.error}`}。`;
   const cfg =
     frame?.configReady === false
@@ -252,12 +252,12 @@ export default {
       configReady: index > 0,
       schematic: index < 4,
       caption: [
-        '程序准备后：rootfs 含静态 lab-init，配置尚未写入；控件列出后续组装的对照条件。',
-        '配置写入后：bundle 输入已组装，runc create 尚未执行。',
-        '隔离项对照：图中检查点为机制示意，配置字段尚不能证明内核隔离生效。',
-        '输入核对后：JSON 与程序检查已做，runc create 尚未执行。',
-        'create 读回后：status=created，资源文件与配置相符；用户入口尚未启动。',
-        '收尾终点：running → stopped → delete，当前 list=[]；bundle 输入仍可保留。',
+        'rootfs 中已有静态 lab-init，还没写入配置。控件列出了接下来组装时可试的条件。',
+        '配置已写入，bundle 的输入备齐了，还没有执行 runc create。',
+        '先对照隔离项。图中检查点只说明机制，配置里有这些字段，还不能证明内核隔离已生效。',
+        '已检查 JSON 和程序，还没有执行 runc create。',
+        'create 后读到 status=created，资源文件与配置相符。用户入口还没启动。',
+        '依次经过 running → stopped → delete 后，当前 list=[]，bundle 输入仍可保留。',
       ][index],
       readouts: [
         [
@@ -295,7 +295,7 @@ export default {
   },
   compute: ociModel,
   say(p, m) {
-    return m.created ? 'create 成功，可以 start' : `create 失败：${m.error}`;
+    return m.created ? 'create 已成功，可以继续 start' : `create 失败：${m.error}`;
   },
   render(R) {
     const m = R.state;
@@ -304,9 +304,9 @@ export default {
       narrow: draw(R, 'n', m),
       legend: legend([
         { line: 'view', text: 'bundle 交给 runc' },
-        { line: 'forward', text: '已通过的检查' },
+        { line: 'forward', text: '检查已通过' },
         { line: 'control', text: 'runc start' },
-        { tone: 'red', text: '失败的检查点' },
+        { tone: 'red', text: '检查在此失败' },
         { tone: 'unknown', dash: true, text: '未执行' },
       ]),
       controls: [
@@ -340,19 +340,23 @@ export default {
         {
           k: 'create',
           label: 'runc create',
-          value: m.created ? '成功：status=created' : m.error,
+          value: m.created ? '已成功，status=created' : m.error,
           tone: m.created ? 'green' : 'red',
         },
         { k: 'start', label: 'runc start', value: m.start, tone: m.created ? 'green' : 'gray' },
         {
           k: 'id',
           label: '进程身份',
-          value: m.created ? (m.uid === 0 ? 'UID 0：需靠能力集与只读根收紧' : 'UID 65534，与实测一致') : '—',
+          value: m.created
+            ? m.uid === 0
+              ? 'UID 0，需用能力集和只读根收紧权限'
+              : 'UID 65534，与实测一致'
+            : '—',
           tone: m.created ? (m.uid === 0 ? 'amber' : 'green') : 'gray',
         },
       ],
       boundary:
-        '检查点顺序与报错按 runc 1.3 归纳，措辞随版本变化。最小 rootfs 只含静态程序 /lab-init，因此 /bin/sh 不存在。未模拟 seccomp、user namespace、cgroup 写入失败与 hooks。',
+        '这组检查点和报错来自对 runc 1.3 的归纳，措辞会随版本变化。最小 rootfs 只放了静态程序 /lab-init，没有 /bin/sh。模型未包含 seccomp、user namespace、cgroup 写入失败与 hooks。',
     };
   },
 };

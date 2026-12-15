@@ -79,7 +79,7 @@ export function schedulerLessonFrame(index, item) {
     {
       values: healthy,
       caption:
-        '本步实测投影：独立 Pod schedule-check 已绑定且 Running；没有读取节点名或调度得分。可调拓扑中的四个节点与资源数值是另一组教学条件。',
+        '这一步实测查到独立 Pod schedule-check 已绑定且 Running，还没有节点名或调度得分。可调图里的四个节点和资源数值属于另一组教学条件。',
       readouts: [
         r('pod', '对象', '独立 Pod schedule-check'),
         r('phase', 'phase', 'Running', 'green'),
@@ -89,7 +89,7 @@ export function schedulerLessonFrame(index, item) {
     {
       values: { ...healthy, selector: 'ssd', mem: 2048 },
       caption:
-        '本步实测投影：按不存在的 atlas.example/zone=nonexistent 重建；单节点过滤失败，不是原地迁移。四节点模型没有这一标签条件，控件起点仅作独立的无可行节点对照。',
+        '这一步按不存在的 atlas.example/zone=nonexistent 删除重建，单节点过滤失败，并未原地迁移。四节点模型没有这个标签条件，控件起点只是另一组没有可行节点的独立对照。',
       readouts: [
         r('selector', 'nodeSelector', 'atlas.example/zone: nonexistent'),
         r('phase', 'phase / bound', 'Pending / false', 'amber'),
@@ -105,7 +105,7 @@ export function schedulerLessonFrame(index, item) {
     {
       values: { ...healthy, selector: 'ssd', mem: 2048 },
       caption:
-        '本步实测投影：schedule-check 仍 Pending，同时读取两个 web 后端和独立请求；未把它的调度失败扩展为 Service 故障。',
+        '实测中 schedule-check 仍为 Pending，这一步还查了两个 web 后端和独立请求。它调度失败，不能据此认定 Service 也发生了故障。',
       readouts: [
         r('pod', 'schedule-check', '0/1 Pending；IP <none>', 'amber'),
         r('backends', '已运行的 web 后端', 'web-a / web-b：1/1 Running', 'green'),
@@ -116,7 +116,7 @@ export function schedulerLessonFrame(index, item) {
     {
       values: healthy,
       caption:
-        '本步实测投影：去掉 nodeSelector 后删除重建，选取新 UID 的 Pod Running 且请求成功的时刻；未采集调度得分或具体绑定节点名。',
+        '去掉 nodeSelector 并删除重建后，实测查到新 UID 的 Pod 已 Running，请求也成功了。这一步没有采集调度得分或具体绑定节点名。',
       readouts: [
         r('phase', 'phase / bound', 'Running / true', 'green'),
         r('request', '从重建 Pod 请求 Service', 'rc=0；body=atlas-web-a', 'green'),
@@ -126,7 +126,7 @@ export function schedulerLessonFrame(index, item) {
     {
       values: healthy,
       caption:
-        '本步为教学样例：展示标签不匹配的 FailedScheduling 与资源视图；不是恢复后重测得到的新故障。1900m / 3Gi 只属于示例单节点，四节点评分仍供独立推演。',
+        '这一步用教学样例对照标签不匹配的 FailedScheduling 和资源视图，不是恢复后重测得到的新故障。1900m / 3Gi 只属于示例单节点，四节点评分仍用于独立推演。',
       readouts: [
         r(
           'event',
@@ -253,7 +253,7 @@ export default {
   },
   compute: schedModel,
   say(p, m) {
-    return m.chosen ? `${m.feasible} 个节点可行，绑定 ${m.chosen}` : 'Pending：没有可行节点';
+    return m.chosen ? `${m.feasible} 个节点可行，绑定 ${m.chosen}` : 'Pending，没有节点通过过滤';
   },
   render(R) {
     const m = R.state;
@@ -264,10 +264,10 @@ export default {
       legend: R.projected
         ? lessonLegend()
         : legend([
-            { tone: 'gray', text: '已有请求' },
-            { tone: 'blue', text: '本 Pod 请求（容得下）' },
+            { tone: 'gray', text: '已有资源请求' },
+            { tone: 'blue', text: '本 Pod 请求（可容纳）' },
             { tone: 'red', text: '超出可分配或被过滤' },
-            { tone: 'green', text: '得分最高，写入绑定' },
+            { tone: 'green', text: '最高得分，写入绑定' },
           ]),
       controls: [
         R.seg(
@@ -310,7 +310,7 @@ export default {
         },
       ],
       boundary:
-        '过滤按默认顺序 TaintToleration → NodeAffinity → NodeResourcesFit，每个节点记录第一个失败原因；打分只计算 LeastAllocated 的 CPU 与内存平均剩余比例，省略 BalancedAllocation、拓扑分布与抢占。节点容量为示例。',
+        '先按默认顺序 TaintToleration → NodeAffinity → NodeResourcesFit 过滤，每个节点只记第一个失败原因。再用 LeastAllocated 计算 CPU 和内存的平均剩余比例。模型省略 BalancedAllocation、拓扑分布与抢占，节点容量只作示例。',
     };
   },
 };

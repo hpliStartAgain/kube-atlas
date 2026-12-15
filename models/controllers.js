@@ -16,7 +16,7 @@ export function controllerModel(p) {
   let queued = false;
   let retries = 0;
   let bad = -1;
-  let last = { op: '', text: '初始：期望 3，实际 3，队列为空' };
+  let last = { op: '', text: '起点期望 3、实际 3，队列为空' };
   const hist = [{ desired, actual: pods.length, fail: false, op: '' }];
   p.ops.forEach((op, i) => {
     let fail = false;
@@ -27,7 +27,7 @@ export function controllerModel(p) {
       }
       const gone = pods.shift();
       queued = true;
-      last = { op, text: `外部删除 ${gone}：informer 收到 DELETE 事件，键入队` };
+      last = { op, text: `从外部删除 ${gone} 后，informer 收到 DELETE 事件，将键入队` };
     } else if (SCALE.test(op)) {
       const n = Number(SCALE.exec(op)[1]);
       if (n === desired) {
@@ -40,7 +40,7 @@ export function controllerModel(p) {
       last = { op, text: `spec.replicas 改为 ${n}：generation=${generation}，键入队` };
     } else if (op === 'tick') {
       if (!queued) {
-        last = { op, text: '队列为空：没有事件，本轮不调谐（不会重复创建）' };
+        last = { op, text: '队列为空，没有事件要处理，这轮不调谐，也不会重复创建' };
       } else {
         const diff = desired - pods.length;
         observed = generation;
@@ -61,7 +61,7 @@ export function controllerModel(p) {
           } else {
             queued = false;
             retries = 0;
-            last = { op, text: `差值 +${diff}：创建 ${made} 个 Pod，期望与实际一致` };
+            last = { op, text: `差值 +${diff}，创建 ${made} 个 Pod 后，期望和实际一致` };
           }
         } else if (diff < 0) {
           const removed = pods.slice(diff);
@@ -71,7 +71,7 @@ export function controllerModel(p) {
           last = { op, text: `差值 ${diff}：删除 ${removed.join('、')}` };
         } else {
           queued = false;
-          last = { op, text: '差值为 0：只更新 status，不创建也不删除' };
+          last = { op, text: '差值为 0，只更新 status，不创建或删除 Pod' };
         }
       }
     }
@@ -87,7 +87,7 @@ export function controllersLessonFrame(index, item) {
     {
       values: { quota: 'none', ops: baseline },
       caption:
-        '教学样例：选取 wait Available 后的 RS 列表，期望、当前与 Ready 均为 2。模型内部由 3 调到 2 的合成历史不代表本课 API 代次。',
+        '先看 wait Available 后的 RS 列表，期望、当前与 Ready 都为 2。这是教学样例，模型内部从 3 调到 2 的合成历史不代表本课 API 代次。',
       readouts: [
         r('desired', 'DESIRED', '2'),
         r('current', 'CURRENT', '2', 'green'),
@@ -97,7 +97,7 @@ export function controllersLessonFrame(index, item) {
     {
       values: { quota: 'none', ops: [...baseline, 'kill', 'tick'] },
       caption:
-        '教学样例：聚焦一条删除与补位关系；命令按标签可选中多个 Running Pod，课文没有给出这一时刻的完整副本数，图不把它补成固定总数。',
+        '看一次删除怎样引起补位。这个教学样例中的命令按标签可选中多个 Running Pod，课文没有给出这一时刻的完整副本数，图中也不补出固定总数。',
       readouts: [
         r('original', '原对象', '原 Pod Terminating', 'amber'),
         r('created', '补位对象', '新后缀、新 UID；ContainerCreating', 'amber'),
@@ -107,7 +107,7 @@ export function controllersLessonFrame(index, item) {
     {
       values: { quota: 'none', ops: [...baseline, 'scale:5', 'tick'] },
       caption:
-        '教学样例：本步跨越批量创建的多个时刻；图聚焦 CURRENT 到 5 的收敛端。READY 随后跟上，课文未给出此时的准确就绪数。',
+        '这份教学样例跨越了批量创建的多个时刻，图中先看 CURRENT 达到 5 的结果。READY 随后跟上，课文没有给出此时的准确就绪数。',
       readouts: [
         r('desired', 'DESIRED', '5'),
         r('current', 'CURRENT 变化', '2 → 3 → 5', 'green'),
@@ -118,7 +118,7 @@ export function controllersLessonFrame(index, item) {
     {
       values: { quota: 'none', ops: [...baseline, 'scale:5', 'tick'] },
       caption:
-        '教学样例：默认选择健康分支，Warning 为空。FailedCreate / exceeded quota 是课文给出的条件反例，调整 ResourceQuota 后可独立演算，不表示本步实际发生了配额失败。',
+        '先看教学样例的健康分支，Warning 为空。课文还给出了 FailedCreate / exceeded quota 条件反例，可以调整 ResourceQuota 单独试算。这不表示本步实际发生了配额失败。',
       readouts: [
         r('warning', '当前健康分支', '无 Warning 事件', 'green'),
         r('failure', '若配额不足的条件示例', 'FailedCreate；exceeded quota', 'amber'),
@@ -128,7 +128,7 @@ export function controllersLessonFrame(index, item) {
     {
       values: { quota: 'none', ops: baseline },
       caption:
-        '教学样例：仅投影本步给出的 2 2 2 2 2 2。命令先读字段再 scale 回 2，与上一步扩到 5 不能拼成同一连续采样；缩容后的实际状态需另行读回。',
+        '图中只显示这份教学样例给出的 2 2 2 2 2 2。命令先读字段再 scale 回 2，与上一步扩到 5 不能拼成同一连续采样。缩容后的实际状态还要重新读回。',
       readouts: [
         r('generation', 'generation / observedGeneration', '2 / 2'),
         r('replicas', '期望 / 实际 / Ready / available', '2 / 2 / 2 / 2', 'green'),
@@ -256,17 +256,17 @@ export default {
   compute: controllerModel,
   op(op, params, state) {
     if (op === 'pop') {
-      if (!params.ops.length) return { error: '没有可回退的时间步' };
-      return { params: { ...params, ops: params.ops.slice(0, -1) }, text: '已回退一个时间步' };
+      if (!params.ops.length) return { error: '还没有时间步可回退' };
+      return { params: { ...params, ops: params.ops.slice(0, -1) }, text: '已回退一步' };
     }
     if (op === 'scale:up' || op === 'scale:down') {
       const n = state.desired + (op === 'scale:up' ? 1 : -1);
-      if (n < 0 || n > 6) return { error: '模型范围为 0 到 6 个副本' };
+      if (n < 0 || n > 6) return { error: '副本数只能设为 0 到 6' };
       op = `scale:${n}`;
     }
     if (!accept(op)) return null;
-    if (op === 'kill' && !state.actual) return { error: '当前没有 Pod 可删除' };
-    if (params.ops.length >= 16) return { error: '时间步已满 16 个，请回退或还原' };
+    if (op === 'kill' && !state.actual) return { error: '现在没有 Pod 可删除' };
+    if (params.ops.length >= 16) return { error: '已记满 16 个时间步，先回退或还原再试' };
     const np = { ...params, ops: [...params.ops, op] };
     return { params: np, text: controllerModel(np).last.text };
   },
@@ -279,7 +279,7 @@ export default {
       legend: R.projected
         ? lessonLegend()
         : legend([
-            { line: 'control', text: '事件与入队（控制关系）' },
+            { line: 'control', text: '事件入队（控制关系）' },
             { line: 'forward', text: '对 API 的写入' },
             { line: 'fail', text: '写入被拒绝' },
             { tone: 'amber', text: '期望（spec）阶梯线' },
@@ -292,7 +292,7 @@ export default {
           R.act('kill', '外部删除一个 Pod', { disabled: !m.actual }),
           R.act('scale:up', '期望 +1', { disabled: m.desired >= 6 }),
           R.act('scale:down', '期望 −1', { disabled: m.desired <= 0 }),
-          R.act('tick', '运行一次调谐 →', { primary: true }),
+          R.act('tick', '运行一次调谐', { primary: true }),
           R.act('pop', '回退一步', { disabled: !p.ops.length })
         ),
         R.seg('quota', 'ResourceQuota', [
@@ -317,7 +317,7 @@ export default {
         { k: 'pods', label: 'Pod', value: m.pods.length ? m.pods.join('、') : '无', tone: 'gray' },
       ],
       boundary:
-        '以 ReplicaSet 控制器为原型简化：新建 Pod 立即计入实际数，不区分 Pending 与 Ready；删除优先选最新 Pod（真实实现按就绪与年龄排序）；省略批量慢启动与 expectations 缓存。',
+        '这里简化了 ReplicaSet 控制器的处理过程。新建 Pod 立即计入实际数，不区分 Pending 与 Ready。删除时优先选最新 Pod，真实实现则按就绪与年龄排序。模型省略了批量慢启动与 expectations 缓存。',
     };
   },
 };

@@ -27,19 +27,20 @@ export function reviewReasons(attempt, item) {
   let hypothesis = null;
   for (const e of attempt.events) {
     const d = e.data;
-    if (e.type === 'predict' && d.choice !== item.steps[d.index].predict.answer) reasons.add('预测曾判断错误');
-    if (e.type === 'quiz' && d.choice !== item.quiz.answer) reasons.add('迁移题曾答错');
+    if (e.type === 'predict' && d.choice !== item.steps[d.index].predict.answer)
+      reasons.add(`第 ${d.index + 1} 步答错过预测题`);
+    if (e.type === 'quiz' && d.choice !== item.quiz.answer) reasons.add('课后题答错过');
     if (e.type === 'probe') seen.add(d.id);
     if (e.type === 'hypothesis') {
       hypothesis = d.index;
-      if (!item.hypotheses[d.index].correct) reasons.add(`曾误判：${item.hypotheses[d.index].label}`);
+      if (!item.hypotheses[d.index].correct) reasons.add(`当时判断：${item.hypotheses[d.index].label}`);
     }
     if (e.type === 'fix') {
-      if (!item.fixes[d.index].correct) reasons.add('曾选择不合适的处置');
+      if (!item.fixes[d.index].correct) reasons.add(`当时选了：${item.fixes[d.index].label}`);
       else if (!item.required.every((id) => seen.has(id)) || !item.hypotheses[hypothesis]?.correct)
-        reasons.add('曾在证据不足时处置');
+        reasons.add(`关键检查没齐时就尝试：${item.fixes[d.index].label}`);
     }
-    if (e.type === 'hint') reasons.add('使用过提示');
+    if (e.type === 'hint') reasons.add('看过提示');
   }
   return [...reasons];
 }

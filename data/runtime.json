@@ -2,22 +2,22 @@
   {
     "deep": [
       {
-        "body": "OCI Linux 配置的 namespaces、resources、mounts 分别驱动命名空间建立或加入、cgroup 资源应用以及挂载准备。runc v1.3.3 的 prepareRootfs 负责准备根目录和挂载，再由后续初始化路径完成切根等工作。字段不是一张「隔离已成功」证明；用 state 的宿主 PID 关联 /proc/<PID>/ns、mountinfo、cgroup，再读实际控制文件，才能逐项核对。namespace 的 path 为空表示新建；填写合法句柄路径表示加入既有空间，二者的共享关系不同。",
-        "title": "配置怎样落到内核"
+        "body": "先把配置里的三组字段对应到动作：namespaces 建立或加入命名空间，resources 应用 cgroup 限额，mounts 准备挂载。runc v1.3.3 的 prepareRootfs 会准备根目录与挂载，后续初始化路径再完成切根等工作。要检查是否生效，可以用 state 中的宿主 PID 找 /proc/<PID>/ns、mountinfo 和 cgroup，再读资源控制文件。配置本身还不能证明隔离已经建立。namespace 的 path 留空表示新建空间，填入合法句柄路径则表示加入已有空间，两种写法决定了不同的共享关系。",
+        "title": "配置最后落到哪里"
       },
       {
-        "body": "execve 需要的不只是文件名。脚本的 shebang 指向解释器，动态 ELF 的 PT_INTERP 指向动态链接器，运行中还可能打开证书、时区或配置。本例把依赖压缩为可信静态 Go 程序与 procfs，便于辨认每个新增挂载的作用。root.readonly 只约束根挂载；bind、tmpfs 和可写卷有各自权限。网络、设备、能力集、Seccomp、用户映射与内核漏洞共同决定边界，实验成功只证明这份固定程序能运行。",
-        "title": "rootfs 的最小依赖"
+        "body": "execve 能找到入口文件，并不意味着依赖齐全。脚本要沿 shebang 找解释器，动态 ELF 要沿 PT_INTERP 找动态链接器，程序运行时还可能读取证书、时区或配置。本例只放可信静态 Go 程序和 procfs，就是为了让每个新增挂载的作用容易辨认。root.readonly 只约束根挂载，bind、tmpfs 和可写卷要分别看权限。网络、设备、能力集、Seccomp、用户映射以及内核漏洞都会影响隔离边界。这次运行成功，只能证明这份固定程序能运行。",
+        "title": "入口文件在，为什么还缺东西"
       },
       {
-        "body": "在「复现与实测」打开联网容器综合实验。第 2 步中，控制进程通过合并目录写入 state/marker.txt。下层仍读到 base-marker，上层和合并视图都变成 copy-up-marker。先查哪一层变了，再看哪个进程有写权限。\n\n第 3 步，runc 用这份合并视图作为容器根目录。第 5 步，服务以 UID 65534 返回 copy-up-marker，同时报告 rootReadOnly=true。前一次写入发生在组装阶段，应用启动时看到的是只读根挂载。挂载的访问方式与层中是否已有数据，是两个独立问题。\n\n换个条件试想，如果在 /state 上又挂了一个空卷，应用将从哪里读取文件？路径查找会跨入这个挂载点。此时即使镜像和可写层中都能找到文件，应用也可能报告文件不存在。先核对实际挂载，再去检查构建产物。",
-        "title": "同一个文件，为什么先能改，后来只能读？"
+        "body": "打开「复现实验」中的「把文件层、进程和私有网络接起来」（linux-container-stack），先看第 2 步。控制进程经合并目录写入 state/marker.txt，随后下层仍是 base-marker，上层和合并视图都读到 copy-up-marker。写入发生在组装阶段，先记下变的是哪一层。\n\n到第 3 步，runc 把这份合并视图用作容器根目录。第 5 步，UID 65534 的服务返回 copy-up-marker，同时报告 rootReadOnly=true。文件已有内容，与应用启动后的根挂载是否允许写入，要分别检查。\n\n再换一个条件：如果给 /state 挂上空卷，应用会读到哪里？路径查找进入挂载点后，就要从卷中找文件。即使镜像层和可写层中仍有原文件，应用也可能报文件不存在。遇到这种情况，先看实际挂载，再查构建产物。",
+        "title": "组装时能写，应用里为什么只读"
       }
     ],
     "group": "runtime",
     "id": "oci-bundle",
     "lab": {
-      "cleanup": "先确认 stopped，再精确 delete atlas-demo；独立 list 应为空。若异常只处理该 state root 下的 atlas-demo，确认对象归属后 kill，再 delete。检查本次 config.json 指向的自有 cgroup 为空且已移除，确认 WORK 内没有挂载，最后仅删除该 mktemp 目录；挂载或进程残留时保留目录排查。",
+      "cleanup": "确认对象已 stopped 后，精确 delete atlas-demo，再查独立 list 是否为空。发生异常时，只处理本次 state root 下的 atlas-demo，核实归属后再 kill、delete。随后核对 config.json 指向的自有 cgroup，确认其中已无进程且 cgroup 已移除。WORK 内没有挂载后，才删除本次 mktemp 目录。有挂载或进程残留就保留目录继续排查。",
       "commands": [
         "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
         "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
@@ -26,8 +26,8 @@
         "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo",
         "runc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json"
       ],
-      "expect": "看见 config.json 与静态 rootfs 组成 bundle；created、running、stopped 分开出现。具体 PID、时序和编译器版本随环境变化；程序仅运行约 3 秒。",
-      "requires": "可丢弃 Linux x86_64 虚拟机；root shell；Go、Python 3、runc 1.3.3；cgroup v2 根层已启用 cpu/memory/pids。先解压 Linux 实验包，确认 lab-init.go 为随附可信程序。以下为手工组装推演配方，完整受限实测由实验包固定脚本提供。缺依赖、控制器或独占环境即停止；不要调整在服役主机。"
+      "expect": "观察 config.json 和静态 rootfs 如何组成 bundle，再分别读到 created、running、stopped。程序约运行 3 秒，具体 PID、采样时序和编译器版本可与样本不同。",
+      "requires": "使用可丢弃的 Linux x86_64 虚拟机和 root shell，备好 Go、Python 3、runc 1.3.3。cgroup v2 根层须已启用 cpu/memory/pids。先解压 Linux 实验包，核对随附的 lab-init.go，确认它是本次可信程序。下方是手工组装的推演配方，完整受限实测使用实验包固定脚本。缺依赖、缺控制器或无法独占环境时停止，不要为完成练习调整在服役主机。"
     },
     "minutes": 28,
     "nodes": [
@@ -38,17 +38,17 @@
       "进程"
     ],
     "order": 1,
-    "question": "只有一个可执行文件时，runc 还需要哪些材料，才能把它作为隔离进程启动？",
+    "question": "手头只有一个可执行文件。要让 runc 在隔离环境中启动它，还得准备哪些文件和配置？",
     "quiz": {
       "answer": 2,
       "choices": [
-        "核对 ELF 架构与宿主架构是否相符",
-        "核对 mountinfo 中 procfs 的挂载视角",
-        "核对 PT_INTERP 与新根内的共享库",
-        "核对 cgroup 的 pids.current 与上限"
+        "程序架构与宿主架构是否一致",
+        "mountinfo 中 procfs 的挂载视角",
+        "PT_INTERP 路径及新根中的共享库",
+        "cgroup 的 pids.current 与任务上限"
       ],
-      "prompt": "将程序改成动态链接 ELF 后，create 成功、start 报 no such file or directory，但 rootfs 中能看见该程序。下一项最有价值的检查是什么？",
-      "reason": "文件存在而 exec 报 ENOENT，优先核对动态加载器路径。架构错误通常提供不同 exec 错误，procfs 视角与 pids 限额也不能解释丢失的解释器。若出现 Exec format error 或 EAGAIN，再分别检查架构或任务限额。"
+      "prompt": "把入口换成动态链接 ELF 后，create 成功，start 却报 no such file or directory。已确认 rootfs 中有入口文件，接下来优先查什么？",
+      "reason": "文件存在却报 ENOENT，先沿 PT_INTERP 检查动态加载器能否从新根找到。架构错误通常会给出另一类 exec 错误，procfs 视角和 pids 上限也解释不了解释器缺失。若读到 Exec format error，再查架构。若读到 EAGAIN，再查任务限额。"
     },
     "related": [
       "runc-life",
@@ -79,72 +79,72 @@
           "url": "https://raw.githubusercontent.com/opencontainers/runc/v1.3.3/libcontainer/rootfs_linux.go"
         }
       ],
-      "note": "生命周期与资源读回来自公开 Linux 实测；手工目录、完整配方和缺依赖分支为教学推演。只有固定可信程序被执行；无 user namespace，Seccomp=0。",
+      "note": "生命周期和资源读数采自 2026-12-15 的公开 Linux 实测，bundle 的 ociVersion=1.2.0。环境版本见下方记录，状态与资源数值保留，路径、ID 和命令变量使用教学形式。手工目录、完整组装配方与缺依赖分支是教学推演。实测只执行固定可信程序，未配置 user namespace，Seccomp=0。",
       "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
     },
     "steps": [
       {
         "command": "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
-        "explain": "容器执行的是 Linux 程序。rootfs 无须是一套完整发行版；但程序依赖的解释器、动态链接器和文件必须能从新根找到。把宿主 /bin/echo 直接复制进去，可能因 ELF 解释器缺失而报 ENOENT，即使文件本身存在。",
+        "explain": "rootfs 不必装下一整套 Linux 发行版，但必须提供程序要用的文件。脚本需要解释器，动态 ELF 需要动态链接器，运行时依赖也要能从新根找到。直接复制宿主的 /bin/echo，即使文件确实存在，也可能因缺少 ELF 解释器而报 ENOENT。本例用静态程序减少这些依赖。",
         "focus": 0,
         "output": "教学推演：rootfs/ 下只有 lab-init、proc/、dev/；静态程序不要求 /bin/sh。",
-        "title": "准备程序",
-        "why": "先排除镜像下载、动态链接器和交互终端带来的变量。"
+        "title": "先放入静态程序",
+        "why": "这次先不引入镜像下载、动态链接器和交互终端，便于看清程序启动到底需要什么。"
       },
       {
         "command": "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
-        "explain": "root.path 相对 bundle 解释，process.args 的绝对路径在容器根内解释。OCI Runtime Specification 描述运行配置；OCI Image Specification 描述可分发的镜像，两者不能用文件名互换。这里没有镜像 manifest，也能运行。",
+        "explain": "先看 root.path：rootfs 是相对于 bundle 的目录。再看 process.args：/lab-init 要从容器的新根开始找。这里提供的是 OCI Runtime Specification 所描述的运行配置，没有镜像 manifest 也能运行。OCI Image Specification 描述的是分发镜像，不能把两份规范的对象仅凭文件名混用。",
         "focus": 2,
         "output": "教学推演：ociVersion=1.2.0；root.path=rootfs；process.args=[\"/lab-init\"]；cwd=/；user=65534:65534。",
         "predict": {
           "answer": 1,
           "choices": [
-            "仍能创建，在 start 时才解析 root.path",
-            "创建失败，根目录准备无法完成",
-            "沿用旧根，等程序访问文件时再报错"
+            "create 能完成，到 start 才解析根目录",
+            "create 会失败，无法准备所需根目录",
+            "create 沿用旧根，访问文件时才会失败"
           ],
-          "prompt": "如果只把 root.path 改为 missing-rootfs，而 /lab-init 仍在原目录，会怎样？",
-          "reason": "root.path 指向运行时必须使用的目录，目录缺失会阻断创建。若目录存在但入口依赖缺失，则可能到 start 才失败；这两类证据应分开。"
+          "prompt": "只把 root.path 改成 missing-rootfs，/lab-init 仍留在原来的 rootfs 中。执行 create 会发生什么？",
+          "reason": "运行时要用 root.path 准备根目录，目录不存在会挡住 create。另一个情况是目录存在、入口依赖却不齐，这时可能到 start 才报错。排查时先分清失败发生在哪一步。"
         },
-        "title": "写入配置",
-        "why": "把「运行什么」与「从哪里看文件」写成可审阅的字段。"
+        "title": "写清入口和根目录",
+        "why": "先看配置如何分别指定程序入口与文件系统根目录，后面才能判断路径是在哪一侧解析的。"
       },
       {
         "command": "python3 - <<'READ'\nimport json,os,pathlib\nc=json.loads((pathlib.Path(os.environ[\"WORK\"])/\"bundle/config.json\").read_text())\nfor k in [\"namespaces\",\"cgroupsPath\",\"resources\"]: print(k,c[\"linux\"][k])\nprint(\"mounts\",c[\"mounts\"])\nREAD",
-        "explain": "新 network namespace 初始不含可访问外部的业务接口；新 mount namespace 不自动提供正确 procfs；cgroup namespace 改变可见路径，资源限制由 resources 和实际层级决定。只读根目录外仍可有独立可写挂载，本例 /dev 是 tmpfs。",
+        "explain": "namespaces 中列了 network，不表示容器已经有通往外部的业务接口。列了 mount，也还得正确挂载 procfs。cgroup namespace 改变的是可见路径，资源限额要看 resources 和实际 cgroup 层级。根目录只读也不妨碍另挂可写文件系统，本例的 /dev 就是 tmpfs。",
         "focus": 3,
         "output": "教学推演：namespaces 包含 pid/mount/uts/ipc/network/cgroup；mounts 含 proc 与 tmpfs；memory.limit=134217728；pids.limit=32。",
-        "title": "拆开隔离项",
-        "why": "把进程视角、挂载视图与资源预算分别定位到字段。"
+        "title": "分开看视角和限制",
+        "why": "逐项找出哪些字段改变进程所见，哪些字段规定资源预算，哪些字段准备挂载。"
       },
       {
         "command": "python3 -m json.tool \"$WORK/bundle/config.json\"\ntest -x \"$WORK/bundle/rootfs/lab-init\"\nfile \"$WORK/bundle/rootfs/lab-init\"",
-        "explain": "json.tool 只检查 JSON 语法。还要核对字段满足规范、文件可执行、架构匹配、内核允许 namespace 与 cgroup 操作。Seccomp 和 user namespace 未配置，不能由「有 namespace」推断适合运行不可信程序。",
+        "explain": "json.tool 通过，只能说明 JSON 语法可解析。接着还要核对规范字段、文件执行权限、程序架构，以及内核是否允许本次 namespace 和 cgroup 操作。本例没有配置 Seccomp 和 user namespace，仅凭这些命名空间还不能判断它适合运行不可信程序。",
         "focus": 1,
         "output": "教学推演：JSON 可解析；目标为 Linux amd64 静态可执行文件。",
-        "title": "核对输入",
-        "why": "让语法错误、执行路径错误与隔离能力不足有不同检查入口。"
+        "title": "启动前查一遍输入",
+        "why": "先查 JSON、入口文件和架构，让配置错误与内核能力不足各有可查的位置。"
       },
       {
         "command": "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "本次受限脚本读回的是容器自身 cgroup。OCI memory.limit 使用字节，CPU quota/period 使用微秒。控制文件与配置相符是下层证据；程序此时尚未执行用户入口，不能把 created 当作业务成功。",
+        "evidence": "Linux 实测节选，将 created 状态与容器自身 cgroup 的资源读数并列展示。路径、ID 和命令变量使用教学形式。",
+        "explain": "这份实测节选把 created 状态与容器自身 cgroup 的读数放在一起。memory.limit 的单位是字节，CPU quota/period 的单位是微秒，控制文件可以用来逐项核对配置。此时用户入口还没执行，created 也就不能回答应用是否工作正常。",
         "focus": 3,
         "output": "实测节选：status=created；cpu.max=100000 100000；memory.max=134217728；pids.max=32。",
-        "title": "创建并读回",
-        "why": "检查配置是否真的转成运行对象和控制文件。"
+        "title": "创建后读回状态和限额",
+        "why": "配置写好了，还要看运行时是否建立对象、是否把限额写进了控制文件。"
       },
       {
         "command": "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo\nrunc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "runc 启动同一宿主内核上的进程，没有启动客户内核。PID、权限与资源是不同维度。程序打印 exitCode=0 是应用输出，本记录没有独立 wait 退出码，完整退出诊断留到生命周期一课。",
+        "evidence": "Linux 实测节选，覆盖启动、停止与 delete 后的独立列表查询。程序的独立 wait 退出码未采集。",
+        "explain": "程序运行在宿主的 Linux 内核上，runc 没有为它启动客户内核。这里读到状态变化、容器内 PID 和权限字段，尚无独立 wait 退出码。下一课「create 之后，程序启动了吗？」第 4 步展示的 exitCode=0 来自应用标准输出，与 wait 得到的进程退出状态要分开判断。",
         "focus": 4,
         "output": "实测节选：running → stopped；程序内 pid=1、ppid=0；CapEff=0；NoNewPrivs=1；Seccomp=0；delete 后独立 list=[]。",
-        "title": "启动并收尾",
-        "why": "同时确认程序行为、退出状态与资源回收。"
+        "title": "启动、等退出，再删除",
+        "why": "沿着程序输出、状态变化和对象回收查到底，别在 start 返回时就结束检查。"
       }
     ],
-    "summary": "把静态程序、根目录、挂载、命名空间与资源配置装进同一份可解释的 bundle。",
+    "summary": "不用先做镜像。把静态程序放进 rootfs，再逐项写清入口、挂载、命名空间和资源上限。",
     "tags": [
       "OCI",
       "runc",
@@ -153,34 +153,34 @@
       "cgroup",
       "config.json"
     ],
-    "title": "怎样组装一个 OCI Bundle？"
+    "title": "从一个程序装出 OCI Bundle"
   },
   {
     "deep": [
       {
-        "body": "OCI 标准描述 create、start、kill、delete 等操作及 created/running/stopped 状态。runc run 是 CLI 对常用生命周期的组合，默认前台模式会管理等待与清理；不同选项会改变分离和保留行为。为了观察阶段，本课使用 create/start/delete。runc 是调用低层隔离机制的工具进程，业务程序与 runc CLI 生命周期不同。不能靠 ps 中找不到 runc 判断容器已停止。",
-        "title": "run 组合了哪些阶段"
+        "body": "OCI 标准分别描述 create、start、kill、delete 等操作，以及 created/running/stopped 状态。runc run 把常用阶段组合成一条 CLI 命令，默认前台模式会管理等待与清理，选项不同，分离和保留行为也会变化。本课拆成 create/start/delete，就是为了把这些阶段逐个看清。runc CLI 是调用底层隔离机制的工具进程，业务进程有自己的生命周期。在 ps 中找不到 runc，不能直接认定容器停止了。",
+        "title": "为什么 run 返回与容器退出要分开看"
       },
       {
-        "body": "state 的 status 回答容器生命周期阶段，日志回答程序输出了什么，wait 返回值回答进程如何结束，应用请求回答是否完成业务。它们的采样边界不同。脚本打印 exitCode=0 后仍可能在最终返回前遭信号终止；因此打印文本不能当作内核 wait 状态。使用 containerd Task API 时，可以通过 Wait 或退出事件取得退出状态与时间，再关联日志和用户请求。对未知终态不要直接重建同名对象覆盖现场。",
-        "title": "状态与退出证据"
+        "body": "先按问题选证据：state.status 查生命周期阶段，日志查程序输出，wait 返回值查进程如何结束，应用请求查业务是否完成。它们的采样时刻和含义不同。程序即使先打印 exitCode=0，也可能在真正返回前被信号终止，因此这行文本不能替代内核 wait 状态。通过 containerd Task API 管理任务时，可以用 Wait 或退出事件取得状态与时间，再关联日志和用户请求。终态还不清楚时，不要用同名对象重建覆盖现场。",
+        "title": "哪条证据能回答进程怎么退出"
       },
       {
-        "body": "先别重启。打开「复现与实测」里的联网容器综合实验，第 3 步记录了 created，状态中已有 PID，可供后续把 veth 对端放进容器的网络空间。这时还没有收到应用响应。第 4 步接通私有网桥，第 5 步启动程序，才第一次取得 HTTP 200。\n\n第 6 步只关闭桥端口。客户端连接超时，未取得 HTTP 状态。此时 runc 仍报告 running，宿主侧记录的 init PID 与先前一致。第 7 步只把原端口重新打开，客户端又读到同一文件内容。恢复过程中没有调用第二次 runc start。\n\n这个对照能把故障收窄到那一次链路变化。真实值班时，两个容器都能报告自己是 PID 1，长时间内宿主 PID 也可能复用。还要核对容器 ID、启动时刻和观测窗口。只看到 running 或一次请求超时，都不足以决定重启。",
-        "title": "服务连不上，先重启哪一个进程？"
+        "body": "打开「复现实验」中的「把文件层、进程和私有网络接起来」（linux-container-stack）。第 3 步记录 created，第 4 步的命令使用容器的宿主 PID，把 veth 对端放入它的网络空间并接通私有网桥。第 5 步启动程序后，才首次取得 HTTP 200。\n\n第 6 步只关闭桥端口，客户端随后连接超时，没有取得 HTTP 状态。同期 runc 仍报告 running，宿主侧记录的 init PID 也与先前一致。第 7 步重新打开原端口，就又能读到同一文件内容，期间没有第二次调用 runc start。\n\n在这次对照中，可以把失败范围收窄到那一次网络变化。真实值班还得防止认错进程：不同容器都可能报告 PID 1，宿主 PID 也可能在较长时间内被复用。把容器 ID、启动时刻和观测窗口一起核对，再决定是否重启。一次 running 或一次请求超时，都还不够。",
+        "title": "请求超时，先看看进程有没有变"
       }
     ],
     "group": "runtime",
     "id": "runc-life",
     "lab": {
-      "cleanup": "固定脚本负责自有对象回收；读回 cleanup 的 cgroupAbsent、workAbsent、hostOwnedMounts 和 hostLinksEqual。失败时按回执精确检查本次 ID，保留未确认的目录。",
+      "cleanup": "固定脚本回收本次自有对象。结束后读回 cleanup 中的 cgroupAbsent、workAbsent、hostOwnedMounts 和 hostLinksEqual。若回收失败，按回执中的本次 ID 精确检查，尚未确认安全的目录先保留。",
       "commands": [
         "python3 linux-lab.py",
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o lab-init lab-init.go",
         "sudo python3 linux-lab.py --run --consent disposable-linux --binary ./lab-init"
       ],
-      "expect": "公开回放的三个状态依次为 created/running/stopped，删除后独立 list 为空；本地时序和 PID 不要求一致。",
-      "requires": "在可丢弃 root Linux 使用随附 Linux 实验包；先阅读 README、固定脚本和程序源码，构建 lab-init。脚本需要 cgroup v2 cpu/memory/pids；依赖不足、已有对象冲突或无法确认回收即停止。"
+      "expect": "公开回放依次记录 created/running/stopped，删除后独立 list 为空。本地 PID 和状态采样时序可以不同。",
+      "requires": "在可丢弃的 Linux 环境中使用随附实验包，以 root 权限运行。先读 README、固定脚本和程序源码，再构建 lab-init。脚本要求 cgroup v2 已提供 cpu/memory/pids。依赖不足、已有对象冲突，或无法确认回收时，停止实验。"
     },
     "minutes": 23,
     "nodes": [
@@ -191,17 +191,17 @@
       "delete"
     ],
     "order": 2,
-    "question": "创建命令已经返回，用户程序为什么还没有运行，程序退出后又剩下什么？",
+    "question": "runc create 返回 0，能确认 /lab-init 已经执行了吗？它退出后，还要回收哪些对象？",
     "quiz": {
       "answer": 3,
       "choices": [
-        "按 CLI 退出码判断业务终态",
-        "按最后一条 stdout 判断已退出",
-        "按 state 目录存在判断仍运行",
-        "继续核对 Task 与业务进程"
+        "用 CLI 退出码判定业务终态",
+        "用最后一条 stdout 判定进程已退出",
+        "用 state 目录是否存在判定仍在运行",
+        "继续查询 Task 与业务进程状态"
       ],
-      "prompt": "监控看到 runc CLI 已退出，但尚未取到业务进程终态。下一步先做什么？",
-      "reason": "CLI 返回与业务进程退出是不同事件。stdout 末行可能早于退出，状态目录也可保留 stopped 对象；应核对执行状态与请求，再按需要获取 wait 退出结果。"
+      "prompt": "监控发现 runc CLI 已退出，业务进程的终态还没拿到。先查哪一项？",
+      "reason": "CLI 返回和业务进程退出不是同一事件。最后一行 stdout 可能早于真正退出，state 目录里也可能留着 stopped 对象。先核对执行状态与请求表现，需要退出结果时再取 wait 证据。"
     },
     "related": [
       "oci-bundle",
@@ -227,67 +227,67 @@
           "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/task.go"
         }
       ],
-      "note": "状态序列与 delete 回读来自公开 Linux 实测；run 组合、wait 及异常分支按规范与固定版本源码解释。程序打印退出值与独立 wait 证据分别说明。",
+      "note": "created/running/stopped 序列和 delete 后的查询结果采自 2026-12-15 的公开 Linux 实测，bundle 的 ociVersion=1.2.0，环境版本见下方记录。状态与资源数值保留，路径、ID 和命令变量使用教学形式。run 的组合行为、wait 和异常分支依据规范与固定版本源码解释。应用打印的退出值与独立 wait 结果分别判断。",
       "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
     },
     "steps": [
       {
         "command": "runc --root \"$STATE\" list --format json",
-        "explain": "runc 的 --root 是运行时状态目录，bundle/rootfs 是容器文件系统。两者用途不同。独立 state root 防止与其他管理器的容器 ID 混用；不要对 containerd 管理的对象另开 runc 命令进行操作。",
+        "explain": "--root 指定 runc 保存运行时状态的位置，bundle/rootfs 则是容器要使用的文件系统。把 state root 单独放置，可以避免与其他管理器混用容器 ID。遇到 containerd 管理的对象，不要再自行用 runc 操作它。",
         "focus": 0,
         "output": "教学推演：[]；STATE 是本次独立 state root，不是服务默认目录。",
-        "title": "建立起点",
-        "why": "先确认状态目录和容器 ID 属于本次实验。"
+        "title": "确认这次实验的对象范围",
+        "why": "先看独立状态目录中有哪些对象，确认待操作的容器 ID 属于本次实验。"
       },
       {
         "command": "runc --root \"$STATE\" create --bundle \"$BUNDLE\" \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "create 完成后已有容器初始化进程和运行环境，用户定义的程序尚未开始。state 的 pid 是宿主视角的初始化进程 PID；本次公开记录省略具体数值。OCI state 不等于工作负载健康探测。",
+        "evidence": "Linux 实测的 created 状态节选；具体宿主 PID 未公开。",
+        "explain": "created 时，容器初始化进程和运行环境已经建立，用户指定的程序还没有开始。state.pid 给的是宿主视角的初始化进程 PID，公开记录省略了具体数字。这个状态回答生命周期到了哪一步，还不能回答工作负载是否健康。",
         "focus": 1,
         "output": "实测节选：status=created。",
         "predict": {
           "answer": 1,
           "choices": [
-            "能，create 已生成初始化进程",
-            "不能，尚需 start 并核对输出",
-            "不能，必须先等待 stopped",
-            "能，state.pid 就是入口执行证据"
+            "能，初始化进程已经生成",
+            "不能，还要 start 并检查程序输出",
+            "不能，要先等容器进入 stopped",
+            "能，state.pid 已经证明入口执行"
           ],
-          "prompt": "create 返回 0 后，能否认定程序打印了 started？",
-          "reason": "created 可以已有 init 进程，但用户入口仍受 start 阶段控制。stopped 是退出后的状态，无法作为开始执行的前提；pid 存在也不能替代用户程序的输出。"
+          "prompt": "create 返回 0，此时能认定用户程序已经打印 started 吗？",
+          "reason": "init 进程存在与用户入口开始执行之间，还隔着 start。stopped 属于进程退出后的阶段，不是启动的前提。要判断程序做了什么，PID 之外还得看实际输出。"
         },
-        "title": "只创建",
-        "why": "观察运行环境建立与程序入口之间的间隔。"
+        "title": "执行 create，再读状态",
+        "why": "把 create 返回后的状态单独记下来，后面再与程序日志对照。"
       },
       {
         "command": "runc --root \"$STATE\" start \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\ncat \"$INIT_LOG\"",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "running 说明入口已启动。pid=1 来自容器内部，state.pid 来自宿主，不能直接拿两个数字相等来验收。需要 NSpid 或 /proc 对应关系。短命程序可能在下一次 state 查询前已退出，采样时序要与日志结合。",
+        "evidence": "Linux 实测节选，将 running 状态与程序启动输出对照。容器内 PID 与宿主 PID 使用不同视角。",
+        "explain": "此时 state 报告 running，日志也打印了 phase=started。程序里的 pid=1 属于容器视角，state.pid 属于宿主视角，不能靠两个数字相等来确认身份，需要查 NSpid 或 /proc 对应关系。短命程序还可能在下一次 state 查询前退出，所以状态与日志要按采样时序一起读。",
         "focus": 2,
         "output": "实测节选：status=running；程序打印 phase=started、pid=1、ppid=0。",
-        "title": "启动入口",
-        "why": "将状态变化与程序实际运行连起来。"
+        "title": "启动后对照日志与 PID",
+        "why": "把入口执行的日志与运行时状态放在一起看，避免单凭一个 PID 判断启动结果。"
       },
       {
         "command": "# 固定程序约 3 秒后返回；脚本有界轮询\nrunc --root \"$STATE\" state \"$ID\"",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "stopped 时运行对象仍可查询；delete 才清理运行时保存的对象。本记录中的 exitCode 是程序自行打印，不能替代 wait。runc state 的状态也不提供通用业务成功语义：被信号杀死和正常返回都可能进入 stopped。",
+        "evidence": "Linux 实测的 stopped 状态与程序退出前输出；打印值不是独立 wait 结果。",
+        "explain": "stopped 对象仍能查询，运行时保存的对象要等 delete 才清理。这里的 exitCode=0 是程序自己打印的标准输出，没有另采 wait 结果。正常返回和被信号终止都可能进入 stopped。要判断进程如何结束，应取 wait 退出状态，再结合日志和应用请求核对运行结果。",
         "focus": 3,
         "output": "实测节选：status=stopped；程序末行 phase=exiting、exitCode=0。",
-        "title": "等待退出",
-        "why": "识别「进程已结束」与「容器已删除」的差别。"
+        "title": "进程退出后再查一次",
+        "why": "看 stopped 时还剩什么，再判断是否已经完成回收。"
       },
       {
         "command": "runc --root \"$STATE\" delete \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\nrunc --root \"$STATE\" list --format json",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。",
-        "explain": "先停止进程，再删除对象，最后检查独立 state root。本次脚本还核对自有 cgroup 及目录被回收。state 查无对象只能证明该 runtime root 下已无此对象，不能替代挂载、资源组或外部卷的清理检查。",
+        "evidence": "Linux 实测的删除后查询：state 返回码和独立 list 只覆盖本次 state root。",
+        "explain": "进程停下后删除对象，再从独立 state root 查询。本次脚本还检查了自有 cgroup 和目录的回收。state 查不到对象，只证明这个 runtime root 下没有该对象，挂载、资源组和外部卷仍要分别确认。",
         "focus": 4,
         "output": "实测节选：state 返回码=1；list=[]。",
-        "title": "核对清理",
-        "why": "让对象回收有独立判据。"
+        "title": "删除后检查剩余对象",
+        "why": "用删除后的查询结果验收对象回收，再检查挂载与资源有没有留下。"
       }
     ],
-    "summary": "将 create、start、退出与 delete 分开，避免把一条 CLI 命令当成长驻容器。",
+    "summary": "依次查 created、running、stopped 和删除结果，看清 runc 命令与业务进程各自在什么时候结束。",
     "tags": [
       "runc",
       "OCI lifecycle",
@@ -295,29 +295,29 @@
       "stopped",
       "退出码"
     ],
-    "title": "runc create 和 start 各做了什么？"
+    "title": "create 之后，程序启动了吗？"
   },
   {
     "deep": [
       {
-        "body": "containerd 通过 Runtime v2 shim 协议管理任务，shim 调用 runc 完成低层操作。shim 提供创建、启动、等待、删除及 I/O、事件等接口，使 daemon 与业务进程的生命周期可分离。containerd v1.7.29 的 runtime/v2/README.md 说明 shim 启动、地址和分组约定。服务重启后的恢复能力依赖 shim、状态和配置，不应通过在真实节点停止 daemon 来验证一张进程树。",
-        "title": "Runtime v2 的接口边界"
+        "body": "containerd 经 Runtime v2 shim 协议管理任务，shim 再调用 runc 完成底层操作。shim 提供创建、启动、等待、删除，以及 I/O 和事件等接口，让 daemon 与业务进程拥有不同的生命周期。containerd v1.7.29 的 runtime/v2/README.md 说明了 shim 的启动、地址与分组约定。daemon 重启后能否恢复管理，还取决于 shim、状态和配置。阅读进程树时，不要通过停止真实节点的 daemon 来试验恢复能力。",
+        "title": "shim 如何连接 daemon 与业务进程"
       },
       {
-        "body": "containers.Container 的 Spec、Runtime、SnapshotKey 等字段表达如何运行，Task API 的 PID、Status、Wait 表达执行状态。镜像可以被许多 Container 引用，Container 可以暂时没有 Task，退出后也可保留配置供后续管理。本课实际验证的是一个教学容器与 sandbox、Task PID、父 shim 的关联，以及资源读回。containers info 字段属于版本源码阅读对照；没有把未采样的元数据当作现场结果。",
-        "title": "元数据不是一份进程表"
+        "body": "containers.Container 中的 Spec、Runtime、SnapshotKey 描述如何运行，Task API 中的 PID、Status、Wait 描述执行状态。许多 Container 可以引用同一镜像，一个 Container 也可以暂时没有 Task，退出后仍保留配置供管理器使用。本课实际核对的是一个教学容器与 sandbox 的关联、Task PID、父 shim，以及资源控制文件。containers info 字段来自固定版本源码阅读，配置存在却没有 Task 的场景是教学推演，不能当作这次现场采样。",
+        "title": "Container 和 Task 各存什么"
       }
     ],
     "group": "runtime",
     "id": "shim-task",
     "lab": {
-      "cleanup": "离线阅读不创建对象；节点只读查询无需回收。若使用 Kubernetes 实验包创建对象，按其回执核对 UID 并执行专属清理，最后确认本次 task 与 cgroup 消失。",
+      "cleanup": "离线阅读不创建对象，节点上的只读查询也无需回收。如果另外使用 Kubernetes 实验包创建了对象，要按回执核对 UID 后执行专属清理，最后确认本次 Task 和 cgroup 都已消失。",
       "commands": [
         "python3 -m json.tool observations.json",
         "# 获准的教学节点：只读本次 ID\ncrictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"\nctr -n k8s.io tasks ls"
       ],
-      "expect": "离线投影显示业务 ID 与 Task ID 对应，PID 一致，父 shim 使用 sandbox ID。元数据字段分离只作源码与推演对照。",
-      "requires": "优先离线阅读 Kubernetes 实验包 observations.json 的 k8s-cri-task-cgroup。节点侧命令只适用于已经获准的自建教学容器，先确认 Pod UID、sandbox、业务 ID 与承载节点；只读权限不足即停止。不得查询或重启其他工作负载。"
+      "expect": "离线投影可以核对业务 ID 与 Task ID、两侧 PID 的对应关系，以及父 shim 的 sandbox ID 参数。配置字段与执行状态的分离，仅作源码阅读和教学推演对照。",
+      "requires": "优先离线阅读 Kubernetes 实验包 observations.json 中的 k8s-cri-task-cgroup。只有已经获准的自建教学容器，才使用节点侧命令。执行前核对 Pod UID、sandbox、业务 ID 和承载节点，读取权限不足就停止。不要查询或重启其他工作负载。"
     },
     "minutes": 25,
     "nodes": [
@@ -328,17 +328,17 @@
       "进程"
     ],
     "order": 3,
-    "question": "同一个容器名称为什么能存在于元数据中，却没有正在执行的 Task？",
+    "question": "containerd 里还能查到容器配置，为什么 Task 列表中却可能没有它？",
     "quiz": {
       "answer": 0,
       "choices": [
-        "核对退出记录与当前运行期望",
-        "核对镜像 blob 与摘要的完整性",
-        "核对 snapshotter 的插件支持项",
-        "核对容器地址与默认路由记录"
+        "退出记录与管理器当前的运行期望",
+        "镜像 blob 是否齐全且摘要一致",
+        "snapshotter 插件具备哪些支持能力",
+        "容器地址和默认路由是否有记录"
       ],
-      "prompt": "containers info 成功而 Task 查询无对象，镜像也仍在。哪项行动能最直接减少判断盲区？",
-      "reason": "当前差异是配置存在而 Task 不存在，退出记录与管理器期望最直接区分已退出、未启动和异常。若创建记录指向缺层或 snapshotter 错误，再查镜像与文件系统；路由则需要已运行进程和网络症状。"
+      "prompt": "containers info 查到配置，Task 查询却没有对应对象，镜像也还在。接下来先查什么，最能解释这处差异？",
+      "reason": "先查退出记录与运行期望，能直接区分还没启动、已经退出和异常缺失。如果创建记录指向缺层或 snapshotter 错误，再查镜像与文件系统。查路由则还需要运行中的进程和具体网络症状。"
     },
     "related": [
       "runc-life",
@@ -373,66 +373,66 @@
           "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/runtime/v2/runc/manager/manager_linux.go"
         }
       ],
-      "note": "版本接口与一个 Kubernetes 教学容器的 Task、shim、cgroup 关联为现场节选。Container 元数据字段及「有配置无 Task」为固定版本源码和教学推演。",
+      "note": "版本接口，以及一个 Kubernetes 教学容器的 Task、shim、cgroup 对应关系，采自 2026-12-15 的现场实测。环境版本见下方记录，真实 ID、PID 与路径以已核对的相等关系呈现。Container 元数据字段按固定版本源码解释，有配置却没有 Task 的场景为教学推演。",
       "testedEnvironment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点隔离教学工作负载。"
     },
     "steps": [
       {
         "command": "containerd --version\nctr version",
-        "evidence": "2026-12-15 公开 Linux 实测；仅节选 containerd 与 ctr 的版本接口。未由这次版本查询创建 Task。",
-        "explain": "二进制版本回答「运行哪个程序」，server 版本回答「目标服务接口是否响应」。containerd 的逻辑 namespace 与 Linux network namespace 是不同概念；查询 k8s.io 之外的 namespace 可能看不见 Kubernetes 对象。",
+        "evidence": "Linux 实测的 containerd 与 ctr 版本查询；这项检查没有创建 Task。",
+        "explain": "containerd --version 读取二进制版本，ctr version 还会查询目标服务端。另一个容易查错的位置是逻辑 namespace：它与 Linux network namespace 无关，在 k8s.io 之外查询，可能看不见 Kubernetes 的对象。",
         "focus": 1,
         "output": "实测节选：containerd=1.7.29；ctr Client Version=v1.7.29；Server Version=v1.7.29；rc=0。",
-        "title": "先认接口",
-        "why": "把可执行文件版本与 daemon 接口连通分开核对。"
+        "title": "版本号要分两处读",
+        "why": "先分清本机二进制的版本与目标 daemon 的接口响应，免得只看到命令存在就继续判断。"
       },
       {
         "command": "kubectl -n \"$NS\" get pod web-a -o json\nctr -n k8s.io tasks ls\n# 仅核对自有容器对应行与 /proc/$OWN_PID/status",
-        "evidence": "2026-12-15 公开 Kubernetes 实测投影；Kubernetes v1.34.10、containerd 1.7.29、Linux 5.14、cgroup v2、BusyBox 1.36.1。真实 ID、PID 和路径替换为相等关系。",
-        "explain": "先从 Pod.status.containerStatuses 的 containerID 取运行时 ID，去掉 containerd:// 前缀后定位本次 Task。Task PID 是宿主视角进程；Task 并非线程名，也不是镜像摘要。公开样本保留匹配关系，省略真实 ID 与 PID。",
+        "evidence": "Kubernetes 实测的身份匹配投影，只公开容器 ID、Task ID 与 PID 的相等关系。",
+        "explain": "从 Pod.status.containerStatuses 中对应容器的 containerID 取出运行时 ID，去掉 containerd:// 前缀，再在列表中找对应 Task。Task PID 是宿主视角的进程号，Task 既不是线程名，也不是镜像摘要。公开样本只保留匹配结果，没有给出真实 ID 和 PID。",
         "focus": 3,
         "output": "实测投影：taskStatus=RUNNING；podContainerIDEqualsMatchedTaskID=true；taskPIDEqualsContainerPID=true。",
-        "title": "关联自有 Task",
-        "why": "从同一教学容器的身份找到节点进程。"
+        "title": "用容器 ID 对上 Task",
+        "why": "先用同一个教学 Pod 的身份定位节点进程，不按名称相似程度猜对象。"
       },
       {
         "command": "# 只读本次进程的 PPid，再读取该父进程 cmdline\ncat /proc/\"$OWN_PID\"/status\ntr '\\0' ' ' < /proc/\"$OWN_PPID\"/cmdline",
-        "evidence": "2026-12-15 公开 Kubernetes 实测投影；Kubernetes v1.34.10、containerd 1.7.29、Linux 5.14、cgroup v2、BusyBox 1.36.1。真实 ID、PID 和路径替换为相等关系。",
-        "explain": "本样本业务进程的父 shim 参数使用 sandbox ID。一个 shim 可服务一组相关容器；不要据此给每个业务容器强配一个 shim。runc 子命令在生命周期操作期间出现，shim 提供长期运行时接口和监督。",
+        "evidence": "Kubernetes 实测的父进程参数匹配投影，区分 sandbox ID 与业务容器 ID。",
+        "explain": "这份样本中，业务进程的父 shim 使用 sandbox ID 作为参数。一个 shim 可以管理一组相关容器，不能按业务容器数量硬凑 shim 数量。runc 子命令只在生命周期操作期间出现，长期运行时接口和监督由 shim 提供。",
         "focus": 2,
         "output": "实测投影：shimBinary=containerd-shim-runc-v2；shimArgumentMatchesSandboxID=true；shimArgumentMatchesContainerID=false。",
         "predict": {
           "answer": 2,
           "choices": [
-            "共享父进程说明业务 PID 空间相同",
-            "shim 参数应逐一等于业务容器 ID",
-            "同一 shim 可以管理多份 Task"
+            "业务容器共享同一个 PID namespace",
+            "shim 参数应分别等于两个业务容器 ID",
+            "同一个 shim 可以管理多个 Task"
           ],
-          "prompt": "同一 sandbox 的两个业务容器父 shim 相同。哪项判断更有依据？",
-          "reason": "Runtime v2 可按组提供服务，本样本 shim 参数使用 sandbox ID。父子进程关系不能证明 PID namespace 共享；只有相关 namespace 句柄与配置才能进一步核对。"
+          "prompt": "同一 sandbox 中，两个业务容器的父 shim 是同一个进程。仅凭这项观察，哪种判断成立？",
+          "reason": "Runtime v2 允许按组服务，样本里的 shim 参数就是 sandbox ID。相同父进程还不能证明两个容器共享 PID namespace，需要继续核对 namespace 句柄与配置。"
         },
-        "title": "找到父进程",
-        "why": "用父子关系而非二进制名字数量判断托管关系。"
+        "title": "查这个进程的父 shim",
+        "why": "先查 PPid，再看父进程参数，才能判断谁在管理这个进程。数二进制名称还不够。"
       },
       {
         "command": "ctr -n \"$CTRD_NS\" containers info \"$OWN_ID\"\nctr -n \"$CTRD_NS\" tasks ls",
-        "explain": "这是合法的元数据与执行状态分离样例，未在本次实测中采集 containers info。containerd Container 保存运行配置、镜像或快照关联等信息；Task 表示执行生命周期。已有 Container 不等于已有运行进程；先确认退出事件与预期，不直接重复创建。",
+        "explain": "这里是假设的合法状态，本次实测没有采集 containers info。containerd Container 保存运行配置以及镜像、快照等关联，Task 则表示执行生命周期。有 Container 配置，不一定有正在运行的进程。遇到这个差异，先查退出事件和管理器的运行期望，不要直接重复创建。",
         "focus": 0,
         "output": "教学推演：containers info 仍有 Spec、Runtime、SnapshotKey；tasks ls 无该 ID。",
-        "title": "对照配置与执行",
-        "why": "理解同 ID 的对象为何回答不同问题。"
+        "title": "配置记录还在，Task 呢",
+        "why": "把同一 ID 放到两类查询中，看清配置与执行状态各自回答什么。"
       },
       {
         "command": "# 只读本次容器 /proc/$OWN_PID/cgroup，再读对应 v2 控制文件\ncat \"$OWN_CGROUP/cpu.max\" \"$OWN_CGROUP/memory.max\"",
-        "evidence": "2026-12-15 公开 Kubernetes 实测投影；Kubernetes v1.34.10、containerd 1.7.29、Linux 5.14、cgroup v2、BusyBox 1.36.1。真实 ID、PID 和路径替换为相等关系。",
-        "explain": "0.1 核和 32 MiB 与本次教学容器 limits 对应。资源文件证据与 Task 存在性一起说明「哪个进程受哪个限制」。元数据、Task、镜像与 snapshot 有不同回收生命周期；本次清理投影不用于声称单独采集了 ctr Container 元数据。",
+        "evidence": "Kubernetes 实测的自有 cgroup 读数与清理结果，未单独采集 Container 元数据。",
+        "explain": "cpu.max 与 memory.max 对应这次教学容器的 0.1 核和 32 MiB limits。把 cgroup 归属与 Task 对上后，才能说明哪个进程受到这些限制。元数据、Task、镜像和 snapshot 各有回收时机。本次清理记录只给出自有 Task 与 cgroup 的结果，没有单独采集 ctr Container 元数据。",
         "focus": 4,
         "output": "实测节选：cpu.max=10000 100000；memory.max=33554432；实验清理后 ownTaskRemaining=0，ownCgroupRemaining=false。",
-        "title": "回读资源与回收",
-        "why": "把上层 limits 追到进程所属 cgroup。"
+        "title": "追到进程实际使用的限额",
+        "why": "从进程所属 cgroup 读取控制文件，再和上层 limits 对照，确认限制加在了谁身上。"
       }
     ],
-    "summary": "沿 Pod 身份、Task PID 与父 shim 找到活进程，再区分配置对象和执行对象。",
+    "summary": "从 Pod 的容器 ID 找到 Task，再查宿主 PID 和父进程，看看配置记录与正在运行的进程如何对应。",
     "tags": [
       "containerd",
       "shim",
@@ -441,31 +441,31 @@
       "PID",
       "Runtime v2"
     ],
-    "title": "containerd 的 shim 在等谁退出？"
+    "title": "沿 Task PID 找到父 shim"
   },
   {
     "deep": [
       {
-        "body": "OCI image-spec v1.1.1 的 index 与 manifest 使用 descriptor 构成有向内容图。config 的 rootfs.diff_ids 记录按顺序解压后的层标识；containerd 还使用层链关联区分不同父链上的同层。压缩 blob、解压层流、合并文件树和运行时 writable snapshot 是四种对象。排障先标明对象及命名空间、平台、snapshotter，再比较摘要或键，避免把一种标识当成另一种路径。",
-        "title": "摘要沿哪种字节计算"
+        "body": "OCI image-spec v1.1.1 的 index 和 manifest 用 descriptor 组成有向内容图，config.rootfs.diff_ids 按顺序记录解压后的层标识。containerd 还会用层链关联，区分不同父链上的同一层。压缩 blob、未压缩层流、合并文件树、运行时 writable snapshot，分别是不同对象。比较摘要或键之前，先记清对象、逻辑 namespace、平台和 snapshotter，避免拿一种标识去找另一种对象的路径。",
+        "title": "先问清摘要计算的是哪份字节"
       },
       {
-        "body": "containerd v1.7.29 的 content-flow 文档将下载内容、解包成 committed snapshots、为容器准备 active snapshot 分开。远程或惰性 snapshotter 可以采用不同取数策略，不能把 overlayfs 的提前解包顺序推广到所有插件。即使根文件系统已准备，runc create/start 仍可能因 cgroup、挂载、执行依赖失败。观察一个阶段通过，只能缩小检查范围；镜像缓存正常不等于 CRI CreateContainer 或应用请求成功。",
-        "title": "下载、解包与运行的边界"
+        "body": "containerd v1.7.29 的 content-flow 文档分开描述下载内容、解包为 committed snapshots，以及为容器准备 active snapshot。overlayfs 会提前解包，远程或惰性 snapshotter 的取数策略可能不同，不能把一种插件的顺序套到所有实现上。根文件系统准备好后，runc create/start 还可能因 cgroup、挂载或执行依赖失败。一个阶段成功，可以帮助缩小排查范围，镜像缓存正常本身却不能证明 CRI CreateContainer 成功，更不能证明应用请求成功。",
+        "title": "解包成功后，还有哪些地方会失败"
       }
     ],
     "group": "runtime",
     "id": "image-snapshot",
     "lab": {
-      "cleanup": "只读检查不创建资源，无需清理。不要手工删除 blob、snapshot 目录或其他容器引用；若另建实验，使用管理器和独立 namespace 回收其自有引用。",
+      "cleanup": "只读检查不会创建资源，无需清理。不要手工删除 blob、snapshot 目录或其他容器的引用。如果另行创建实验对象，用管理器在独立 namespace 中回收本次自有引用。",
       "commands": [
         "ctr version",
         "ctr -n \"$CTRD_NS\" images check",
         "ctr -n \"$CTRD_NS\" content get \"$OWN_MANIFEST_DIGEST\"",
         "ctr -n \"$CTRD_NS\" snapshots --snapshotter \"$SNAPSHOTTER\" ls"
       ],
-      "expect": "能从 descriptor 追到 config 与层，分清 content complete、unpack 和 active snapshot；命令字段按本机版本核对，本课没有现场数值。",
-      "requires": "本课终端是教学推演，未运行镜像拉取或解包实验。可在获准的独立 containerd 测试环境只读核对自有预缓存镜像；确认逻辑 namespace 和 snapshotter，缺镜像即停止，不拉取或清理共享内容。"
+      "expect": "沿 descriptor 找到 config 与层，再分别判断 content complete、unpack 和 active snapshot 的含义。命令字段要按本机版本核对，本课没有可比对的现场数值。",
+      "requires": "本课终端内容均为教学推演，没有执行镜像拉取或解包。只读练习须使用已获准的独立 containerd 测试环境，且只检查自有预缓存镜像。先确认逻辑 namespace 与 snapshotter，缺镜像就停止，不拉取或清理共享内容。"
     },
     "minutes": 26,
     "nodes": [
@@ -476,17 +476,17 @@
       "rootfs"
     ],
     "order": 4,
-    "question": "镜像摘要都在 content store 中，为什么仍可能没有可用的容器根文件系统？",
+    "question": "所需镜像内容已经放进 content store，为什么还可能没有可供容器使用的根文件系统？",
     "quiz": {
       "answer": 0,
       "choices": [
-        "核对快照与目标路径的挂载来源",
-        "核对 tag 与 index 的平台描述符",
-        "核对 cgroup 路径与资源控制文件",
-        "核对 UID 与目标目录的读写权限"
+        "两者的快照关联和目标路径挂载来源",
+        "镜像 tag 和 index 中的平台描述符",
+        "两者的 cgroup 路径和资源控制文件",
+        "进程 UID 和目标目录的读写权限"
       ],
-      "prompt": "两个容器引用相同镜像；A 在根目录写文件后，B 看不见。哪项观察最有助于判断这是预期行为？",
-      "reason": "相同镜像通常有独立 active snapshot，但共享卷可以覆盖目标路径。快照与实际挂载能直接解释写入是否共享；tag/平台主要解释初始内容，UID 和权限主要解释访问失败。"
+      "prompt": "A、B 两个容器引用同一镜像。A 向根目录写入文件后，B 看不见。先查哪项，最有助于判断这是不是预期行为？",
+      "reason": "同一镜像的容器通常各有 active snapshot，但目标路径也可能被共享卷覆盖。先查快照与实际挂载，就能判断写入是否应当共享。tag 和平台主要影响初始内容，UID 和权限主要用于解释访问失败。"
     },
     "related": [
       "oci-bundle",
@@ -520,61 +520,61 @@
           "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/containers/containers.go"
         }
       ],
-      "note": "字段与阶段按 OCI image-spec v1.1.1、containerd v1.7.29 阅读。平台、unpack 失败与双容器写入为教学推演，未执行下载、解包或 snapshot 创建。"
+      "note": "字段与阶段依据 OCI image-spec v1.1.1、containerd v1.7.29 解释。平台选择、解包失败和双容器写入均为教学推演，本课没有执行下载、解包或创建 snapshot。"
     },
     "steps": [
       {
         "command": "uname -m\nctr -n \"$CTRD_NS\" content get \"$INDEX_DIGEST\"",
-        "explain": "tag 是可变引用；digest 识别内容。index 按 platform 指向平台 manifest，manifest 再指向 config 和 layers。amd64 与 x86_64 是这里的命名映射，不能把 index 的摘要当作任一子 manifest 的摘要。",
+        "explain": "tag 是可变引用，digest 标识具体内容。index 根据 platform 指向对应 manifest，manifest 再引用 config 和 layers。这里 x86_64 对应 OCI 的 amd64，但 index 与它指向的子 manifest 仍是不同对象，不能混用摘要。",
         "focus": 0,
         "output": "教学推演：index.manifests 有 linux/amd64 与 linux/arm64 两项；当前节点为 x86_64，选择 linux/amd64 descriptor。",
         "predict": {
           "answer": 2,
           "choices": [
-            "缓存齐备即可执行，由内核转换架构",
-            "平台只用于索引，解包后即可运行",
-            "能否执行还取决于平台或仿真支持"
+            "内容已经齐全，内核会转换指令集",
+            "平台只影响索引，解包后便能执行",
+            "还要确认平台兼容性或仿真支持"
           ],
-          "prompt": "amd64 节点仅缓存 arm64 manifest 和全部层，哪项启动判断更合理？",
-          "reason": "blob 齐备只证明缓存内容存在。正常 exec 不会转换指令集；若有明确注册的仿真支持，要另核对该能力及其限制。平台选择与解包成功也分属两个阶段。"
+          "prompt": "一台 amd64 节点只缓存了 arm64 manifest 及其全部层。现在能否运行这份程序，应怎样判断？",
+          "reason": "blob 齐全只证明所需缓存存在，普通 exec 不会转换指令集。如果环境明确注册了仿真能力，还要另查仿真支持和限制。选到平台内容与完成解包，也不能当作同一个阶段。"
         },
-        "title": "选择平台",
-        "why": "先确定本机真正要消费哪一份 manifest。"
+        "title": "先选对节点平台",
+        "why": "先确定节点要用哪一份 manifest，再查后面的配置和层，避免沿着错误平台一直查下去。"
       },
       {
         "command": "ctr -n \"$CTRD_NS\" content get \"$MANIFEST_DIGEST\"\nctr -n \"$CTRD_NS\" content get \"$CONFIG_DIGEST\"",
-        "explain": "descriptor 包含 mediaType、digest、size。分发层的 digest 常针对压缩字节，DiffID 针对未压缩层流。相同文件树采用不同压缩方式，blob digest 可以不同。不要用两个不同对象的摘要不相等判断内容损坏。",
+        "explain": "descriptor 带有 mediaType、digest、size。分发层的 digest 常按压缩字节计算，config.rootfs.diff_ids 中的 DiffID 则按未压缩层流计算。文件树相同，只换压缩方式，blob digest 也可能变化。先确认比较的是同一种对象，再判断摘要差异是否意味着损坏。",
         "focus": 1,
         "output": "教学推演：manifest.config 指向配置 blob，layers 按应用顺序列出压缩层；config.rootfs.diff_ids 列出解压流摘要。",
-        "title": "读清描述符",
-        "why": "用字段定位损坏或缺失对象，而不是按镜像名猜目录。"
+        "title": "看 descriptor 指向什么",
+        "why": "用 mediaType、digest 和 size 找到待检查的具体对象，不按镜像名字猜它的存储目录。"
       },
       {
         "command": "ctr -n \"$CTRD_NS\" content ls\nctr -n \"$CTRD_NS\" images check",
-        "explain": "完整下载回答 blob 是否齐备。containerd 的镜像引用、内容引用关系、租约与垃圾回收决定哪些 blob 被保留；磁盘上看见一堆 sha256 文件不代表当前 namespace 的镜像可用。避免直接删除 content store 文件来清理空间。",
+        "explain": "content complete 说明所需 blob 下载完整。哪些 blob 会保留，还取决于 containerd 的镜像引用、内容引用关系、租约与垃圾回收。磁盘上有 sha256 文件，不代表当前逻辑 namespace 的镜像就可用。清理空间时，不要直接删除 content store 内的文件。",
         "focus": 2,
         "output": "教学推演：所需 manifest/config/layers 均 complete；镜像检查仍显示未 unpack 或指定 snapshotter 下未准备。",
-        "title": "检查下载状态",
-        "why": "把 content store 当作寻址字节库来检查。"
+        "title": "下载完整，还要查解包状态",
+        "why": "先只回答 content store 里的字节是否齐备，把文件系统准备留给下一项检查。"
       },
       {
         "command": "ctr -n \"$CTRD_NS\" snapshots --snapshotter overlayfs ls\nctr -n \"$CTRD_NS\" containers info \"$OWN_ID\"",
-        "explain": "snapshotter 提供 Prepare、Commit 等操作；diff applier 将层应用到可写快照后再提交。OverlayFS 是一种实现，不是 OCI 要求的唯一格式。空间、inode、文件系统特性、权限或损坏层都可在 unpack 阶段失败；重拉相同 blob 未必改变结果。",
+        "explain": "snapshotter 提供 Prepare、Commit 等操作，diff applier 把层应用到可写快照，再提交。OverlayFS 只是其中一种实现，OCI 没有限定只能用它。解包仍可能受空间、inode、文件系统特性、权限或损坏层影响。如果问题就在这一阶段，重新拉取相同 blob 未必有用。",
         "focus": 3,
         "output": "教学推演：目标镜像 blob 已齐，但层应用报 no space left on device；目标 committed snapshot 不完整，无法准备 active snapshot。",
-        "title": "检查文件系统阶段",
-        "why": "定位层应用与 snapshotter 的失败。"
+        "title": "到 snapshotter 查层应用",
+        "why": "内容齐备后，继续找层应用与快照准备是否失败，以及失败停在哪一步。"
       },
       {
         "command": "# 阅读同一镜像的两个容器信息及各自 rootfs 挂载\nctr -n \"$CTRD_NS\" containers info \"$OWN_A\"\nctr -n \"$CTRD_NS\" containers info \"$OWN_B\"",
-        "explain": "活动快照提供各实例可写视图。重新创建容器、复用既有容器、挂入外部卷的语义不同。为判断数据去向，要同时查 Container 的 snapshot 关联与进程 mountinfo；「镜像相同」无法回答运行中写入是否共享。",
+        "explain": "active snapshot 给每个实例提供可写视图。重新创建容器、复用已有容器和挂入外部卷，会带来不同的数据表现。判断文件写到哪里，要同时查 Container 的 snapshot 关联和进程的 mountinfo，光知道镜像相同还不够。",
         "focus": 4,
         "output": "教学推演：两者使用相同镜像与父 committed snapshots，各有不同 active snapshot key；A 修改 /etc/demo 后，B 仍读到原内容。",
-        "title": "追到容器写入",
-        "why": "把镜像只读层与每个运行实例的修改分开。"
+        "title": "两个实例的写入落在哪里",
+        "why": "把共同的镜像父层与各实例的可写视图区分开，再判断一份写入会不会被另一个实例看到。"
       }
     ],
-    "summary": "顺着 index、manifest、blob 与快照追踪「下载完却启动不了」的不同断点。",
+    "summary": "从平台 manifest 追到 blob、解包和快照，逐段检查镜像内容什么时候才成为容器能挂载的文件系统。",
     "tags": [
       "OCI Image",
       "digest",
@@ -583,30 +583,30 @@
       "unpack",
       "platform"
     ],
-    "title": "镜像层如何变成可挂载的快照？"
+    "title": "镜像下载完了，根目录在哪？"
   },
   {
     "deep": [
       {
-        "body": "CRI v1 的 RuntimeService 管理 Pod sandbox、容器生命周期、执行与状态等，ImageService 管理镜像。CreateContainer 显式引用 pod_sandbox_id，并带容器配置与 sandbox 配置；StartContainer 再启动创建对象。kubelet 决定期望和调谐，运行时实现 CRI 操作，CNI 负责网络附件协议，Linux 提供实际命名空间与转发机制。这条调用方向有助于找故障边界，而不是把每个名字都当成一个固定常驻进程。",
-        "title": "CRI 把哪些职责分开"
+        "body": "CRI v1 把 RuntimeService 与 ImageService 分开：前者管理 Pod sandbox、容器生命周期、执行和状态等，后者管理镜像。CreateContainer 显式引用 pod_sandbox_id，同时携带容器配置与 sandbox 配置，StartContainer 再启动创建好的对象。kubelet 决定期望并持续调谐，运行时完成 CRI 操作，CNI 规定网络附件协议，实际命名空间与转发由 Linux 提供。排查时沿这个调用方向找失败阶段，不要把每个接口名称都当成一个固定常驻进程。",
+        "title": "一次 Pod 创建经过哪些接口"
       },
       {
-        "body": "常见 Linux Pod 中，各业务容器加入 sandbox 对应的网络空间，因此共享 IP 与端口空间；一个容器监听 8080，另一个通常不能再占同地址的 8080。挂载命名空间与可写根层通常独立，卷按 Pod 配置共享；PID namespace 默认语义与 shareProcessNamespace、hostPID 等选项有关。hostNetwork 及其他运行时有不同实现路径。本次实测确认身份、Task、shim 与 cgroup 对应，没有单独采集全部 netns 句柄或 ctr Container 元数据。",
-        "title": "共享网络不等于所有东西共享"
+        "body": "在常见 Linux Pod 中，业务容器加入 sandbox 对应的网络空间，共享 IP 和端口空间。因此一个容器已监听某地址的 8080 时，另一个通常不能再占用同地址的 8080。挂载命名空间与可写根层通常各自独立，卷是否共享由 Pod 配置决定。PID namespace 则要结合 shareProcessNamespace、hostPID 等选项判断，hostNetwork 和其他运行时也可能走不同实现路径。本次实测核对了身份、Task、shim 与 cgroup 的对应关系，没有单独采集全部 netns 句柄或 ctr Container 元数据。",
+        "title": "共享了网络，还要分别查什么"
       }
     ],
     "group": "runtime",
     "id": "cri-sandbox",
     "lab": {
-      "cleanup": "离线阅读和只读 inspect 不创建对象。创建教学 Pod 时使用实验包的 UID 回执清理，仅回收本次 Namespace，并重新确认 task、sandbox 和业务容器记录消失。",
+      "cleanup": "离线阅读和只读 inspect 都不会创建对象。若创建了教学 Pod，按实验包的 UID 回执执行清理，仅回收本次 Namespace，之后再次确认本次 Task、sandbox 和业务容器记录都已消失。",
       "commands": [
         "python3 -m json.tool observations.json",
         "crictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"",
         "crictl --timeout 5s inspectp \"$OWN_SANDBOX_ID\""
       ],
-      "expect": "能解释 Pod UID、sandbox ID、业务 ID 的区别；节点样本可关联到 Task PID 和父 shim；源码阅读分支与实际投影分开。",
-      "requires": "可单独阅读 Kubernetes 实验包的 k8s-cri-task-cgroup 观察。若在测试节点只读核对，先由自建 Pod UID 找到当前业务 ID 和 sandbox ID；须已有 CRI endpoint 与读取权限，超时或身份不符即停止。"
+      "expect": "分别说明 Pod UID、sandbox ID 和业务 ID 指向的对象，再用节点样本关联 Task PID 与父 shim。源码中的创建分支，与实测投影中采到的关系分别判断。",
+      "requires": "可以先离线阅读 Kubernetes 实验包的 k8s-cri-task-cgroup 观察。如果要在测试节点只读核对，须先从自建 Pod UID 找到当前业务 ID 和 sandbox ID，并具备已有 CRI endpoint 与读取权限。查询超时或身份不符时停止。"
     },
     "minutes": 26,
     "nodes": [
@@ -617,17 +617,17 @@
       "网络"
     ],
     "order": 5,
-    "question": "Pod UID、sandbox ID 和业务容器 ID 为什么不同，哪个对象承载共享网络？",
+    "question": "一个 Pod 有 Pod UID、sandbox ID 和业务容器 ID。它们分别指向什么，Pod 的共享网络由哪个对象承载？",
     "quiz": {
       "answer": 2,
       "choices": [
-        "确认地址池仍能分配给新 Pod",
-        "确认 Pod 内业务端口已经监听",
-        "确认 sandbox 创建阶段已成功",
-        "确认同节点 Service 转发可用"
+        "地址池仍可为新 Pod 分配地址",
+        "Pod 中的业务端口已经开始监听",
+        "sandbox 的创建阶段已经成功",
+        "同节点的 Service 转发工作正常"
       ],
-      "prompt": "一个 Pod 的业务容器已经 Running，但访问失败。仅凭 sandbox Ready，可以确认哪件事？",
-      "reason": "Ready 支持 sandbox 创建阶段已通过，不能证明新附件的地址余量、业务监听或 Service 数据面健康。应继续用命名空间内监听、实际地址和请求来检验这些假设。"
+      "prompt": "Pod 的业务容器已经 Running，请求却失败了。只看到 sandbox Ready，能确认下面哪一项？",
+      "reason": "sandbox Ready 可以支持创建阶段已通过这个判断，却不能证明新附件还有地址可分、业务已经监听或 Service 数据面健康。接下来要在相应命名空间内查监听、核对实际地址，再发请求检验这些假设。"
     },
     "related": [
       "shim-task",
@@ -662,64 +662,64 @@
           "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/setup/production-environment/container-runtimes.md"
         }
       ],
-      "note": "Pod、sandbox、业务 Task 与 shim 关系来自公开 Kubernetes 实测。CRI 到 CNI 的创建顺序按 v1.34 API 与 containerd v1.7.29 源码解释；失败分支和重启对照为教学推演。",
+      "note": "Pod、sandbox、业务 Task 和 shim 的对应关系采自 2026-12-15 的公开 Kubernetes 实测，环境版本见下方记录。真实 ID、PID 和路径以已核对的相等关系呈现。CRI 调用到 CNI 的创建顺序依据 v1.34 API 与 containerd v1.7.29 源码说明。失败分支和容器重启对照是教学推演。",
       "testedEnvironment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点隔离教学工作负载。"
     },
     "steps": [
       {
         "command": "crictl version\nctr version\ndocker version",
-        "explain": "命令是否存在不能证明 kubelet 使用它。Docker Engine 自身不直接提供 CRI v1，接入 Kubernetes 需要合适的 CRI 适配层；ctr 能创建 containerd 对象，但不会自动生成 kubelet 所需的全部 CRI 标签与 Pod 生命周期。",
+        "explain": "命令装在节点上，不代表 kubelet 就使用它。Docker Engine 自身不直接提供 CRI v1，接入 Kubernetes 需要合适的 CRI 适配层。ctr 能创建 containerd 对象，但这不会自动补齐 kubelet 所需的 CRI 标签和 Pod 生命周期管理。",
         "focus": 1,
         "output": "教学推演：crictl → CRI RuntimeService/ImageService；ctr → containerd 原生 API；docker → Docker Engine API。",
-        "title": "确认查询入口",
-        "why": "先明确不同 CLI 请求了哪个 API。"
+        "title": "这些 CLI 连接的是谁",
+        "why": "先分清查询入口使用的 API，避免用一个管理器的结果判断另一个管理器的状态。"
       },
       {
         "command": "kubectl -n \"$NS\" get pod web-a -o json\ncrictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"\ncrictl --timeout 5s inspectp \"$OWN_SANDBOX_ID\"",
-        "evidence": "2026-12-15 公开 Kubernetes 实测投影；Kubernetes v1.34.10、containerd 1.7.29、Linux 5.14、cgroup v2、BusyBox 1.36.1。真实 ID、PID 和路径替换为相等关系。",
-        "explain": "Pod UID 标记 API 对象的一次生命；sandbox 是运行时创建的 Pod 级环境；业务容器有自己的 ID。名字相同的替换 Pod 具有新 UID，不能继续引用旧 sandbox 证据。公开投影仅保留已验证关系。",
+        "evidence": "Kubernetes 实测的身份关联投影，保留 Pod UID 与容器标签、sandbox 元数据的匹配结果。",
+        "explain": "Pod UID 标识这一次创建的 Pod 对象，sandbox ID 指向运行时创建的 Pod 级环境，业务容器另有自己的 ID。同名 Pod 被替换后会有新 UID，关联运行时记录时要重新核对身份。公开投影只保留已经验证的对应关系。",
         "focus": 2,
         "output": "实测投影：CONTAINER_RUNNING；SANDBOX_READY；podUIDMatchesContainerLabel=true；podUIDMatchesSandboxMetadata=true；containerIDEqualsSandboxID=false。",
         "predict": {
           "answer": 1,
           "choices": [
-            "需要，业务 ID 变化就要重新 ADD",
-            "不一定，先核对 sandbox 是否更换",
-            "需要，接口跟随业务 Task 一起删除"
+            "一定，业务 ID 变化就要重新执行 ADD",
+            "不一定，先看 sandbox 有没有更换",
+            "一定，业务 Task 删除时接口随之删除"
           ],
-          "prompt": "应用容器重启后换了容器 ID，但 Pod UID 未变，是否必须重建网络？",
-          "reason": "同一 sandbox 可继续承载网络，业务容器重建不必然重新分配地址。若 sandbox 也更换，才继续追其网络附件创建与清理；不要直接对 kubelet 管理对象手工 ADD。"
+          "prompt": "应用容器重启后，业务容器 ID 变了，Pod UID 没变。此时一定要重新建立网络吗？",
+          "reason": "业务容器重建时，原 sandbox 仍可能承载网络，不一定需要重新分配地址。如果 sandbox 也已更换，再追查网络附件的创建和清理。不要对 kubelet 管理的对象自行执行 ADD。"
         },
-        "title": "核对三种身份",
-        "why": "只关联自建 Pod，避免由相似名称串错对象。"
+        "title": "把三种 ID 分别对上",
+        "why": "只沿本次自建 Pod 的 UID 关联运行时对象，同名 Pod 也要先确认是不是同一次创建。"
       },
       {
         "command": "ctr -n k8s.io tasks ls\n# 核对本次 Task PID 与其父 shim",
-        "evidence": "2026-12-15 公开 Kubernetes 实测投影；Kubernetes v1.34.10、containerd 1.7.29、Linux 5.14、cgroup v2、BusyBox 1.36.1。真实 ID、PID 和路径替换为相等关系。",
-        "explain": "本例 containerd 1.7.29 的父 shim 标识 sandbox。pause 是常见 Linux Pod sandbox 的基础进程，但 sandbox 是 CRI 的抽象，不应把所有运行时都画成固定的 pause+runc 组合。Pod 的普通容器通常共享网络；PID namespace 是否共享由 Pod 配置决定。",
+        "evidence": "Kubernetes 实测的 Task、PID 与父 shim 关联投影，未逐一采集全部网络空间句柄。",
+        "explain": "本例使用 containerd 1.7.29，父 shim 的参数标识 sandbox。常见 Linux Pod sandbox 会使用 pause 基础进程，但 sandbox 是 CRI 抽象，不代表所有运行时都固定采用 pause+runc。Pod 的普通容器通常共享网络，PID namespace 是否共享还要看 Pod 配置。",
         "focus": 3,
         "output": "实测投影：podContainerIDEqualsMatchedTaskID=true；taskPIDEqualsContainerPID=true；shimArgumentMatchesSandboxID=true。",
-        "title": "找运行进程",
-        "why": "把 CRI 对象追到原生 Task 和 shim。"
+        "title": "从 CRI 追到 Task 和 shim",
+        "why": "身份对上之后，再看宿主上的执行对象与父进程，确认查的是同一个容器。"
       },
       {
         "command": "# 阅读 CRI v1 api.proto 的三个 RPC\n# RunPodSandbox / CreateContainer / StartContainer\n# 对照 containerd v1.7.29 RunPodSandbox 中 setupPodNetwork",
-        "explain": "在本课所读的 containerd Linux 实现中，CRI 插件准备网络空间并通过 CNI 设置接口、地址和路由。hostNetwork 等分支不同。CNI 调用成功也不证明 DNS、Service 或远端网络全部可用；随后仍要验证实际业务路径。",
+        "explain": "在 containerd v1.7.29 的 Linux 实现中，CRI 插件准备网络空间，再调用 CNI 设置接口、地址和路由。hostNetwork 等配置会进入不同分支。CNI 调用成功后，仍需沿实际业务路径检查 DNS、Service 或远端网络。",
         "focus": 4,
         "output": "教学推演：kubelet → RunPodSandbox → 建立 sandbox 网络环境并调用 CNI → CreateContainer(sandbox_id) → StartContainer。",
-        "title": "沿请求读源码",
-        "why": "定位网络设置发生在哪一层，而不是把 CNI 画在 API Server 后面。"
+        "title": "看 sandbox 请求何时设置网络",
+        "why": "沿 RunPodSandbox 的实现找到网络设置位置，先弄清由哪一层调用 CNI。"
       },
       {
         "command": "crictl --timeout 5s pods\ncrictl --timeout 5s ps -a\nkubectl -n \"$NS\" describe pod \"$OWN_POD\"",
-        "explain": "A 先看运行时 sandbox 和网络设置错误；B 先查 rootfs、入口、权限与资源。不能因业务容器未运行就归因镜像，也不能通过手工 ctr run 来修补 kubelet 管理状态。若调用超时，先核对服务端最终结果与对象身份，再讨论重试。",
+        "explain": "A 停在 sandbox 和网络设置阶段，先查运行时对应的错误。B 已经完成 CreateContainer，先查 rootfs、入口、权限和资源。业务容器没有运行，不足以直接归因镜像，也不要用手工 ctr run 修补 kubelet 的管理状态。如果调用超时，先查服务端最终结果和对象身份，再决定如何重试。",
         "focus": 1,
         "output": "教学推演 A：FailedCreatePodSandBox，CNI ADD 失败，无业务 Task。\n教学推演 B：sandbox Ready，CreateContainer 成功，StartContainer 入口报错。",
-        "title": "对照失败阶段",
-        "why": "让同样的「容器没起来」拥有不同下一项证据。"
+        "title": "同样没启动，先分清失败阶段",
+        "why": "把 sandbox 创建失败与业务入口启动失败放在一起比较，选出各自最该补查的证据。"
       }
     ],
-    "summary": "从 kubelet 的 CRI 请求追到 sandbox、业务容器、Task 与网络空间。",
+    "summary": "沿 kubelet 的 CRI 请求，核对 Pod、sandbox 和业务容器的身份，再追到节点上的 Task 与网络设置。",
     "tags": [
       "CRI",
       "crictl",
@@ -728,30 +728,30 @@
       "containerd",
       "CNI"
     ],
-    "title": "CRI 如何为 Pod 建立 sandbox？"
+    "title": "先有 sandbox，再启动业务容器"
   },
   {
     "deep": [
       {
-        "body": "Linux v5.14 的 veth_xmit 获取对端 net_device，将报文交给 peer 接收路径；对端不存在或不可用时可以丢弃。接口 ifindex 属于各 netns，移动后的编号与名称都可能变化；ip -d link 的 peer 提示、iflink 或 ethtool peer_ifindex 需结合空间归属解释，不能只按一个编号找全机唯一接口。veth 没有替代路由、邻居解析和应用监听。",
-        "title": "veth 交付的是以太帧"
+        "body": "Linux v5.14 中，veth_xmit 取得对端 net_device，把报文交给 peer 的接收路径。如果对端不存在或不可用，报文可能被丢弃。ifindex 只在所属 netns 中解释，接口移动后名称和编号也可能改变。读 ip -d link 的 peer 提示、iflink 或 ethtool peer_ifindex 时，都要带上空间归属，不能用一个编号在整台机器上寻找唯一接口。查清 veth 配对之后，路由、邻居解析和应用监听仍需分别检查。",
+        "title": "发送端怎样交给 peer"
       },
       {
-        "body": "接口 TX 计数属于本端发送，RX 属于本端接收。双向通信可以分别画请求和返回箭头；一端 TX 有增量而目标无响应，可能断在 peer 接收、桥转发、目标栈或返回路径。初次请求还可能触发 ARP，后台报文和 offload 也会影响采样。实测四端点的 2/2 是特定窗口中的合计，不是 veth 的固定倍率。用状态、成员关系、路由和受控恢复形成可检验的判断。",
-        "title": "计数与故障方向"
+        "body": "TX 是本接口发送，RX 是本接口接收，请求和回包要分别沿方向看。一端 TX 增加而目标没有响应，仍可能停在 peer 接收、网桥转发、目标协议栈或返回路径。首次请求可能带出 ARP，后台流量与 offload 也会影响统计。本次四端点的 2/2 只是采样窗口里的合计，不是 veth 固定的收发倍率。再结合状态、桥成员、路由和同变量恢复，才能检验对故障范围的判断。",
+        "title": "有发送增量，为什么还没有回复"
       }
     ],
     "group": "runtime",
     "id": "veth-pair",
     "lab": {
-      "cleanup": "固定脚本停止子进程并退出自有 netns；核对 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。若失败，保留回执按本次随机身份检查，不删除宿主接口。",
+      "cleanup": "由固定脚本停止子进程并退出自有 netns。结束后核对 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。检查失败就保留回执，按本次随机身份查残留，不删除宿主接口。",
       "commands": [
         "python3 linux-lab.py",
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o lab-init lab-init.go",
         "sudo python3 linux-lab.py --run --consent disposable-linux --binary ./lab-init"
       ],
-      "expect": "正常、关闭 host-b、恢复 host-b 的同一有界 ping 分别成功、失败、成功。四端点正常样本 RX/TX 都有增量；每次包数与时间不保证相同。",
-      "requires": "使用公开 Linux 实验包；在可丢弃 root Linux 阅读固定脚本后运行，需要 iproute2、ping、unshare/nsenter 及 cgroup v2。所有接口只在脚本的外层私有 netns 与子空间创建，课堂变量仅为回放记号。禁止在宿主默认 netns 手工执行建桥或 down 命令；身份、权限或依赖不符即停止。"
+      "expect": "脚本用同一条单次限时 ping 依次检查正常、关闭 host-b、恢复 host-b 三种状态，样本结果为成功、失败、成功。正常样本的四个端点都有 RX/TX 增量，每次包数和用时不要求相同。",
+      "requires": "在可丢弃 Linux 中，以 root 权限使用公开 Linux 实验包。先读固定脚本，并确认 iproute2、ping、unshare/nsenter 和 cgroup v2 可用。接口只由脚本在外层私有 netns 与子空间中创建，课堂变量是回放记号。不要在宿主默认 netns 手工建桥或执行 down。身份、权限或依赖不符时停止。"
     },
     "minutes": 25,
     "nodes": [
@@ -762,17 +762,17 @@
       "peer-b"
     ],
     "order": 6,
-    "question": "左端发出的一个以太帧，到哪一端变成接收，链路 UP 又能证明什么？",
+    "question": "peer-a 发出的帧会先在哪个接口被接收？把接口设为 UP，又能确认到哪一步？",
     "quiz": {
       "answer": 0,
       "choices": [
-        "检查桥成员、端口与二层过滤",
-        "检查左端掩码、路由与默认网关",
-        "检查右端地址、邻居与返回路由",
-        "检查目标监听、权限与应用日志"
+        "桥成员、端口状态和二层过滤",
+        "左端掩码、路由和默认网关",
+        "右端地址、邻居和返回路由",
+        "目标监听、权限和应用日志"
       ],
-      "prompt": "peer-a 发包增加，host-a 收包增加，但 host-b 没有发送增量。下一步最有价值的是哪项？",
-      "reason": "已观察到左侧 veth 交付，而右侧桥端没有发送增量，先核对两者之间的桥路径。若 host-b 已发出才无回复，则右端和返回路径更直接；应用监听需与具体请求协议匹配。"
+      "prompt": "peer-a 的发送量和 host-a 的接收量都增加了，host-b 却没有发送增量。接着查哪一处最直接？",
+      "reason": "左侧 veth 已有交付证据，右侧桥端还没有发送增量，先查两者之间的桥转发路径。若 host-b 已经发出而没有回复，再查右端和回程更直接。应用监听则需要结合请求使用的具体协议判断。"
     },
     "related": [
       "bridge-fdb",
@@ -798,68 +798,68 @@
           "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
         }
       ],
-      "note": "拓扑、路由、四端点差值与故障恢复来自公开 Linux 实测；peer 交付机制按 Linux v5.14 源码解释。未进行逐包抓包，不覆盖跨节点或 CNI。",
+      "note": "拓扑、路由、四端点计数差值及端口故障恢复采自 2026-12-15 的公开 Linux 实测，使用 Linux 5.14、iproute2 6.11.0，其余环境版本见下方记录。脚本在外层私有 netns 中运行，192.0.2.0/24 仅用于隔离实验。peer 交付按 Linux v5.14 源码解释，没有逐包抓包，也没有覆盖跨节点通信或 CNI。",
       "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
     },
     "steps": [
       {
         "command": "# 回放固定脚本：以下命令在外层私有 netns\nip link add host-a type veth peer name peer-a\nip link set peer-a netns \"$LEFT_PID\"\nip link set host-a master br-lab",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "veth 总是成对；移入新 netns 只改变该端的归属，不把另一端也移走。本实验的 host-a/host-b 仍在外层私有 netns，名称不是宿主默认网络的证据。每一对 veth 都有各自 peer，br-lab 把两对连成更长路径。",
+        "evidence": "Linux 实测的接口与桥成员关系，链路均建在外层私有 netns 及其子空间。",
+        "explain": "peer-a 移入左侧 netns 后，与它配对的 host-a 仍留在外层。veth 总是成对，移动一端不会把另一端一起带走。本实验的 host-a、host-b 都在外层私有 netns，名称里的 host 不表示宿主默认网络。br-lab 把这两对接口接成了一条更长的路径。",
         "focus": 0,
         "output": "实测拓扑节选：peer-a（左）→ host-a（外层）→ br-lab → host-b（外层）→ peer-b（右）。",
-        "title": "建立接口归属",
-        "why": "先确认「host」只是名称，各接口真正位于哪个网络空间。"
+        "title": "把接口放回各自的空间",
+        "why": "先核对接口在哪个 netns、接到哪个桥，再按实际归属阅读这组名称。"
       },
       {
         "command": "nsenter --target \"$LEFT_PID\" --net -- ip -j route get 192.0.2.2\n# 同时检查两端地址和链路状态",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "左 192.0.2.1/24 与右 192.0.2.2/24 位于同一前缀；左端需要解析目标邻居，不先发往网关。仅给接口配地址不自动打开链路，另一端、桥端口和桥的状态都影响结果。",
+        "evidence": "Linux 实测的 route get 投影，保留出接口、网关字段与桥成员。",
+        "explain": "左端 192.0.2.1/24 与右端 192.0.2.2/24 属于同一前缀，route get 没有给出 gateway。因此左端先解析目标邻居，不先交给网关。配好地址还不够，链路要打开，对端、桥端口以及桥本身的状态也会影响通信。",
         "focus": 1,
         "output": "实测投影：dev=peer-a；gateway absent；bridgePorts=[host-a,host-b]。",
         "predict": {
           "answer": 3,
           "choices": [
-            "peer-b 的 RX",
-            "host-b 的 RX",
-            "br-lab 的本地 RX",
-            "host-a 的 RX"
+            "看 peer-b 的 RX",
+            "看 host-b 的 RX",
+            "看 br-lab 的本地 RX",
+            "看 host-a 的 RX"
           ],
-          "prompt": "左端 peer-a 的 TX 增加，对应 veth 链路上最先应关注哪一端的 RX？",
-          "reason": "peer-a 与 host-a 属于同一对。host-a 接收后是否经过网桥到 host-b、peer-b，是后续转发条件；br-lab 的本地接收也不等于每个转发帧都交到本机栈。"
+          "prompt": "左端 peer-a 的 TX 有了增量。在与它配对的 veth 链路上，先看哪个接口的 RX？",
+          "reason": "peer-a 的对端是 host-a，帧先交到 host-a 的接收路径。能否再从网桥走到 host-b 和 peer-b，还取决于后面的转发条件。br-lab 的本地 RX 也不能代表每个转发帧都进入了本机协议栈。"
         },
-        "title": "核对出接口",
-        "why": "判断是直接邻居通信还是经网关转发。"
+        "title": "从左端查这次请求的路由",
+        "why": "用目标地址做一次查找，看出接口和网关字段，确定请求先交给谁。"
       },
       {
         "command": "nsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2\n# 各 netns 读取 ip -j -s link show，比较前后差值",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "peer-a 发到 host-a，host-b 发到 peer-b；应答反向经过两对接口。计数还包含 ARP 等流量，所以不能说「每个 ICMP 包都计了两次」，也不能由计数恢复逐包精确时间顺序。链路与路由关系共同支持路径解释。",
+        "evidence": "Linux 实测的同窗口四端点计数差值，未进行逐包抓包。",
+        "explain": "请求从 peer-a 到 host-a，再从 host-b 到 peer-b，应答沿反方向返回。这次四个端点都记录到 ΔRX=2、ΔTX=2，计数里还包括 ARP 等流量，不能解释成每个 ICMP 包被重复统计，也不能据此重建逐包时序。计数要与接口配对和路由一起读。",
         "focus": 4,
         "output": "实测节选：1 发 1 收；peer-a、host-a、host-b、peer-b 的 ΔRX=2、ΔTX=2。",
-        "title": "观察双向计数",
-        "why": "用同一请求前后的差值定位活动范围。"
+        "title": "把请求前后的计数并排看",
+        "why": "在同一个请求窗口内比较差值，确认哪些接口确实有收发活动。"
       },
       {
         "command": "# 仅在固定脚本的外层私有 netns\nip link set host-b down\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "地址与请求保持不变，只关闭右侧桥端口。失败说明端口状态是这条路径的必要条件之一；单次 ping 丢失本身不能确认原因，本例还有状态读回与随后同变量恢复。",
+        "evidence": "Linux 实测的端口状态读回与单次限时 ping，关闭的仅为自有 host-b。",
+        "explain": "host-b 被关闭后，同一请求变为 1 发 0 收。单看一次 ping 丢失还不能定位原因，本例还读回了端口状态，随后只恢复同一个变量再测。因此这里能判断，右侧端口可用是这条路径的必要条件之一。",
         "focus": 3,
         "output": "实测节选：faultPortUp=false；ping rc=1，1 发 0 收。",
-        "title": "改变一个条件",
-        "why": "用一条桥端口状态变化检验路径依赖。"
+        "title": "只关闭右侧桥端口",
+        "why": "保持地址和请求不变，只改变 host-b 的状态，观察这条路径随之发生什么。"
       },
       {
         "command": "ip link set host-b up\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "UP 是配置状态，请求成功是本例的通信证据。若 UP 后仍失败，下一步查桥成员、转发状态、邻居和过滤路径，而不是继续重复 up。容器 CNI 常创建类似 veth 附件，但本实验未验证任何 CNI 插件或集群。",
+        "evidence": "Linux 实测的原端口恢复、同一请求复验与宿主链路清理核对。",
+        "explain": "端口 UP 是配置状态，本次 ping 成功才给出通信证据。若打开后仍不通，接着查桥成员、转发状态、邻居和过滤路径，不必反复执行 up。CNI 常会创建类似 veth 附件，但本实验没有验证具体 CNI 插件或集群。",
         "focus": 3,
         "output": "实测节选：ping rc=0，1 发 1 收；退出实验后 hostLinksEqual=true。",
-        "title": "恢复并复测",
-        "why": "用相同业务动作核对恢复，而非只看 UP。"
+        "title": "打开原端口，再发同一请求",
+        "why": "恢复端口后仍用原来的通信动作验证，不把配置读数代替请求结果。"
       }
     ],
-    "summary": "通过接口归属、peer、状态与四端点计数辨认一条双向路径。",
+    "summary": "在两端 netns 与中间网桥之间发一次请求，对照接口归属、路由和四个端点的计数。",
     "tags": [
       "veth",
       "netns",
@@ -868,7 +868,7 @@
       "路由",
       "link state"
     ],
-    "title": "veth 发出去的帧，谁会收到？",
+    "title": "沿一对 veth 查收发方向",
     "topology": {
       "edges": [
         {
@@ -947,25 +947,25 @@
   {
     "deep": [
       {
-        "body": "Linux v5.14 的 br_handle_frame_finish 先按端口与配置处理学习，再按目的地址选择本地、单播或泛洪路径；br_fdb_update 维护源 MAC 的位置和时间。动态表项会老化，同一个 MAC 从另一端口进入时也可能更新位置。FDB 还存在本地、静态、外部学习等项，不能把 fdb show 每一行都当作流量学习。课程只讨论普通以太网与 ARP，保留 VLAN、STP、组播侦听和过滤可能改变出端口集合的条件。",
-        "title": "学习与查表发生在哪里"
+        "body": "Linux v5.14 的 br_handle_frame_finish 先结合端口和配置处理学习，再按目的地址选择本地、单播或泛洪路径。br_fdb_update 维护源 MAC 所在位置和时间。动态表项会老化，同一 MAC 从另一个端口进入也可能改变记录。fdb show 还会列出本地、静态和外部学习等表项，并非每行都来自流量学习。本课只讨论普通以太网和 ARP，VLAN、STP、组播侦听与过滤仍可能改变实际出端口集合。",
+        "title": "入帧时怎样学习，转发时怎样查表"
       },
       {
-        "body": "桥能转发帧，不负责替端点选择默认路由，也不保证 IP 地址、子网掩码、rp_filter、主机防火墙和应用监听正确。邻居表有 MAC 说明解析曾成功，不保证目标当前活着；FDB 有端口说明桥知道转发方向，不保证返回路径正确。先确认本课的二层条件，再进入路由、NAT 和服务路径，才能用额外观察逐步排除不同层的失败。",
-        "title": "二层通不代表三层可用"
+        "body": "桥转发帧，不会替端点选默认路由，也不能保证 IP、掩码、rp_filter、主机防火墙或应用监听正确。邻居表里有 MAC，只能说明解析曾成功，目标此时未必仍可用。FDB 指向某端口，也不能保证回程正确。先核对本课的二层条件，再沿路由、NAT 和服务请求补充观察，逐层排除其他失败位置。",
+        "title": "两张表都能查到，还需要看什么"
       }
     ],
     "group": "runtime",
     "id": "bridge-fdb",
     "lab": {
-      "cleanup": "固定脚本停止子进程并退出自有 netns；核对 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。若失败，保留回执按本次随机身份检查，不删除宿主接口。",
+      "cleanup": "固定脚本停止子进程并退出自有 netns 后，读回 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。若有失败，保留回执，按本次随机身份检查，不删除宿主接口。",
       "commands": [
         "python3 linux-lab.py",
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o lab-init lab-init.go",
         "sudo python3 linux-lab.py --run --consent disposable-linux --binary ./lab-init"
       ],
-      "expect": "正常、关闭 host-b、恢复 host-b 的同一有界 ping 分别成功、失败、成功。四端点正常样本 RX/TX 都有增量；每次包数与时间不保证相同。",
-      "requires": "使用公开 Linux 实验包；在可丢弃 root Linux 阅读固定脚本后运行，需要 iproute2、ping、unshare/nsenter 及 cgroup v2。所有接口只在脚本的外层私有 netns 与子空间创建，课堂变量仅为回放记号。禁止在宿主默认 netns 手工执行建桥或 down 命令；身份、权限或依赖不符即停止。"
+      "expect": "同一条单次限时 ping 在正常、关闭 host-b、恢复 host-b 时，样本依次成功、失败、成功。正常窗口内四端点 RX/TX 都有增量，包数和时序可随运行变化。",
+      "requires": "先在可丢弃 Linux 中阅读公开实验包的固定脚本，以 root 权限运行，依赖 iproute2、ping、unshare/nsenter 和 cgroup v2。所有接口都只建在脚本外层私有 netns 与子空间，课中的变量仅用于回放。不要在宿主默认 netns 手工建桥或执行 down。身份、权限、依赖有任一不符就停止。"
     },
     "minutes": 25,
     "nodes": [
@@ -976,17 +976,17 @@
       "peer-b"
     ],
     "order": 7,
-    "question": "左端第一次发给右端时，网桥还没有 MAC 表项，帧为什么仍可能到达？",
+    "question": "右端 MAC 还不在动态 FDB 中。左端第一次发起通信时，网桥会怎样处理这些帧？",
     "quiz": {
       "answer": 1,
       "choices": [
-        "等待 FDB 恢复后再发出数据",
-        "按未知单播规则向合格端口转发",
-        "改发 ARP 后才可继续发送数据",
-        "按邻居表记录选择网桥出端口"
+        "等 FDB 恢复以后再发送数据",
+        "按未知单播处理，转发到合格端口",
+        "先重新发 ARP 才能继续发送数据",
+        "直接按邻居表选择网桥出端口"
       ],
-      "prompt": "左端邻居表仍有 MAC-B，但网桥动态 MAC-B 表项已老化。默认允许未知单播泛洪时，第一帧最可能怎样？",
-      "reason": "端点仍有邻居映射，因此可直接构造单播帧；桥未命中则按未知单播规则处理。端点邻居表不保存网桥出端口，重新 ARP 也不是 FDB 老化后的必要前置。"
+      "prompt": "左端仍缓存着 MAC-B，但桥中的动态 MAC-B 表项已经老化。已知允许向合格端口泛洪未知单播，下一帧会怎样？",
+      "reason": "端点还有 IP 到 MAC 的映射，可以构造单播帧。桥查不到目的记录，就按未知单播规则处理。端点邻居表不记录桥的出端口，FDB 老化也不要求端点一定重新 ARP。"
     },
     "related": [
       "veth-pair",
@@ -1012,64 +1012,64 @@
           "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/drivers/net/veth.c"
         }
       ],
-      "note": "桥成员与端口关闭/恢复为公开 Linux 实测；ARP、FDB 内容、帧顺序与老化分支为教学推演，未宣称本轮采集 FDB 或抓包。",
+      "note": "2026-12-15 的公开 Linux 实测覆盖桥成员与端口关闭、恢复的结果，使用 Linux 5.14、iproute2 6.11.0，其余环境版本见下方记录。脚本在外层私有 netns 中运行，192.0.2.0/24 为隔离实验地址。ARP、FDB 表项、逐帧顺序及老化分支属于教学推演，没有采集 FDB 或抓包。",
       "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
     },
     "steps": [
       {
         "command": "# 在实验的外层私有 netns 中回读\nip -j link show master br-lab\nbridge link show",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。 仅 master 关系为实测，额外端口策略字段为教学推演。",
-        "explain": "成员关系来自实测，端口 forwarding/learning/flood 字段为阅读对照。网桥本身不必配置 IP，就能在允许转发的端口间交换帧；桥的本机 IP 用于本机三层通信。端口为 down 或 STP 未转发时，有成员关系也不保证通信。",
+        "evidence": "Linux 实测只覆盖 master 成员关系，forwarding、learning 和 flood 字段用于教学对照。",
+        "explain": "host-a、host-b 的 master 关系来自实测，forwarding、learning、flood 则是教学字段对照。网桥不用给自己配置 IP，也能在允许转发的端口间交换帧，本机 IP 用来参与本机三层通信。即使接口已经接桥，端口 down 或 STP 尚未允许转发，通信仍可能失败。",
         "focus": 2,
         "output": "实测成员节选：host-a 与 host-b 的 master 都为 br-lab。\n教学字段对照：port state=forwarding；learning=on；flood=on。",
-        "title": "确认桥端口",
-        "why": "把二层交换范围与 IP 配置分开。"
+        "title": "查哪些接口接在桥上",
+        "why": "先核对桥成员与端口条件，再看帧能走到哪些接口，不把 IP 配置混进二层成员判断。"
       },
       {
         "command": "nsenter --target \"$LEFT_PID\" --net -- ip neigh show\nbridge fdb show br br-lab",
-        "explain": "邻居表由三层主机维护 IP→MAC，FDB 由网桥维护 MAC（可含 VLAN）→出端口。二者不在同一个对象内。一个表有项并不要求另一个表必然有项；条目可以分别老化，也可以静态配置。",
+        "explain": "左端邻居表保存 IP→MAC，网桥 FDB 保存 MAC（也可能带 VLAN）→出端口。两张表分别属于三层主机与网桥，各自可以老化，也可以静态配置。一张表里有记录，不要求另一张表此时也有对应项。",
         "focus": 0,
         "output": "教学推演：左端无 192.0.2.2 邻居；桥上无右端 MAC 的动态表项。已有 self/permanent 项不等于学到了右端。",
         "predict": {
           "answer": 2,
           "choices": [
-            "转发请求，等回复后才学习源 MAC",
-            "查目标 FDB，未命中就停止转发",
-            "泛洪请求，并学习源 MAC 所在端口"
+            "先转发请求，收到回复才学习源 MAC",
+            "先查目标 FDB，未命中便停止转发",
+            "泛洪请求，同时学习源 MAC 的入端口"
           ],
-          "prompt": "普通 ARP 广播从 host-a 入桥，两个端口都 forwarding 且允许泛洪时，网桥会怎样？",
-          "reason": "普通 ARP 广播可从合格端口泛洪，学习来自入帧源 MAC，无需先收到回复。未知目标单播也可泛洪，但端口策略、VLAN 或过滤可以改变该行为。"
+          "prompt": "普通 ARP 广播从 host-a 入桥，两个端口都处于 forwarding 且允许泛洪。这次网桥会怎样处理？",
+          "reason": "广播可向合格端口泛洪，源 MAC 的学习来自这次入帧，不用等回复。未知目标单播也可能泛洪，但端口策略、VLAN 和过滤仍能改变转发行为。"
         },
-        "title": "看尚未学习的时刻",
-        "why": "分清目标 IP 未解析和目标 MAC 未学习两个问题。"
+        "title": "先读两张表的初态",
+        "why": "分别看端点的邻居记录与桥的动态表项，确定它们各缺哪项信息。"
       },
       {
         "command": "# 教学回放：左端发 ARP who-has 192.0.2.2\n# 外层读取 bridge fdb show；左右读取 ip neigh show",
-        "explain": "请求广播解决「谁拥有目标 IP」，学习源 MAC 解决「哪个桥端通往这个发送者」。两者在同一帧上同时发生，但职责不同。此处事件顺序是源码支持的教学分解，本轮未采集 FDB 或 ARP 抓包。",
+        "explain": "广播请求询问谁拥有目标 IP，网桥从源 MAC 记录通往发送者的端口。这两件事可以借同一帧发生，作用却不同。这里的 MAC-A、MAC-B 与事件顺序是依据源码拆出的教学过程，本次没有采集 FDB 内容或 ARP 抓包。",
         "focus": 1,
         "output": "教学推演：ARP request 从 host-a 进入；桥学习 MAC-A→host-a，向 host-b 发送。右端 ARP reply 从 host-b 返回；桥学习 MAC-B→host-b。",
-        "title": "推进地址解析",
-        "why": "追踪源地址学习与广播去向。"
+        "title": "跟着一次 ARP 请求和回复走",
+        "why": "在同一组帧中，分别追问目标 IP 如何解析、发送者的位置如何记下。"
       },
       {
         "command": "bridge fdb show br br-lab\nnsenter --target \"$LEFT_PID\" --net -- ip neigh show 192.0.2.2",
-        "explain": "FDB 命中后通常定向单播；未知单播在默认允许 flood 的合格端口上泛洪，不能把「FDB 没有项」直接等同「网络不通」。更多端口时才能明显看到无关端口收到首帧与否，双端口模型只展示这条基本规则。",
+        "explain": "目的 FDB 命中后，通常可以定向单播。未命中时，若默认允许 flood，就可向合格端口泛洪。因此缺一项 FDB 记录还不能直接判定网络不通。双端口模型展示基本规则，端口更多时，才更容易比较无关端口有没有收到首帧。",
         "focus": 3,
         "output": "教学推演：MAC-B dev host-b master br-lab（动态）；左端 192.0.2.2 lladdr MAC-B。后继数据帧按 FDB 发往 host-b。",
-        "title": "推进后继帧",
-        "why": "对照已知目的与未知目的的转发。"
+        "title": "再看解析之后的数据帧",
+        "why": "对照邻居表和 FDB 的当前内容，判断后继帧可以使用哪种转发方式。"
       },
       {
         "command": "# 固定脚本内依次 down/up 自有 host-b，并执行同一条 ping\nip link set host-b down\n# 有界请求后恢复\nip link set host-b up",
-        "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、iproute2 6.11.0。固定脚本运行于外层私有 netns，192.0.2.0/24 为隔离实验地址；仅节选链路、路由、计数和请求结果。",
-        "explain": "即使教学 FDB 已有 MAC-B→host-b，端口不可转发也不能靠表项完成送达。单变量状态与请求恢复支持本次故障结论。若恢复未成功，要继续查端口状态、VLAN、过滤与目标响应，不能单凭 FDB 行就报告健康。",
+        "evidence": "Linux 实测只改变自有 host-b 状态，用同一条单次限时 ping 比较关闭前、关闭后与恢复后的结果。",
+        "explain": "假设 FDB 已有 MAC-B→host-b，端口不能转发时，这条记录也无法让帧送达。本次实测只改变端口状态，再用同一请求检查恢复，为这个故障提供了对照证据。若恢复后仍失败，要继续查状态、VLAN、过滤和目标响应，不能只凭一行 FDB 报告网络健康。",
         "focus": 4,
         "output": "实测节选：正常 rc=0；关闭 host-b 后 rc=1；恢复后 rc=0。",
-        "title": "用状态对照验证",
-        "why": "回到实际可核对的断点，不把学习模型当作故障实录。"
+        "title": "用端口状态做一次对照",
+        "why": "回到这次实际采集的端口和请求结果，检验转发条件，别把教学中的表项当成现场记录。"
       }
     ],
-    "summary": "分别观察 ARP 邻居表与桥 FDB，用首包和后继包解释学习、泛洪与单播。",
+    "summary": "把左端邻居表和桥 FDB 分开读，再沿 ARP 请求、回复与后继帧检查两张表的变化。",
     "tags": [
       "Linux bridge",
       "FDB",
@@ -1078,7 +1078,7 @@
       "flood",
       "STP"
     ],
-    "title": "网桥还没有 FDB 表项，第一帧怎么走？",
+    "title": "第一次通信时，网桥知道多少？",
     "topology": {
       "edges": [
         {
@@ -1174,56 +1174,56 @@
       ],
       "cells": [
         {
-          "check": "将客户端接收元组、后端回复元组及同一 conntrack 记录对应。",
-          "signal": "客户端收到 VIP 的 SYNACK",
-          "why": "回复经过原 NAT 点，反向映射恢复客户端所见的服务身份。还需最后 ACK 才完成握手。"
+          "check": "按同一连接关联客户端接收元组、后端回复元组和 conntrack 记录。",
+          "signal": "收到源为 VIP 的 SYNACK",
+          "why": "回复穿过原 NAT 点，反向映射恢复了客户端原先连接的服务身份。握手还差最后的 ACK。"
         },
         {
-          "check": "核对后端返回路由与客户端实际接收源地址、端口，不只看 DNAT 命中。",
-          "signal": "后端回 SYNACK，VIP 尚未建连",
-          "why": "直达回复保留后端源身份，不能匹配客户端面向 VIP 的原始元组。后端已响应不证明客户端接受。"
+          "check": "查后端返回路由，再读客户端收到的源地址和端口，不能只看 DNAT 计数。",
+          "signal": "后端已回 SYNACK，VIP 连接尚未建立",
+          "why": "回复直达客户端，源身份仍是后端，无法匹配面向 VIP 的原始连接元组。后端发出了响应，客户端也未必接受。"
         },
         {
-          "check": "同时核对客户端 RST 元组、后端端口状态与 NAT 回复方向。",
-          "signal": "客户端收到 VIP 的 RST",
-          "why": "回包经过原映射，源身份恢复正确，但后端无监听造成拒绝。回程正确不等于服务已监听。"
+          "check": "把客户端 RST 元组、后端端口状态和 NAT 回复方向放在一起核对。",
+          "signal": "收到源为 VIP 的 RST",
+          "why": "原映射还原了回复身份，但后端没有监听，因而拒绝连接。回程正确也不能替代监听检查。"
         },
         {
-          "check": "对照后端监听、返回路由及两端同一连接元组，分别核实两处条件。",
-          "signal": "后端回 RST，VIP 尚未建连",
-          "why": "无监听产生 RST，绕开映射又保留后端身份。仅看到连接未建立，不能区分这两条条件。"
+          "check": "关联同一连接在两端的元组，分别核对后端监听与返回路由。",
+          "signal": "后端已回 RST，VIP 连接尚未建立",
+          "why": "后端无监听会产生 RST，回复又绕过映射，保留了后端源身份。仅看连接未建立，区分不了这两个条件。"
         }
       ],
       "cues": [
-        "原始连接元组是什么",
-        "目的地址在哪改变",
-        "按哪些输入选路",
-        "回复是否匹配原连接",
-        "监听与回程怎样核对"
+        "客户端用什么元组发起连接",
+        "目的地址在哪一步转换",
+        "查路由时带了哪些条件",
+        "回复能否匹配原始连接",
+        "怎样分别验证监听和回程"
       ],
-      "fixed": "典型 Linux 状态 DNAT，无 SNAT。SYN 已到后端，过滤放行、连接映射有效。监听回 SYNACK，未监听回 RST，仅比较此流。",
-      "question": "后端回了包，客户端就能建立 VIP 连接吗？"
+      "fixed": "采用典型 Linux 状态 DNAT，不做 SNAT。SYN 已到后端，过滤放行且连接映射有效。后端有监听时回 SYNACK，无监听时回 RST。只比较这一条流。",
+      "question": "后端已经发出回复，VIP 连接进行到哪一步了？"
     },
     "deep": [
       {
-        "body": "Linux 的策略路由数据库按规则决定查哪个路由表。源、入接口、fwmark 等输入可能改变选表；同一 IP 在不同 netns 也有不同规则和表。路由项的 metric 不会让较短前缀在同一表里胜过较长前缀。排障先保存 ip rule 与相应表，再按实际包条件做 route get。存在 VRF、隧道或反向路径过滤时，还需要对应空间和方向的额外检查。",
-        "title": "查表顺序是输入的一部分"
+        "body": "Linux 策略路由数据库按规则决定查表顺序，源地址、入接口、fwmark 等都可能改变选表。同一个 IP 放在不同 netns 中，也可能使用不同规则和路由表。在同一张表内，metric 不能让较短前缀胜过较长前缀。排查时先保留 ip rule 和涉及的表，再按实际报文条件做 route get。有 VRF、隧道或反向路径过滤时，还需要到对应空间，按实际方向继续检查。",
+        "title": "route get 的输入不能省错"
       },
       {
-        "body": "Linux v5.14 的 nf_nat_setup_info 建立与 conntrack 关联的转换信息，nf_nat_packet 按连接方向和 hook 应用地址或端口修改。典型转发流的回复目的转换在路由前撤销请求 SNAT，回复源转换在出方向撤销请求 DNAT；图里的返回箭头表示这一逻辑路径。NAT 不负责为后端创建监听，也不等于七层代理。Kubernetes Service 可以由 iptables、IPVS、nftables 或其他数据面实现，本课元组练习不能用来断言现场一定有同名链。",
-        "title": "NAT 不是请求代理"
+        "body": "Linux v5.14 的 nf_nat_setup_info 建立与 conntrack 关联的转换信息，nf_nat_packet 再按方向和 hook 改写地址或端口。典型转发流中，回复在路由前做目的转换，撤销请求方向的 SNAT，在出方向做源转换，撤销请求方向的 DNAT。图中的回包箭头表示这条逻辑路径。NAT 不会替后端创建监听，也不是七层代理。Kubernetes Service 可使用 iptables、IPVS、nftables 或其他数据面，本题元组只能解释转换机制，不能据此认定现场存在同名链。",
+        "title": "反向映射怎样恢复服务身份"
       }
     ],
     "group": "runtime",
     "id": "route-nat",
     "lab": {
-      "cleanup": "离线计算与只读查询不创建网络对象。若另建隔离实验，应由其资源所有者按精确身份回收；不要 flush 路由、NAT 或 conntrack 表。",
+      "cleanup": "离线计算和只读查询不创建网络对象。另行搭建的隔离实验由资源所有者按精确身份回收，不要 flush 路由、NAT 或 conntrack 表。",
       "commands": [
         "python3 - <<'PY'\nclient=('192.0.2.10',41000); vip=('198.51.100.80',80)\nbackend=('203.0.113.20',8080); snat=('203.0.113.1',51000)\nprint('original',client,'->',vip)\nprint('wire to backend',snat,'->',backend)\nprint('wire reply',backend,'->',snat)\nprint('client sees',vip,'->',client)\nPY",
         "ip rule show\nip route show table main"
       ],
-      "expect": "离线得到四个方向清楚的元组；能解释 DNAT 后为何查后端路由、回程为何需要经过能应用反向映射的路径。",
-      "requires": "本课地址、端口、路由规则和 conntrack 输出均为教学推演，未做现场 NAT 实验。可以离线计算元组；如在独立网络实验中只读查询，须有明确接口和自有流身份。不得向实际节点添加规则、清表或删除 conntrack。"
+      "expect": "离线列出四组方向明确的元组，说明 DNAT 后使用哪个目的查后端路由，以及回复为何要经过能应用反向映射的路径。",
+      "requires": "本课的地址、端口、路由规则和 conntrack 输出都是教学设定，没有执行现场 NAT 实验。可以离线计算元组。如果在另行批准的独立网络实验中只读查询，要先确认接口和自有流身份。不要向实际节点加规则、清表或删除 conntrack。"
     },
     "minutes": 30,
     "nodes": [
@@ -1234,17 +1234,17 @@
       "后端"
     ],
     "order": 8,
-    "question": "请求能到后端，为什么客户端仍可能等不到回复？",
+    "question": "请求已经到达后端。要确认回复能回到客户端，还得沿途核对哪些信息？",
     "quiz": {
       "answer": 3,
       "choices": [
-        "核对 VIP 邻居解析与链路状态",
-        "核对 DNAT 匹配计数与规则顺序",
-        "核对后端监听端口与进程状态",
-        "核对后端回程与客户端回复元组"
+        "VIP 的邻居解析与链路状态",
+        "DNAT 的匹配计数与规则顺序",
+        "后端的监听端口与进程状态",
+        "后端的返回路由与客户端回复元组"
       ],
-      "prompt": "只配置了 DNAT，后端收到请求并发出响应，客户端仍然超时。要判断回复是否绕开了 NAT 节点，哪项检查最有区分度？",
-      "reason": "同时检查后端的返回路由和客户端实际收到的源地址、端口。如果回复直接走向客户端，源地址可能仍是后端地址，与客户端发起连接时使用的虚拟地址不符。DNAT 命中只说明请求方向匹配了规则。若客户端抓不到回包，还要检查回程各跳。"
+      "prompt": "只做 DNAT 时，后端收到请求并发出了响应，客户端却仍超时。要辨别回复有没有绕开 NAT 节点，先查哪组证据？",
+      "reason": "把后端返回路由与客户端实际收到的源地址、端口一起核对。如果回复直达客户端，源可能仍是后端地址，与客户端连接时使用的虚拟地址不同。DNAT 命中只说明请求方向匹配规则。客户端没有捕获到回包时，还需要沿回程各跳继续检查。"
     },
     "related": [
       "bridge-fdb",
@@ -1269,61 +1269,61 @@
           "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/net/netfilter/nf_nat_core.c"
         }
       ],
-      "note": "本课为典型 Linux 转发与状态 NAT 的教学推演；输入、规则、端口分配与元组均为合成样例。固定版本源码支持转换机制，本轮 Linux 观察未覆盖 NAT、策略路由或 conntrack。"
+      "note": "本课用合成的输入、规则、端口分配和元组，推演典型 Linux 转发与状态 NAT。转换机制依据固定版本源码解释，已有 Linux 观察没有覆盖 NAT、策略路由或 conntrack。"
     },
     "steps": [
       {
         "command": "ip route show table main\nip route get 203.0.113.20 from 192.0.2.10 iif client0",
-        "explain": "同一张表中按最长前缀匹配，再考虑同前缀的路由属性。/24 比 /0 更具体。route get 返回的是给定输入的一次内核查找；转发报文与本地生成报文不同，需带实际源、入接口和 mark 等条件，不能拿默认输入替代。",
+        "explain": "同一张表内先按最长前缀匹配，再比较同前缀路由的属性，/24 比 /0 更具体。route get 是给定输入下的一次内核查找，本地生成的报文与转发报文输入不同。要按实际源地址、入接口、mark 等条件查询，不能用省略条件的结果代替真实路径。",
         "focus": 2,
         "output": "教学推演：main 中 203.0.113.0/24 dev backend0；default via 198.51.100.1 dev uplink0。目标选 backend0，不走默认路由。",
-        "title": "做一次路由查询",
-        "why": "用目的前缀与源地址计算路径，不把默认路由当万能答案。"
+        "title": "带上实际输入查路由",
+        "why": "先给出目的、源地址和入接口，看内核怎样选择这次路径，再与路由表对照。"
       },
       {
         "command": "ip rule show\nip route show table 100\nip route get 203.0.113.20 from 192.0.2.10 iif client0 mark 0x1",
-        "explain": "规则按优先级数值从小到大检查；某次 lookup 没有可用路由时可继续下一规则，特殊路由类型另有语义。最长前缀匹配发生在选中的表中，不是跨全部表挑最长。路由政策与 NAT 政策是不同对象。",
+        "explain": "ip rule 按优先级数值从小到大检查。某次 lookup 找不到可用路由时可以继续下一条规则，特殊路由类型还要按各自语义判断。最长前缀是在所查表内比较，不会把所有表的前缀放在一起竞争。策略路由与 NAT 规则也要分开读。",
         "focus": 2,
         "output": "教学推演：100: fwmark 0x1 lookup 100；32766: from all lookup main。table 100 含经 uplink1 的路由；相同目标可能选 uplink1。",
         "predict": {
           "answer": 0,
           "choices": [
-            "按规则使用 table 100 的有效路由",
-            "跨全部表选择最长的目标前缀",
-            "先比较两张表里路由的 metric"
+            "使用该规则在 table 100 找到的有效路由",
+            "跨所有路由表选择最长的目标前缀",
+            "比较两张表的 metric 后再决定路径"
           ],
-          "prompt": "main 有目标 /24，高优先级 mark 规则在 table 100 找到有效默认路由。带该 mark 的流量怎样选路？",
-          "reason": "RPDB 先决定查表顺序，表内再做前缀匹配；已匹配的高优先级规则有有效路由时，不跨表重新竞选。lookup 无结果或特殊路由类型时，才按其语义继续。"
+          "prompt": "main 有目标 /24，高优先级的 mark 规则在 table 100 中找到有效默认路由。带该 mark 的流量会使用哪条查找结果？",
+          "reason": "RPDB 决定先查哪张表，表内再做前缀匹配。高优先级规则已找到有效路由，就不会跨表重新选择。lookup 无结果或遇到特殊路由类型时，才按相应语义继续。"
         },
-        "title": "检查策略规则",
-        "why": "找出到底查询了哪张表。"
+        "title": "看这次 mark 会查哪张表",
+        "why": "路由表之外，再读规则优先级与查表结果，确认本次查询使用的条件。"
       },
       {
         "command": "nft list ruleset\n# 只读对照：DNAT 198.51.100.80:80 → 203.0.113.20:8080\n# POSTROUTING SNAT 源 → 203.0.113.1:51000",
-        "explain": "对经节点转发的典型流量，PREROUTING 的 DNAT 在转发路由选择前改变目的；POSTROUTING 的 SNAT 在出方向改变源。本例源端口 51000 为明确选定的教学值，实际 NAT 分配由规则、冲突与实现决定。不是每条请求都需要同时做 DNAT 和 SNAT。",
+        "explain": "对于典型的经节点转发流量，PREROUTING 的 DNAT 先改目的，再做转发路由选择。POSTROUTING 的 SNAT 则在出方向改源。51000 是本题明确选定的源端口，实际分配还受规则、冲突和实现影响。这里同时使用两种转换，不表示所有请求都需要 DNAT 加 SNAT。",
         "focus": 1,
         "output": "教学推演，TCP：\n客户端发送 192.0.2.10:41000 → 198.51.100.80:80\nDNAT 后 192.0.2.10:41000 → 203.0.113.20:8080\nSNAT 后 203.0.113.1:51000 → 203.0.113.20:8080",
-        "title": "列出请求的四元组",
-        "why": "给每次地址转换一个明确的前后位置。"
+        "title": "逐处记下请求地址与端口",
+        "why": "为客户端、DNAT 后和 SNAT 后各留一组四元组，看清每次转换发生在什么位置。"
       },
       {
         "command": "conntrack -L -p tcp\n# 仅比对本次实验流对应记录",
-        "explain": "original 表示原始连接方向，reply 元组用于匹配经转换后的回复。不能简单把 original 源目的互换，就认为得到了节点后端一侧看到的包。conntrack 状态与 NAT 映射关联，后继包通常复用该连接转换，不是重新抽取一个全新的后端。",
+        "explain": "original 记录原始连接方向，reply 元组用于匹配转换后的回复。把 original 的源、目的简单互换，得不到本例后端一侧的实际报文。conntrack 状态与 NAT 映射相关联，后继包通常沿用这条连接的转换，不会每包重新选择全新的后端。",
         "focus": 3,
         "output": "教学推演：\noriginal: src=192.0.2.10 dst=198.51.100.80 sport=41000 dport=80\nreply: src=203.0.113.20 dst=203.0.113.1 sport=8080 dport=51000",
-        "title": "解释 conntrack 两个方向",
-        "why": "把 original/reply 表示与线上报文区分开。"
+        "title": "把 conntrack 的两个方向对上",
+        "why": "逐字段读 original 与 reply，再和节点两侧的报文比较，不只凭方向名称猜线上地址。"
       },
       {
         "command": "ip route get 203.0.113.1\n# 在隔离复现的客户端、转发点、后端比较同一连接的双向四元组",
-        "explain": "回复先经 conntrack 匹配，再在对应 hook 还原地址与端口。若去程经过 NAT 节点而回程绕开它，客户端可能收到意外源或没有可匹配回复。还需看后端路由、节点转发与过滤、连接状态和实际 ACK；一条 DNAT 规则存在无法证明请求成功。",
+        "explain": "回复先匹配 conntrack，再在对应 hook 中还原地址和端口。若去程穿过 NAT 节点，回复却绕开它，客户端可能收到意外源身份，也可能等不到能匹配连接的回复。还得核对后端路由、节点转发与过滤、连接状态以及实际 ACK。仅有一条 DNAT 规则，不能证明请求完成。",
         "focus": 0,
         "output": "教学推演：\n后端回包 203.0.113.20:8080 → 203.0.113.1:51000\n节点反向应用映射后，客户端收到 198.51.100.80:80 → 192.0.2.10:41000。",
-        "title": "检查返回路径",
-        "why": "用同一条连接验证客户端最终看到的身份。"
+        "title": "沿后端的回复往回查",
+        "why": "对同一连接核对回程与客户端所见元组，确认地址身份在哪里恢复。"
       }
     ],
-    "summary": "先计算路由，再把 NAT 前后元组和 conntrack 的回复方向逐项对上。",
+    "summary": "给同一条连接记下转换前后的地址和端口，再查策略路由、conntrack 与返回路径。",
     "tags": [
       "route",
       "ip rule",
@@ -1332,7 +1332,7 @@
       "conntrack",
       "nftables"
     ],
-    "title": "DNAT 之后，回包去了哪里？",
+    "title": "后端回包了，客户端为什么还在等？",
     "topology": {
       "edges": [
         {
@@ -1428,56 +1428,56 @@
       ],
       "cells": [
         {
-          "check": "按网络名、附件身份和接口名关联接口与自有分配记录。",
-          "signal": "接口与分配记录均残留",
-          "why": "链路对象和本地地址账本是不同对象。两个都留下，不能把一次清理返回当作资源已回收。"
+          "check": "用网络名、附件身份和接口名，把接口与本次分配记录对应起来。",
+          "signal": "接口、分配记录都还在",
+          "why": "链路对象与本地地址记录分别需要回收。两项都残留时，一次清理调用返回不能证明资源已经释放。"
         },
         {
-          "check": "核对该附件接口的实际归属及对应地址记录，不查看无关分配。",
-          "signal": "接口残留，分配记录已释放",
-          "why": "IPAM 回收不自动证明链路已移除。地址记录释放不能作为接口清理的替代证据。"
+          "check": "核对该附件接口的实际归属及对应地址记录，只检查自有分配。",
+          "signal": "地址记录已释放，接口仍在",
+          "why": "IPAM 回收完成，不能代替链路删除的证据。此时要继续确认接口本身有没有移除。"
         },
         {
-          "check": "将 DEL 回执、同一附件分配记录与活对象对应，区分残留和真实使用。",
-          "signal": "接口消失，地址记录仍占用",
-          "why": "链路删除与本地分配解除可在部分失败中不一致。接口不见不能排除地址池残留占用。"
+          "check": "将 DEL 回执和同一附件的分配记录关联到活对象，辨别残留与真实使用。",
+          "signal": "接口已消失，地址记录仍占用",
+          "why": "发生部分失败时，链路删除和本地分配释放可能没有一起完成。看不到接口，还排除不了地址池中的残留占用。"
         },
         {
-          "check": "复核同一身份的成员与分配记录，并按插件链范围另查其他自有资源。",
-          "signal": "接口与分配记录均已清理",
-          "why": "这两个残留项已经回收，但没有覆盖插件链可能设置的全部路由或转发规则。"
+          "check": "复核同一身份的接口成员与分配记录，再按插件链的范围查其他自有资源。",
+          "signal": "接口和分配记录都已回收",
+          "why": "这两项清理已经完成，但检查范围没有包括插件链可能配置的全部路由和转发规则。"
         }
       ],
       "cues": [
-        "调用对应哪个附件",
-        "链路由哪一层配置",
-        "分配记录存在哪里",
-        "句柄指向哪个空间",
-        "接口属于哪个附件"
+        "这次调用属于哪个附件",
+        "哪一层负责配置链路",
+        "地址分配记录保存在何处",
+        "netns 句柄现在指向哪里",
+        "接口怎样与附件身份对应"
       ],
-      "fixed": "CNI 1.0.0、host-local v1.5.1。只看同一附件清理后的两个残留项，netns 可读，附件身份已核对，不推导其他转发规则。",
-      "question": "接口消失，是否就证明地址已经回收？"
+      "fixed": "对照 CNI 1.0.0 和 host-local v1.5.1。清理后 netns 仍可读取，附件身份已核对。只检查同一附件的接口与地址记录，不据此推断其他转发规则。",
+      "question": "清理以后，接口和分配记录分别留下了吗？"
     },
     "deep": [
       {
-        "body": "CNI 规范 1.0.0 定义通过环境变量与 stdin JSON 调用插件、以 stdout JSON 返回结果和错误。多插件配置按顺序 ADD，后继接收 prevResult；删除按逆序处理以解除后加的修改。主插件也可委派 IPAM，containernetworking/plugins v1.5.1 的 bridge 与 host-local 源码分别显示链路配置和本地分配。规范版本、库发布版本和插件包版本不同，不能从一个 v1.x 字符串推断所有行为一致。",
-        "title": "插件链是有顺序的协议"
+        "body": "CNI 规范 1.0.0 用环境变量和 stdin JSON 向插件传输入，用 stdout JSON 返回结果与错误。多插件配置依次执行 ADD，后继插件接收 prevResult，删除则按逆序解除后加的修改。主插件还可以委派 IPAM。containernetworking/plugins v1.5.1 的 bridge 和 host-local 源码分别展示链路配置与本地分配。规范版本、库版本、插件包版本是不同版本，不能看到一个 v1.x 就推定行为全部一致。",
+        "title": "插件链怎样传结果、按什么顺序退出"
       },
       {
-        "body": "一个 ADD 可能已拿到地址，却在创建 veth、配置路由或后续插件阶段失败。CNI 的回滚与运行时清理旨在解除已做修改，但进程中断、身份漂移和版本缺陷仍需观察。接口消失不证明地址已回收，IPAM 记录消失也不证明转发规则全无残留。由运行时保存的网络配置、附件 ID、IFNAME 与结果来定位；生产上手工再跑 CNI 会与管理器竞争，本课只给隔离阅读对照。",
-        "title": "部分失败需要分别核对"
+        "body": "一次 ADD 可能先获得地址，随后在创建 veth、配置路由或后续插件处失败。回滚和运行时清理会尝试解除已经完成的修改，但进程中断、身份漂移或版本缺陷仍需要检查。接口没了，不证明地址已经回收。IPAM 记录没了，也不证明转发规则没有残留。用运行时保存的网络配置、附件 ID、IFNAME 和结果关联这些对象。生产上手工再跑 CNI 会与管理器竞争，本课只提供隔离阅读对照。",
+        "title": "接口和分配记录要分别验收"
       }
     ],
     "group": "runtime",
     "id": "cni-ipam",
     "lab": {
-      "cleanup": "离线检查不创建资源。实际插件实验只能按同一配置与附件身份 DEL，确认接口、路由和自有分配记录消失；禁止清空共享 IPAM 目录。",
+      "cleanup": "离线检查不创建资源。实际插件实验要用同一配置和附件身份执行 DEL，再确认接口、路由和自有分配记录已经消失。不要清空共享 IPAM 目录。",
       "commands": [
         "python3 - <<'PY'\nresult={'interfaces':[{'name':'host-a'},{'name':'eth0','sandbox':'teaching-netns'}], 'ips':[{'interface':1,'address':'192.0.2.10/24'}]}\nfor ip in result['ips']:\n i=ip['interface']; assert 0 <= i < len(result['interfaces'])\n print(ip['address'], 'belongs to', result['interfaces'][i]['name'])\nPY",
         "# 阅读所列 CNI SPEC 与 bridge、host-local 的 cmdAdd/cmdCheck/cmdDel，逐项对应输入、结果和回收。"
       ],
-      "expect": "离线输出地址归属 eth0；能解释同一附件的 ID/IFNAME、prevResult、逆序 DEL 与 IPAM 本地状态。",
-      "requires": "本课为 CNI 协议与 plugins v1.5.1 的阅读对照，未在主机运行插件。离线检查 result 中接口下标，并将 ADD/CHECK/DEL 的输入与源码对照。实际复现必须另有可丢弃 netns、独立 IPAM 数据目录、插件配置与资源所有权；条件不足即停止。"
+      "expect": "离线程序输出地址属于 eth0。结合配置和源码，说明同一附件的 ID/IFNAME、prevResult、逆序 DEL 与 IPAM 本地记录各起什么作用。",
+      "requires": "离线核对 result 的接口下标，再按 CNI 协议和 plugins v1.5.1 源码比较 ADD/CHECK/DEL 的输入。本课没有在主机执行插件。若另行复现，必须准备可丢弃 netns、独立 IPAM 数据目录和插件配置，明确资源所有权，条件不足就停止。"
     },
     "minutes": 27,
     "nodes": [
@@ -1488,17 +1488,17 @@
       "接口"
     ],
     "order": 9,
-    "question": "CNI ADD 报错后，为什么既要查接口，又要查地址分配记录？",
+    "question": "一次 CNI ADD 没有完成。接口和地址分配记录现在各是什么状态，该从哪里查？",
     "quiz": {
       "answer": 1,
       "choices": [
-        "核对插件版本、CNI_PATH 与执行权限",
-        "核对分配记录、DEL 回执与活对象",
-        "核对 CIDR 掩码、网关与默认路由",
-        "核对 ADD 结果、接口地址与 Pod IP"
+        "插件版本、CNI_PATH 与执行权限",
+        "分配记录、DEL 回执与存活对象",
+        "CIDR 掩码、网关与默认路由",
+        "ADD 结果、接口地址与 Pod IP"
       ],
-      "prompt": "ADD 返回错误，netns 随后被销毁，重试新 Pod 时提示地址池耗尽。哪组证据最能区分残留分配与真实占用？",
-      "reason": "要区别残留记录与真实占用，需把分配、回收调用和存活对象按附件身份连接。版本/权限可解释调用失败，CIDR 可解释池容量，但都不能单独证明某个分配是否仍被占用。"
+      "prompt": "ADD 报错后 netns 被销毁，新 Pod 再试却提示地址池耗尽。要分清旧分配残留和地址确实在用，应查哪组材料？",
+      "reason": "把分配记录、DEL 调用回执与活对象按附件身份关联，才能判断某项地址仍在使用，还是只留下了记录。版本和权限有助于解释调用失败，CIDR 有助于判断池容量，但这些都不能单独证明一项分配的实际占用。"
     },
     "related": [
       "cri-sandbox",
@@ -1528,62 +1528,62 @@
           "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/pkg/cri/server/sandbox_run.go"
         }
       ],
-      "note": "全部终端与分配样例为教学推演；按 CNI spec 1.0.0、plugins v1.5.1 与 containerd v1.7.29 阅读。现有 Linux 实验只验证手工 veth/bridge，未运行 CNI 或 IPAM。"
+      "note": "终端和地址分配示例全部是教学推演，阅读版本为 CNI spec 1.0.0、plugins v1.5.1 与 containerd v1.7.29。已有 Linux 实验仅验证手工 veth/bridge，没有运行 CNI 或 IPAM。"
     },
     "steps": [
       {
         "command": "# 教学调用形态；只在已定义独占资源的实验中才可执行\nCNI_COMMAND=ADD CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CONFIG\"",
-        "explain": "运行时先准备隔离域，再调用插件；插件不是网络命名空间本身。CNI 规范与插件二进制版本分别核对，本课采用 spec 1.0.0 与 plugins v1.5.1。使用 containerd CRI 的普通 Linux Pod 时，这个附件通常围绕 sandbox 建立。",
+        "explain": "运行时先准备隔离域，再调用插件，插件本身不是网络命名空间。本课对照 CNI spec 1.0.0 与 plugins v1.5.1，规范和插件二进制的版本要分别核对。普通 Linux Pod 使用 containerd CRI 时，附件通常围绕 sandbox 建立。",
         "focus": 0,
         "output": "教学推演：stdin 为网络 JSON；CNI_CONTAINERID=本次附件身份；CNI_NETNS=已存在的 netns 句柄；CNI_IFNAME=eth0。",
-        "title": "读取调用材料",
-        "why": "把 CNI 的容器身份、接口名和空间句柄分开。"
+        "title": "先认这次调用的附件身份",
+        "why": "把容器身份、接口名、netns 句柄与配置对应起来，后续查询都沿用同一附件。"
       },
       {
         "command": "# 阅读教学配置，不执行插件\n# cniVersion=1.0.0, name=atlas-net, type=bridge\n# bridge=br-atlas, ipam.type=host-local\n# ipam.ranges=[[{subnet:192.0.2.0/24}]]",
-        "explain": "IPAM 返回地址与路由计划，主插件负责应用网络。host-local 的状态存放在节点本地数据目录，不是分布式全局地址控制器；多个节点若未经规划使用重叠地址池，本地成功并不保证集群地址唯一。",
+        "explain": "在这份配置中，host-local 返回地址与路由计划，bridge 主插件把网络配置应用到接口。host-local 的分配状态留在节点本地数据目录，不是分布式的全局地址控制器。多个节点若都使用未经规划的重叠地址池，各自分配成功仍可能发生集群地址重复。",
         "focus": 2,
         "output": "教学推演：bridge 插件创建 veth 并接桥；host-local 分配 192.0.2.10/24 与网关信息；插件把地址和路由配置到接口。",
         "predict": {
           "answer": 3,
           "choices": [
-            "由 containerID 的全局唯一性保证",
-            "由 CHECK 的附件核对过程保证",
-            "由分配目录的本地加锁机制保证",
-            "还需节点之间的地址池规划或协调"
+            "containerID 的全局唯一性就足够",
+            "CHECK 的附件核对过程就足够",
+            "分配目录的本地加锁机制就足够",
+            "还需跨节点规划地址池或协调分配"
           ],
-          "prompt": "两个节点分别用 host-local，各自配置完整相同地址池，能否仅靠该插件保证不分配重复地址？",
-          "reason": "host-local 的记录和分配锁在本地，containerID 唯一不能把相同地址池自动切开。CHECK 核对已有附件，不提供跨节点地址账本；节点池不重叠或分布式分配需由相应设计保证。"
+          "prompt": "两个节点各自运行 host-local，又配置了完整相同的地址池。仅靠该插件，能保证两边不分到重复地址吗？",
+          "reason": "host-local 的记录和锁只在本地。containerID 唯一不会自动把相同地址池分开，CHECK 也不提供跨节点分配账本。各节点使用不重叠的池，或采用分布式分配，都需要相应设计。"
         },
-        "title": "展开网络配置",
-        "why": "定位「地址谁分配、链路谁创建」。"
+        "title": "沿配置看主插件与 IPAM",
+        "why": "先找出配置选了哪种网络插件和地址分配器，再分别检查它们负责的对象。"
       },
       {
         "command": "# 查看本次 ADD 返回的 result，再与空间内观察比较\nnsenter --net=\"$NETNS\" -- ip -j addr show dev eth0\nnsenter --net=\"$NETNS\" -- ip -j route",
-        "explain": "result 中 interface 是数组下标，sandbox 标明接口所在隔离域；它们不是宿主全局 ifindex。需要在 netns 内读回地址、链路和路由，再验证邻居、跨节点或用户请求。ADD 成功没有替 DNS 和 Service 做端到端检查。",
+        "explain": "ips[].interface 是 interfaces 数组的下标，sandbox 指出接口所在隔离域，不能把它们当作宿主全局 ifindex。接着在 netns 中读回地址、链路和路由，再查邻居、跨节点通信或用户请求。ADD 返回成功，不包含 DNS 和 Service 的端到端验证。",
         "focus": 4,
         "output": "教学推演：result.interfaces 含桥端与容器端；ips[].interface 指向容器端下标；ips[].address=192.0.2.10/24；routes 含约定路由。",
-        "title": "读 ADD 结果",
-        "why": "不把返回 JSON 误当作网络全链路健康。"
+        "title": "把 result 与 netns 里的配置对照",
+        "why": "先看返回结果引用的是哪个接口，再到对应空间读取实际地址和路由。"
       },
       {
         "command": "CNI_COMMAND=CHECK CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CHECK_CONFIG\"",
-        "explain": "规范不允许对尚未 ADD 或已 DEL 的附件调用 CHECK；配置可禁用 CHECK，实际运行时也未必周期执行。CHECK 是检查，不是统一自动修复协议。插件链还需遵守结果传递和执行顺序。",
+        "explain": "CHECK 用于已经 ADD 且尚未 DEL 的附件，规范不允许对尚未 ADD 或已经 DEL 的附件调用。配置可以禁用 CHECK，运行时也未必会周期执行。它负责检查，不是统一的自动修复协议。多插件链还需要遵守执行顺序与结果传递规则。",
         "focus": 1,
         "output": "教学推演：检查接口、地址、路由及 IPAM 状态；CHECK 使用上次完整结果的 prevResult。错误说明附件检查失败。",
-        "title": "检查附件",
-        "why": "让 CHECK 回答配置是否符合已有附件预期。"
+        "title": "按已有结果检查附件",
+        "why": "带上这次附件的配置与 prevResult，观察 CHECK 能回答哪些检查项。"
       },
       {
         "command": "CNI_COMMAND=DEL CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_DELETE_CONFIG\"\n# 读取自有 IPAM 记录与接口，确认已释放",
-        "explain": "同一 CNI_CONTAINERID/IFNAME 组合在未 DEL 前不应重复 ADD。DEL 需接受重复调用；插件应尽力回收已创建部分。失败时不通过删除整个共享 IPAM 目录来「重置」，而要核对配置、附件身份、残留接口与分配记录。",
+        "explain": "同一 CNI_CONTAINERID/IFNAME 在尚未 DEL 时不应重复 ADD。DEL 要接受重复调用，插件也应尽力回收已经创建的部分。如果删除失败，就核对配置、附件身份、残留接口和分配记录，不要删除整个共享 IPAM 目录来重置。",
         "focus": 2,
         "output": "教学推演：同一附件 DEL 成功；再次 DEL 对已不存在的资源仍成功。netns 已消失时，IPAM 仍应按身份释放可释放记录。",
-        "title": "清理同一附件",
-        "why": "把失败回滚与正常删除都关联到同一身份。"
+        "title": "用原身份执行 DEL 并读回",
+        "why": "失败回滚与正常删除都要找到原附件，再分别查接口和分配记录是否留下。"
       }
     ],
-    "summary": "用 CNI 环境变量、结果对象和 IPAM 记录追踪网络附件的创建与回收。",
+    "summary": "从一次网络附件的输入和返回结果出发，追查接口、地址分配记录与 DEL 的回执。",
     "tags": [
       "CNI",
       "IPAM",
@@ -1592,7 +1592,7 @@
       "DEL",
       "host-local"
     ],
-    "title": "CNI 创建失败，IP 地址会归还吗？"
+    "title": "ADD 失败后，地址还占着吗？"
   },
   {
     "contrast": {
@@ -1614,35 +1614,35 @@
       ],
       "cells": [
         {
-          "check": "核对地址族、路径瓶颈与封装头，区分内层 IP 大小和应用负载。",
-          "signal": "内层 IP 上限 1450 字节",
-          "why": "1500 减外层 IPv4 20、UDP 8、VXLAN 8 和内层以太网头 14，得到 1450。底层 IP MTU 本来不含外层以太网头。"
+          "check": "逐项核对地址族、路径瓶颈与封装头，再区分内层 IP 包长和应用负载。",
+          "signal": "内层 IP 可用 1450 字节",
+          "why": "从 1500 中扣掉外层 IPv4 头 20、UDP 头 8、VXLAN 头 8 和内层以太网头 14，剩下 1450。底层 IP MTU 原本就没有计入外层以太网头。"
         },
         {
-          "check": "对照到同一 VTEP 的路径 IP MTU 与接口上限，并检查尺寸边界证据。",
-          "signal": "内层 IP 上限 1350 字节",
-          "why": "相同 IPv4 封装占 50 字节，但路径瓶颈变为 1400。起点接口为 1500 也不能覆盖中间瓶颈。"
+          "check": "比较到同一 VTEP 的路径 IP MTU 和本地接口上限，再查尺寸边界证据。",
+          "signal": "内层 IP 可用 1350 字节",
+          "why": "IPv4 封装仍占 50 字节，这次路径瓶颈却降为 1400。起点接口即使设为 1500，也无法消除中间的限制。"
         },
         {
-          "check": "核对实际外层 IPv6 头及是否存在扩展头，不从内层地址族猜外层。",
-          "signal": "内层 IP 上限 1430 字节",
-          "why": "IPv6 基本头为 40 字节，比本模型 IPv4 多 20。总开销 70，1500 减后得到 1430。"
+          "check": "读取实际外层 IPv6 头，确认有无扩展头，不能从内层地址族推测外层。",
+          "signal": "内层 IP 可用 1430 字节",
+          "why": "IPv6 基本头占 40 字节，比本模型的 IPv4 多 20。总开销是 70，从 1500 中扣掉后剩 1430。"
         },
         {
-          "check": "联合核对路径 MTU 与外层头部。主机大 skb 不能独自证明线上包长。",
-          "signal": "内层 IP 上限 1330 字节",
-          "why": "外层 IPv6 与较小路径预算同时存在，1400 减 70 得 1330。任何额外封装还需继续扣除。"
+          "check": "一起核对路径 MTU 和外层头部，主机上的大 skb 不能单独证明线上包长。",
+          "signal": "内层 IP 可用 1330 字节",
+          "why": "外层使用 IPv6，路径 IP MTU 又是 1400，扣除 70 后得到 1330。再增加封装，还要继续减少预算。"
         }
       ],
       "cues": [
-        "应用负载有多大",
-        "外层使用哪个地址族",
-        "封装加入哪些头部",
-        "路径瓶颈在哪一段",
-        "捕获是否受卸载影响",
-        "解封装后有多少字节"
+        "应用这次发送多少负载",
+        "外层实际采用哪种地址族",
+        "封装增加了哪些头部",
+        "哪段路径限制了包长",
+        "抓到的尺寸是否受卸载影响",
+        "解封装后留下多大的包"
       ],
-      "fixed": "标准 VXLAN，外层无 IP 选项或扩展头，内层无 VLAN 及额外封装。路径 IP MTU 已核实。仅计算预算，不推断请求成功。",
+      "fixed": "使用标准 VXLAN，外层 IP 没有选项或扩展头，内层没有 VLAN 和额外封装。路径 IP MTU 已核实。这里只算预算，不据此判断请求成功。",
       "plot": {
         "scale": 1500,
         "series": [
@@ -1667,28 +1667,28 @@
         ],
         "unit": "字节"
       },
-      "question": "内层 IP 尺寸预算随哪两个条件变化？"
+      "question": "外层地址族或路径 MTU 改变后，包长预算怎样变？"
     },
     "deep": [
       {
-        "body": "VXLAN VNI 区分覆盖网络，内层 MAC 到远端 VTEP 的映射可以来自学习或静态/控制器配置。外层目标是远端节点地址，内层目标仍是工作负载；两层的路由、邻居与过滤应分别观察。Linux v5.14 的 vxlan 驱动按外层地址族计算 headroom，并在发送路径处理 PMTU 与 DF。图中正向封装到解封装是一条数据路径，回包需要独立的反向映射和可用底层路径。",
-        "title": "转发与控制映射"
+        "body": "VNI 用来区分 VXLAN 覆盖网络，内层 MAC 到远端 VTEP 的映射可来自学习，也可来自静态或控制器配置。外层目的指向远端节点，内层目的仍指向工作负载，因此两层的路由、邻居和过滤要分别观察。Linux v5.14 的 vxlan 驱动按外层地址族计算 headroom，在发送路径处理 PMTU 和 DF。图中从封装到解封装表示正向数据路径，回包还需要独立的反向映射与可用底层路径。",
+        "title": "内层、外层分别怎样找到对端"
       },
       {
-        "body": "接口 MTU 是本地上限，PMTU 是到目标路径上的瓶颈。更小的中间链路会让已按本地接口计算的预算仍偏大；底层路由改变也会改变瓶颈。本课指定外层 IPv4、DF 与过滤条件才得到超时模型，不把所有「小包通大包不通」归为相同根因。TCP MSS 仅约束部分 TCP 分段，不能修复 UDP 等全部流量；关闭 offload、改 MTU 或开放 ICMP 都是需要明确影响范围的实验或配置变更，先用可读观察定位。",
-        "title": "MTU 与 PMTU 的证据差别"
+        "body": "接口 MTU 是本地上限，PMTU 是到目标路径的瓶颈。即使按起点接口算好了包长，更小的中间链路仍可能容不下，底层路由变化也可能换掉瓶颈。本课只有在指定外层 IPv4、DF 和过滤条件后，才得到这组超时结果，不能把所有小包通、大包不通都归为同一根因。TCP MSS 只约束部分 TCP 分段，无法修复 UDP 等全部流量。关闭 offload、修改 MTU 或开放 ICMP 都需要明确影响范围，先用只读观察定位，再安排实验或配置变更。",
+        "title": "接口 MTU 与路径瓶颈要分开查"
       }
     ],
     "group": "runtime",
     "id": "vxlan-mtu",
     "lab": {
-      "cleanup": "离线计算和只读查询不创建资源。若另建隧道实验，由独占资源的创建脚本回收其接口与命名空间；不要清理现存 CNI 隧道或改变全局网络参数。",
+      "cleanup": "离线计算与只读查询不创建资源。另建隧道实验时，由独占资源的创建脚本回收自有接口和命名空间，不清理已有 CNI 隧道，也不改变全局网络参数。",
       "commands": [
         "python3 - <<'PY'\nfor path,ip_header in [(1500,20),(1500,40),(1400,20)]:\n inner=path-ip_header-8-8-14\n print('path',path,'outer IP header',ip_header,'inner IP',inner,'IPv4 ping payload',inner-28)\nPY",
         "# 在自有隔离环境只读对照：ip -d link show vxlan0；ip route get \"$REMOTE_VTEP\"。"
       ],
-      "expect": "离线结果依次为内层 IP 1450、1430、1350；能解释负载、内层 IP 与外层 IP 的三个大小。具体通信成功需要另行路径证据。",
-      "requires": "本课为尺寸计算与路径推演，本轮实验未建立 VXLAN 或测试 PMTU。离线计算即可完成对照；网络命令仅用于另行获准的隔离双节点或虚拟拓扑，须先确认内外地址族、DF、端口与路径，不向实际节点更改 MTU 或 offload。"
+      "expect": "离线程序依次算得内层 IP 1450、1430、1350。对照应用负载、内层 IP、外层 IP 三种大小，说明各自包含哪些头部。是否真正能通信，还需要另行取得路径证据。",
+      "requires": "本课只做尺寸计算和路径推演，已有实验没有建立 VXLAN，也没有测试 PMTU。离线计算就能完成对照。网络命令只用于另行获准的隔离双节点或虚拟拓扑，执行前核对内外地址族、DF、端口和路径。不要修改实际节点的 MTU 或 offload。"
     },
     "minutes": 29,
     "nodes": [
@@ -1700,7 +1700,7 @@
       "Pod B"
     ],
     "order": 10,
-    "question": "小 ping 正常、大请求停住时，哪些证据能支持 MTU 假设，又有哪些还不足？",
+    "question": "小 ping 能通，大请求却停住了。先查哪些字段，才能判断是否和 VXLAN 的包长有关？",
     "quiz": {
       "answer": 1,
       "choices": [
@@ -1709,8 +1709,8 @@
         "内层 IP=1364，外层 IP=1414",
         "内层 IP=1350，外层 IP=1386"
       ],
-      "prompt": "已知路径 IP MTU=1400，只有标准 IPv4 VXLAN 封装；计划用内层 IPv4 ping 负载 1322 测边界。哪项计算正确？",
-      "reason": "ping -s 为负载，另有 ICMP 8 字节与内层 IPv4 20 字节；外层还需 50 字节。选项 A 漏内层头，C 错把以太网头计入内层 IP，D 漏掉封装中的内层以太网头。"
+      "prompt": "路径 IP MTU 已确认是 1400，只有标准 IPv4 VXLAN 封装。内层 IPv4 ping 使用 1322 字节负载时，下列哪组包长算对了？",
+      "reason": "ping -s 指定负载，还要加 ICMP 头 8 字节和内层 IPv4 头 20 字节，再加封装的 50 字节，因此内层 IP 为 1350，外层 IP 为 1400。1322/1372 少算了内层头，1364/1414 把内层以太网头计进了内层 IP，1350/1386 则漏掉封装中的内层以太网头。"
     },
     "related": [
       "veth-pair",
@@ -1736,20 +1736,20 @@
           "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
         }
       ],
-      "note": "地址、VNI、MTU、DF、过滤和包长结果均为教学推演。按 Linux v5.14 的 VXLAN 文档与驱动阅读；未将现有同节点 veth/bridge 实测扩称跨节点或 VXLAN 验证。"
+      "note": "地址、VNI、MTU、DF、过滤条件及包长结果均是教学设定，机制依据 Linux v5.14 的 VXLAN 文档和驱动解释。已有同节点 veth/bridge 实测没有覆盖跨节点通信或 VXLAN。"
     },
     "steps": [
       {
         "command": "ip -d link show vxlan0\nip route get 198.51.100.20\nbridge fdb show dev vxlan0",
-        "explain": "VTEP 是隧道端点。内层以太帧被封入 UDP，外层 IP 在底层网络选路，远端再解封装。FDB 或控制器提供内层目的到远端 VTEP 的映射。Linux 的历史默认端口可能不同，不能只凭协议名写死端口，须读当前配置。",
+        "explain": "VTEP 是隧道端点。发送端把内层以太帧封入 UDP，外层 IP 在底层网络选路，远端再解封装。内层目的到远端 VTEP 的映射可由 FDB 或控制器提供。Linux 历史默认端口可能不同，实际端口要读当前配置，不能仅凭 VXLAN 名称写死。",
         "focus": 1,
         "output": "教学推演：VNI=42，dstport=4789，vxlan0 MTU=1450；本地底层接口 MTU=1500；远端 VTEP=198.51.100.20。内层流量为 192.0.2.10→192.0.2.20。",
-        "title": "列出两层路径",
-        "why": "先区分 Pod 地址与隧道端点地址。"
+        "title": "先找内层目的和远端 VTEP",
+        "why": "把工作负载地址、隧道端点和底层出路径分开记，后面每次算包长都对应到同一层。"
       },
       {
         "command": "python3 - <<'PY'\nunderlay=1500\nouter_ipv4=20; udp=8; vxlan=8; inner_eth=14\nprint(underlay-(outer_ipv4+udp+vxlan+inner_eth))\nPY",
-        "explain": "底层 IP MTU 不包含外层以太网头；这里减去的是外层 IP/UDP/VXLAN 加内层以太网头，共 50 字节。外层 IPv6 基本头多 20 字节；VLAN、加密、其他封装会改变预算。这不是所有 CNI 的固定 MTU。",
+        "explain": "底层 IP MTU 本身不含外层以太网头。这里扣除外层 IP、UDP、VXLAN 与内层以太网头，共 50 字节。换用外层 IPv6 基本头还会多占 20 字节，VLAN、加密或额外隧道也会改变预算。这个数不能直接当作所有 CNI 的固定 MTU。",
         "focus": 2,
         "output": "教学计算：inner IP MTU=1450。假设外层 IPv4 无选项、无内层 VLAN、无额外隧道。",
         "predict": {
@@ -1759,38 +1759,38 @@
             "1470 字节",
             "1430 字节"
           ],
-          "prompt": "同样 1500 字节底层 IP MTU，仅把外层 IPv4 换成无扩展头 IPv6，内层 IP 预算是多少？",
-          "reason": "外层 IPv6 基本头比 IPv4 多 20 字节，预算从 1450 降为 1430。1450 忽略新增头部；1470 把额外开销加回了可用预算。额外扩展头或封装还需继续扣除。"
+          "prompt": "底层 IP MTU 仍为 1500 字节，只把外层 IPv4 换成没有扩展头的 IPv6，其余条件不变。内层 IP 还能使用多少字节？",
+          "reason": "IPv6 基本头比原先 IPv4 头多 20 字节，可用预算从 1450 减到 1430。1450 没扣新增头部，1470 则把开销加回了预算。如果还有扩展头或其他封装，需要继续扣除。"
         },
-        "title": "计算封装预算",
-        "why": "明确减去了哪些字节，避免混淆以太网帧与 IP MTU。"
+        "title": "逐项计算头部占用",
+        "why": "先列清底层 IP MTU 包括哪些字节，再算这组封装还能容纳多大的内层 IP 包。"
       },
       {
         "command": "ping -n -c 2 -W 1 -M do -s 56 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1422 192.0.2.20",
-        "explain": "1422+8 字节 ICMP 头+20 字节内层 IPv4 头=1450，再加 50 字节封装=1500。起点接口允许，不等于整条底层路径允许。外层 DF、分片策略、PMTU 反馈决定具体错误形态；若能正常分片或收到反馈，表现会不同。",
+        "explain": "1422 字节负载加 ICMP 头 8 字节、内层 IPv4 头 20 字节，得到内层 1450，再加 50 字节封装就是外层 1500。起点接口容得下，不代表沿途链路都容得下。外层 DF、分片策略和 PMTU 反馈会改变失败表现，允许正常分片或收到反馈时，不一定出现本题的超时。",
         "focus": 3,
         "output": "教学推演：小包成功，1422 字节负载超时。设定：中途链路 IP MTU=1400、外层 DF 置位、必要 ICMP 反馈被过滤。",
-        "title": "限定故障条件",
-        "why": "把「大包失败」转成可被反例推翻的假设。"
+        "title": "给大包失败写清前提",
+        "why": "把沿途链路、DF 和 ICMP 反馈的条件列出来，再判断这次超时是否符合 MTU 相关的表现。"
       },
       {
         "command": "ping -n -c 2 -W 1 -M do -s 1322 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1323 192.0.2.20\n# 在隔离实验中结合底层路径 MTU、ICMP 与双向捕获核对",
-        "explain": "尺寸阈值与预算相符支持 MTU 假设，但仍应排除长度相关过滤、丢包和应用行为。真实捕获受到 GSO/GRO 等 offload 影响，看到大于接口 MTU 的 skb 不等于线上帧违规。单次 ping 或单个 tcpdump 截图不能确定路径瓶颈。",
+        "explain": "1322 通过、1323 失败，与本题的 MTU 预算相符。还需检查长度相关过滤、丢包和应用行为，确认有没有其他解释。捕获位置的 GSO/GRO 等 offload 会影响所见包长，大于接口 MTU 的 skb 不一定是线上违规帧。一次 ping 或一张 tcpdump 截图还不能确定路径瓶颈。",
         "focus": 2,
         "output": "教学推演：1322 通过，1323 在给定故障条件下失败。1322+28+50=1400。",
-        "title": "找尺寸边界",
-        "why": "用重复有界样本和路径观察检验模型。"
+        "title": "把尺寸挪到边界两侧",
+        "why": "重复执行限次数、限时的请求，并结合路径观察，检查通过与失败是否落在计算出的尺寸附近。"
       },
       {
         "command": "# 教学模型：将内层预算设为 1350（底层路径 1400−50）\n# 重做边界样本，并比较应用大响应是否完成",
-        "explain": "1350 是这组输入的结果，不是通用修复值。实际处置要核实路径设计、隧道配置、PMTU 反馈和工作负载接口一致性；只改变新建 Pod 的模板可能无法改变已有接口。验证必须包含原业务大小、方向与重传情况。",
+        "explain": "1350 来自这组路径和封装条件，不能作为通用修复值。实际处置前，还要确认路径设计、隧道配置、PMTU 反馈，以及工作负载接口是否一致。只改新建 Pod 的模板，已有接口可能不变。复验必须覆盖原业务的大小、方向与重传情况。",
         "focus": 5,
         "output": "教学推演：在相同路径假设下，内层 1350 可封装为外层 1400；边界样本和原大响应成功。",
-        "title": "再验证业务",
-        "why": "在对照模型中匹配实际路径预算，并验证同一大请求。"
+        "title": "按相同方向复验原大请求",
+        "why": "在对照模型中使用实际路径预算，再比较边界样本与原应用响应是否完成。"
       }
     ],
-    "summary": "把内层帧、外层 UDP 与路径 MTU 分开，计算封装预算并验证大包失败的其他解释。",
+    "summary": "沿 VXLAN 的内外两层路径核对包长，再用尺寸边界、PMTU 反馈和请求结果检验 MTU 假设。",
     "tags": [
       "VXLAN",
       "MTU",
@@ -1799,7 +1799,7 @@
       "VTEP",
       "offload"
     ],
-    "title": "VXLAN 小包能通，大包为何卡住？",
+    "title": "小包能过，大请求卡在哪？",
     "topology": {
       "edges": [
         {
@@ -1908,57 +1908,57 @@
       ],
       "cells": [
         {
-          "check": "对照 Pod UID、容器 ID、卷名与实际挂载，再读回该文件。",
-          "signal": "原 Pod 卷内文件仍在",
-          "why": "容器实例改变但 Pod UID 不变，同一 emptyDir 不随业务容器的崩溃重建而重新初始化。"
+          "check": "对照 Pod UID、容器 ID、卷名和实际挂载，然后读回文件内容。",
+          "signal": "仍能读到原 Pod 卷内文件",
+          "why": "容器实例换了，Pod UID 没变，同一 emptyDir 不会因业务容器崩溃重建而重新初始化。"
         },
         {
-          "check": "核对新旧 Pod UID 与 emptyDir 来源，区分新卷和原 Pod 的卷。",
-          "signal": "新 emptyDir 不含原文件",
-          "why": "新 Pod UID 对应新的临时卷生命周期。即使节点或目录名相似，也不能依赖旧 emptyDir 保存数据。"
+          "check": "比较前后 Pod UID 和 emptyDir 来源，确定读的是新卷还是原 Pod 的卷。",
+          "signal": "新的 emptyDir 中没有原文件",
+          "why": "新 Pod UID 开始新的临时卷生命周期。节点相同或目录名相似，都不能让旧 emptyDir 成为数据保存保证。"
         },
         {
-          "check": "核对同一 PVC、PV 及挂载来源，再比较文件内容与容器实例。",
-          "signal": "原 PVC 后端文件仍在",
-          "why": "容器重建不改变这项持续绑定的外部卷。容器运行状态本身仍不能代替数据读回。"
+          "check": "核对同一 PVC、PV 与挂载来源，再比较文件内容和容器实例。",
+          "signal": "仍能读到原 PVC 后端文件",
+          "why": "容器重建没有改变持续绑定的外部卷。仍需实际读回数据，不能只凭容器运行状态判断文件存在。"
         },
         {
-          "check": "核对新 Pod 的 claimName、PV 身份和实际读写结果，不只看 Running。",
-          "signal": "新 Pod 仍读同一后端文件",
-          "why": "本格已固定 PVC、PV 和后端保留，且重新挂载成功。保存来自卷生命周期，而非新旧 Pod 路径相同。"
+          "check": "检查新 Pod 的 claimName、PV 身份与实际读写结果，不能只看 Running。",
+          "signal": "新 Pod 读到同一后端的文件",
+          "why": "这里保持同一 PVC、PV 和后端数据，且重新挂载成功。文件能留下取决于卷生命周期，而不是前后路径名称相同。"
         }
       ],
       "cues": [
-        "初始内容来自哪里",
-        "修改写入哪个对象",
-        "实际挂载覆盖哪条路径",
-        "后端身份是否一致",
-        "此次改变的是哪种身份"
+        "这条路径的初始内容在哪",
+        "写入实际改变哪个对象",
+        "挂载覆盖了哪个路径",
+        "前后使用的后端是否相同",
+        "这次替换改变了哪种身份"
       ],
-      "fixed": "标记文件已写入卷并读回。替换后无初始化复制或应用写入，挂载路径不变。同一 PVC 持续绑定同一 PV，后端保留且挂载成功。",
-      "question": "同一路径的文件能跨过哪一种替换？"
+      "fixed": "标记文件已经写入卷并读回，挂载路径保持不变，替换后没有初始化复制或应用再写入。同一 PVC 持续绑定同一 PV，后端数据保留且挂载成功。",
+      "question": "只换容器或换成新 Pod，原文件还会在哪里？"
     },
     "deep": [
       {
-        "body": "Linux 进程沿挂载树解析路径。bind mount 把已有目录或文件暴露到另一挂载点，mount namespace 决定哪些挂载可见；OverlayFS 决定根层合并视图，卷可以覆盖根层中的某个子路径。source 路径、mountPath、subPath 和实际 mountinfo 要一起看。对文件执行 unlink、卸载挂载、删除容器快照和删除远端卷，作用对象不同。源目录仍在但容器路径不可见，可能只是未挂载或挂载失败。",
-        "title": "挂载引用与文件视图"
+        "body": "Linux 进程沿挂载树解析路径。bind mount 把已有目录或文件呈现在另一挂载点，mount namespace 决定可见挂载，OverlayFS 提供根层合并视图，卷还可覆盖其中的子路径。排查时要一起看 source、mountPath、subPath 和实际 mountinfo。unlink 文件、卸载挂载、删除容器快照、删除远端卷，操作的是不同对象。来源目录还在而容器路径看不到，可能只是没有挂载或挂载失败。",
+        "title": "路径查找遇到挂载点时发生什么"
       },
       {
-        "body": "本课将「容器重启」限定为同一 Pod UID 下业务容器实例替换，将「Pod 替换」限定为新 UID。Kubernetes v1.34 的卷文档说明 emptyDir 在容器崩溃后保留，Pod 生命周期结束则不能保留为持久保证；PVC 表达对持久卷的请求，数据还受 PV 回收策略和后端保留、快照、备份影响。emptyDir.medium=Memory 使用内存型文件系统，其写入会占用相应内存资源，不能因为名字是卷就从 OOM 判断中排除。",
-        "title": "按身份定义生命周期"
+        "body": "本课把容器重启限定为同一 Pod UID 下业务容器实例的替换，把 Pod 替换限定为出现新 UID。Kubernetes v1.34 的卷文档说明，emptyDir 在容器崩溃后保留，Pod 生命周期结束后则不提供持久保留保证。PVC 表达持久卷请求，数据还受 PV 回收策略与后端保留、快照、备份影响。emptyDir.medium=Memory 使用内存型文件系统，写入占用相应内存资源，分析 OOM 时也不能因为它名为卷就忽略。",
+        "title": "先用身份说清是哪一种重启"
       }
     ],
     "group": "runtime",
     "id": "volume-mount",
     "lab": {
-      "cleanup": "只读检查无需清理。离线阅读不会创建 PVC。另行创建临时存储实验时，先按精确身份结束自有 Pod，再核对卸载和 PV 回收策略；未确认备份与后端归属前不要删除 PVC、PV 或源目录。",
+      "cleanup": "只读查询不需要回收，离线阅读也不会创建 PVC。另建临时存储实验时，先按精确身份结束自有 Pod，再查卸载和 PV 回收策略。备份与后端归属尚未确认前，不删除 PVC、PV 或来源目录。",
       "commands": [
         "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml",
         "# 已获准的自有容器内：cat /proc/self/mountinfo",
         "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml"
       ],
-      "expect": "能将每个待检查路径归到根层或具体卷，并根据 Pod UID、容器 ID、卷类型写出保存范围；持久性结论需结合后端和实际读写验证。",
-      "requires": "本课文件和生命周期对照为教学推演，未做容器重建、Pod 替换或 PVC 实验。可离线阅读自己的脱敏 Pod YAML，或在已有授权的教学 Pod 内只读 mountinfo；只对自有对象查询，缺权限、卷归属或后端保留信息即停止。"
+      "expect": "将待查路径逐个归到根层或具体卷，再结合 Pod UID、容器 ID 和卷类型说明保存范围。是否持久保留，还要联系后端条件与实际读写结果。",
+      "requires": "本课文件与生命周期场景都是教学推演，没有执行容器重建、Pod 替换或 PVC 实验。可以离线读自有的脱敏 Pod YAML，也可以在已获准的教学 Pod 内只读 mountinfo。只查询自有对象，缺少权限、卷归属或后端保留信息时停止。"
     },
     "minutes": 27,
     "nodes": [
@@ -1969,17 +1969,17 @@
       "Pod"
     ],
     "order": 11,
-    "question": "容器重启或 Pod 被替换后，同一路径下的文件为什么会有不同结果？",
+    "question": "应用换了实例，同一路径下的文件却有时还在、有时不见。怎样区分根层、卷和对象替换带来的变化？",
     "quiz": {
       "answer": 3,
       "choices": [
-        "镜像 tag、应用版本与启动参数",
-        "节点空闲磁盘、inode 与目录权限",
-        "CPU limit、重启间隔与探针参数",
-        "Pod UID、卷类型与实际挂载来源"
+        "镜像 tag、应用版本和启动参数",
+        "节点空闲磁盘、inode 和目录权限",
+        "CPU limit、重启间隔和探针参数",
+        "Pod UID、卷类型和实际挂载来源"
       ],
-      "prompt": "应用换了容器 ID，/data 文件也丢了。哪组检查最能区分容器重建与 Pod 替换导致的结果？",
-      "reason": "新旧 Pod UID 区分 Pod 替换与容器重建，卷类型与实际挂载决定文件所在。磁盘和权限适用于写入失败，镜像和启动参数适用于初始内容变化；本题先确认身份与保存范围。"
+      "prompt": "应用容器 ID 变了，/data 中的文件也没了。先查哪组信息，能区分容器重建和 Pod 替换的影响？",
+      "reason": "先用新旧 Pod UID 判断是哪种替换，再用卷类型和实际挂载确定文件所在对象。磁盘与权限适合检查写入失败，镜像和启动参数适合解释初始内容变化，本题先要确认身份与保存范围。"
     },
     "related": [
       "image-snapshot",
@@ -2009,61 +2009,61 @@
           "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/docs/content-flow.md"
         }
       ],
-      "note": "按 Kubernetes release-1.34 卷与持久卷文档、OCI 与 containerd 固定版本解释。文件覆盖、容器重建、Pod 替换、bind 与 PVC 行为均为教学对照，未声称执行持久性实验。"
+      "note": "机制依据 Kubernetes release-1.34 的卷和持久卷文档，以及 OCI、containerd 固定版本解释。文件覆盖、容器重建、Pod 替换、bind 与 PVC 都是教学对照，没有执行持久性实验。"
     },
     "steps": [
       {
         "command": "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml\n# 读取同一容器内 /proc/self/mountinfo",
-        "explain": "挂载覆盖该路径的可见视图，不需要删除镜像里的文件。先看 volumeMounts 的 name/mountPath/readOnly/subPath，再看 volumes 的实际类型。mountinfo 的挂载点与文件系统来源能证明当前视图；镜像层列表不能单独回答 /data 落在哪。",
+        "explain": "本例将 emptyDir 挂到 /data，路径查找便进入卷的视图，不需要先删除镜像内文件。先读 volumeMounts 的 name、mountPath、readOnly、subPath，再找 volumes 中对应的类型。mountinfo 可以核对当前挂载点与文件系统来源，光看镜像层列表还不能判断 /data 实际落在哪。",
         "focus": 2,
         "output": "教学推演：镜像原含 /data/default.txt；运行配置将 emptyDir 挂到 /data，容器内最初看到空目录。",
         "predict": {
           "answer": 1,
           "choices": [
-            "可写层删除了镜像中的原文件",
-            "挂载覆盖了原目录的可见视图",
-            "kubelet 将原文件迁移到卷内"
+            "可写层已经删除了镜像原文件",
+            "挂载后此路径改为显示卷的内容",
+            "kubelet 把镜像原文件迁移到了卷里"
           ],
-          "prompt": "将空卷挂到镜像已有文件的 /data，为什么 default.txt 不见了？",
-          "reason": "挂载改变路径解析，原镜像文件仍在下层。whiteout 是 OverlayFS 删除语义，kubelet 也不会据此把任意镜像目录自动复制到 emptyDir；需要复制时应有明确初始化动作。"
+          "prompt": "镜像原有 /data/default.txt，给 /data 挂上空卷后，容器却看不到这个文件。怎样解释？",
+          "reason": "挂载改变路径解析，原文件仍在镜像下层。OverlayFS 的 whiteout 才涉及删除语义，kubelet 也不会因此自动把任意镜像目录复制进 emptyDir。确实需要复制时，要安排明确的初始化动作。"
         },
-        "title": "先看路径来源",
-        "why": "区分「路径相同」与「底层存储相同」。"
+        "title": "先查 /data 的实际挂载",
+        "why": "把 Pod 配置与容器内 mountinfo 对照，确定这个路径此刻指向哪个存储对象。"
       },
       {
         "command": "# 仅在自有可丢弃实验中记录两个路径\n# /tmp/root-marker：未挂卷的根层路径\n# /data/volume-marker：emptyDir 挂载内路径",
-        "explain": "容器重建时通常使用新可写层，根层文件不可作为 Kubernetes 持久数据保证。卷让数据独立于单个容器实例；但是卷类型决定是否跨 Pod 存活。readOnlyRootFilesystem 不会自动让所有 volumeMounts 只读。",
+        "explain": "重建容器通常会使用新的可写层，不能依靠根层文件保证 Kubernetes 数据持久性。卷把数据与单个容器实例分开，但能否跨 Pod 保留还得看卷类型。readOnlyRootFilesystem 约束根文件系统，不会自动把所有 volumeMounts 也设成只读。",
         "focus": 1,
         "output": "教学推演：本次写入分别进入容器 active snapshot 与 Pod 卷；两个文件名相近，所有者和生命周期不同。",
-        "title": "比较两种写入",
-        "why": "把可写层修改与卷修改放到不同对象上。"
+        "title": "给两次写入分别找归属",
+        "why": "根层路径和挂载内路径各留一个标记，再看它们属于哪个对象。"
       },
       {
         "command": "# 阅读替换前后 Pod UID、容器 ID、restartCount 与文件检查结果\nkubectl -n \"$NS\" get pod \"$OWN_POD\" -o json",
-        "explain": "普通应用崩溃后 kubelet 重建容器，不要求重新创建 Pod 卷。若 Pod UID 也改变，这已经是 Pod 替换，不能把丢文件归因于同一种「重启」。容器重启前后的文件检查也要确认挂载路径没被修改。",
+        "explain": "普通应用崩溃后，kubelet 重建业务容器，不要求同时重建 Pod 卷。如果 Pod UID 也变了，就已经是 Pod 替换，不能把两种事件都用重启一词解释。前后检查文件时，还要确认挂载路径没有改变。",
         "focus": 4,
         "output": "教学推演：Pod UID 相同，容器 ID 改变；根层 marker 不再保证存在；同一 emptyDir 的 volume-marker 仍在。",
-        "title": "只替换容器",
-        "why": "以 Pod UID 不变、容器 ID 改变定义本课的「重启」。"
+        "title": "记录 Pod UID 不变时的替换",
+        "why": "本步只比较同一 Pod 下业务容器实例改变的情况，先把替换范围限定清楚。"
       },
       {
         "command": "# 阅读新旧 Pod 的 UID、volumes 与 PVC claimName\n# 不在真实集群中为本课删除 Pod",
-        "explain": "emptyDir 与 Pod 生命周期绑定，即使调度到同一节点也不能按旧目录名找回。PVC 持久性取决于声明和后端存储的生命周期、访问模式、拓扑与回收策略；新 Pod Running 不代表卷数据已验证。",
+        "explain": "emptyDir 跟随 Pod 生命周期，即使新 Pod 仍在同一节点，也不能按旧目录名期待找回它。PVC 的数据保存还依赖声明与后端存储的生命周期、访问模式、拓扑及回收策略。新 Pod 已 Running，不代表其中的数据已经验过。",
         "focus": 3,
         "output": "教学推演：新 Pod UID；新 emptyDir 初始为空。新 Pod 引用仍绑定的同一 PVC 时，数据可继续存在，前提是卷仍在且挂载成功。",
-        "title": "再替换 Pod",
-        "why": "用新 UID 区分 emptyDir 与外部持久存储。"
+        "title": "再看换成新 Pod UID 的情况",
+        "why": "把新旧 UID、emptyDir 和 PVC 引用放在一起读，检查这次是否仍在使用原存储。"
       },
       {
         "command": "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml\nkubectl get pv \"$OWN_PV\" -o yaml\n# 只读检查 reclaimPolicy、claimRef 与挂载事件",
-        "explain": "bind 是挂载机制，不是数据保存策略。hostPath 的来源在节点，具有节点依赖和权限风险；PVC 由控制面和 CSI 等组件管理。不要为了验证保存范围而删除声明或后端目录，应先核对所有权、备份、回收策略和读写证据。",
+        "explain": "bind 是挂载机制，不决定数据保存策略。hostPath 使用节点上的来源，带有节点依赖与权限风险，PVC 则由控制面和 CSI 等组件管理。验证保存范围前，先查所有权、备份、回收策略和读写证据，不要用删除声明或后端目录来试验。",
         "focus": 3,
         "output": "教学推演：Retain 与 Delete 对释放后的回收有不同含义；卸载容器 bind mount 本身不删除其来源目录。",
-        "title": "核对退出后的归属",
-        "why": "把进程回收、卸载与删除后端数据分开。"
+        "title": "分开查卸载与后端回收",
+        "why": "进程结束后，继续看卷和来源目录归谁管理，别把一次卸载等同于数据删除。"
       }
     ],
-    "summary": "通过实际挂载与对象身份判断根层、bind、emptyDir 与 PVC 的保存范围。",
+    "summary": "先查同一路径实际挂载的是什么，再对照容器 ID、Pod UID 与卷的归属，判断文件的保存范围。",
     "tags": [
       "mount",
       "bind",
@@ -2072,6 +2072,6 @@
       "rootfs",
       "生命周期"
     ],
-    "title": "容器重启后，哪些文件能留下？"
+    "title": "容器换了，文件该到哪里找？"
   }
 ]

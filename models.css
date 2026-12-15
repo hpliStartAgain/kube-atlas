@@ -3,28 +3,30 @@
    宿主页面可覆盖 --ka-* 变量适配主题。 */
 
 .ka-model {
-  --ka-ink: #1c2533;
-  --ka-muted: #4f5b6b;
-  --ka-faint: #8a94a3;
-  --ka-line: #303642;
-  --ka-border: #dfe4ec;
-  --ka-surface: #ffffff;
-  --ka-soft: #f6f8fb;
-  --ka-accent: #245ce0;
-  --ka-accent-soft: #e8efff;
-  --ka-blue: #0b67b2;
-  --ka-blue-bg: #f2f8ff;
-  --ka-green: #0b7d35;
-  --ka-green-bg: #f3fbf5;
-  --ka-amber: #b26a00;
-  --ka-amber-bg: #fff9eb;
-  --ka-red: #c5221f;
-  --ka-red-bg: #fff5f5;
-  --ka-purple: #6a1b9a;
-  --ka-purple-bg: #faf5ff;
-  --ka-term: #101e34;
-  --ka-term-ink: #d2def0;
-  --ka-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --ka-ink: var(--atlas-ink, #1a2334);
+  --ka-muted: var(--atlas-muted, #465169);
+  --ka-faint: var(--atlas-subtle, #566176);
+  --ka-line: var(--atlas-muted, #465169);
+  --ka-border: var(--atlas-line, #d3d8da);
+  --ka-control: var(--atlas-control-line, #6a7891);
+  --ka-surface: var(--atlas-panel, #fff);
+  --ka-soft: var(--atlas-raised, #f2f3ee);
+  --ka-accent: var(--atlas-accent, #bb380d);
+  --ka-on-accent: var(--atlas-on-accent, #fff);
+  --ka-accent-soft: var(--atlas-accent-soft, #ffede5);
+  --ka-blue: var(--atlas-info, #143fc8);
+  --ka-blue-bg: var(--atlas-info-soft, #ecf1fd);
+  --ka-green: var(--atlas-pass, #116343);
+  --ka-green-bg: var(--atlas-pass-soft, #eaf5ee);
+  --ka-amber: var(--atlas-warn, #905007);
+  --ka-amber-bg: var(--atlas-warn-soft, #fff2e2);
+  --ka-red: var(--atlas-fail, #ab311f);
+  --ka-red-bg: var(--atlas-fail-soft, #fceee9);
+  --ka-purple: var(--atlas-violet, #663ba9);
+  --ka-purple-bg: color-mix(in srgb, var(--ka-purple) 7%, var(--ka-surface));
+  --ka-term: #101b2b;
+  --ka-term-ink: #e4eafb;
+  --ka-mono: var(--atlas-mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
 
   container-type: inline-size;
   container-name: kam;
@@ -57,6 +59,19 @@
   color: var(--ka-muted);
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+.workspace .ka-model:has(> .ka-model-frame) {
+  display: flex;
+  flex-direction: column;
+}
+.workspace .ka-model:has(> .ka-model-frame) > .ka-model-head {
+  order: -3;
+}
+.workspace .ka-model:has(> .ka-model-frame) > :is(.ka-model-fig, .ka-model-warn) {
+  order: -2;
+}
+.workspace .ka-model:has(> .ka-model-frame) > .ka-model-frame {
+  order: -1;
 }
 .ka-model-read dd {
   white-space: pre-line;
@@ -230,7 +245,7 @@
   stroke-width: 4px;
 }
 .ka-model-t-pill {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 .ka-model-t-term {
@@ -256,24 +271,24 @@
   stroke-width: 1.2;
 }
 .ka-model-zone.ka-model-tone-blue rect {
-  fill: #f7faff;
-  stroke: #b9cfe6;
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-control);
 }
 .ka-model-zone.ka-model-tone-gray rect {
-  fill: #fafbfc;
-  stroke: #d5dbe3;
+  fill: var(--ka-soft);
+  stroke: var(--ka-border);
 }
 .ka-model-zone.ka-model-tone-green rect {
-  fill: #f6fcf8;
-  stroke: #a8d4b6;
+  fill: var(--ka-green-bg);
+  stroke: var(--ka-control);
 }
 .ka-model-zone.ka-model-tone-purple rect {
-  fill: #fcf9ff;
-  stroke: #d2b8e3;
+  fill: var(--ka-purple-bg);
+  stroke: var(--ka-control);
 }
 .ka-model-zone.ka-model-tone-unknown rect {
   fill: none;
-  stroke: #c4cad3;
+  stroke: var(--ka-control);
 }
 
 .ka-model-tone-blue rect,
@@ -299,11 +314,11 @@ rect.ka-model-tone-blue {
 }
 .ka-model-tone-gray rect {
   fill: var(--ka-surface);
-  stroke: #9aa4b2;
+  stroke: var(--ka-control);
 }
 .ka-model-tone-unknown rect {
-  fill: #f6f7f9;
-  stroke: #a3acb8;
+  fill: var(--ka-soft);
+  stroke: var(--ka-control);
   stroke-dasharray: 6 4;
 }
 .ka-model-tone-ink rect {
@@ -321,7 +336,7 @@ rect.ka-model-tone-blue {
   fill: var(--ka-red);
 }
 .ka-model-box.ka-model-tone-green .ka-model-t-title {
-  fill: #0a5f29;
+  fill: var(--ka-green);
 }
 .ka-model-box.ka-model-hit rect {
   stroke-width: 2.6;
@@ -376,7 +391,7 @@ rect.ka-model-tone-blue {
   stroke: var(--ka-purple);
 }
 .ka-model-edge-muted .ka-model-edge-line {
-  stroke: #c3cad4;
+  stroke: var(--ka-faint);
   stroke-dasharray: 3 4;
 }
 .ka-model-edge-flood .ka-model-edge-line {
@@ -402,13 +417,13 @@ rect.ka-model-tone-blue {
   fill: var(--ka-purple);
 }
 .ka-model-mk-muted {
-  fill: #c3cad4;
+  fill: var(--ka-faint);
 }
 .ka-model-mk-flood {
   fill: var(--ka-amber);
 }
 .ka-model-cable .ka-model-edge-line {
-  stroke: #7b8696;
+  stroke: var(--ka-muted);
   stroke-width: 5;
   stroke-dasharray: none;
 }
@@ -468,7 +483,7 @@ rect.ka-model-tone-blue {
 
 /* CPU 周期图 */
 .ka-model-run {
-  fill: #cfe9d7;
+  fill: var(--ka-green-bg);
   stroke: var(--ka-green);
   stroke-width: 1.2;
 }
@@ -484,7 +499,7 @@ rect.ka-model-tone-blue {
   fill: var(--ka-red-bg);
 }
 .ka-model-hatch-line {
-  stroke: #e4a3a1;
+  stroke: var(--ka-red);
   stroke-width: 2;
 }
 .ka-model-budget {
@@ -501,11 +516,11 @@ rect.ka-model-tone-blue {
   stroke-dasharray: 4 4;
 }
 .ka-model-axis-tick {
-  stroke: #d5dbe3;
+  stroke: var(--ka-border);
   stroke-width: 1;
 }
 .ka-model-axis-faint {
-  stroke: #e6eaf0;
+  stroke: var(--ka-border);
   stroke-width: 1;
 }
 .ka-model-req-line {
@@ -517,10 +532,10 @@ rect.ka-model-tone-blue {
 
 /* 条形与折线 */
 .ka-model-bar-bg {
-  fill: #eef1f5;
+  fill: var(--ka-soft);
 }
 .ka-model-bar-used {
-  fill: #a9b3c1;
+  fill: var(--ka-faint);
 }
 .ka-model-bar-req {
   fill: var(--ka-blue);
@@ -635,12 +650,12 @@ rect.ka-model-tone-blue {
 .ka-model-act-primary {
   background: var(--ka-accent);
   border-color: var(--ka-accent);
-  color: #fff;
+  color: var(--ka-on-accent);
   font-weight: 600;
 }
 .ka-model-act-primary:not(:disabled):hover {
-  background: #1d4fc4;
-  color: #fff;
+  background: var(--ka-accent);
+  color: var(--ka-on-accent);
 }
 .ka-model-stepno {
   font-family: var(--ka-mono);
@@ -665,7 +680,7 @@ rect.ka-model-tone-blue {
 .ka-model-read-item {
   margin: 0;
   padding: 6px 10px;
-  border-left: 3px solid #b4bdc9;
+  border-left: 3px solid var(--ka-control);
   background: var(--ka-soft);
   border-radius: 0 6px 6px 0;
   min-width: 0;
@@ -684,7 +699,7 @@ rect.ka-model-tone-blue {
   border-left-color: var(--ka-green);
 }
 .ka-model-read-item.ka-model-tone-green dd {
-  color: #0a5f29;
+  color: var(--ka-green);
 }
 .ka-model-read-item.ka-model-tone-red {
   border-left-color: var(--ka-red);
@@ -696,7 +711,7 @@ rect.ka-model-tone-blue {
   border-left-color: var(--ka-amber);
 }
 .ka-model-read-item.ka-model-tone-amber dd {
-  color: #8a5200;
+  color: var(--ka-amber);
 }
 .ka-model-read-item.ka-model-tone-blue {
   border-left-color: var(--ka-blue);
@@ -709,11 +724,11 @@ rect.ka-model-tone-blue {
   font-weight: 500;
 }
 .ka-model-changed {
-  animation: ka-model-flash 1.2s ease-out 1;
+  animation: ka-model-flash 300ms ease-out 1;
 }
 @keyframes ka-model-flash {
   0% {
-    background: #fff1c7;
+    background: var(--ka-accent-soft);
   }
   100% {
     background: var(--ka-soft);
@@ -872,41 +887,41 @@ rect.ka-model-tone-blue {
 
 /* 读图索引的对勾只来自当前状态下执行过的步骤。 */
 .ka-index-row {
-  fill: #f7f9fc;
-  stroke: #e0e6ef;
+  fill: var(--ka-soft);
+  stroke: var(--ka-border);
 }
 .ka-index-line:hover .ka-index-row,
 .ka-index-line.current .ka-index-row {
-  fill: #edf4ff;
-  stroke: #7d9fe8;
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
 }
 .ka-index-line.current .ka-model-t-title,
 .ka-index-current {
-  fill: #1e53bd;
+  fill: var(--ka-blue);
   font-weight: 650;
 }
 .ka-index-idle {
-  fill: #61738c;
+  fill: var(--ka-muted);
 }
 .ka-index-empty {
-  fill: #cbd6e5;
+  fill: var(--ka-border);
 }
 .ka-index-point circle {
-  stroke: #5d88de;
+  stroke: var(--ka-blue);
   stroke-width: 1.7;
-  fill: white;
+  fill: var(--ka-surface);
 }
 .ka-index-point circle.ka-index-core {
   stroke: none;
-  fill: #396ad1;
+  fill: var(--ka-blue);
 }
 .ka-index-point.visited circle {
-  fill: #257659;
-  stroke: #257659;
+  fill: var(--ka-green);
+  stroke: var(--ka-green);
 }
 .ka-index-point path {
   fill: none;
-  stroke: white;
+  stroke: var(--ka-surface);
   stroke-width: 2.3;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -927,28 +942,543 @@ rect.ka-model-tone-blue {
 .ka-index-icon {
   display: inline-grid;
   place-content: center;
-  color: white;
-  border: 1.6px solid #5d88de;
+  color: var(--ka-surface);
+  border: 1.6px solid var(--ka-blue);
   width: 15px;
   height: 15px;
   border-radius: 50%;
-  background: white;
+  background: var(--ka-surface);
   font-size: 11px;
   line-height: 1;
 }
 .ka-index-icon.visited {
-  background: #257659;
-  border-color: #257659;
+  background: var(--ka-green);
+  border-color: var(--ka-green);
 }
 @container kam (max-width:560px) {
   .ka-model-k-generic .ka-model-fig figcaption {
     display: none;
   }
   .ka-model-k-generic .ka-model-fig::after {
-    content: '右侧为本轮已操作数和关联总数。背景对象用于理解上下文。';
+    content: '右侧为已操作数 / 关联总数。背景对象没有直接操作。';
     color: var(--ka-muted);
     display: block;
     font-size: 13px;
     padding-top: 6px;
   }
+}
+
+/* Technical canvas and instrument controls share the page's material and palette. */
+html[data-theme='dark'] .ka-model {
+  --ka-ink: var(--atlas-ink, #f1f4fd);
+  --ka-muted: var(--atlas-muted, #a8b2c1);
+  --ka-faint: var(--atlas-subtle, #91a0b6);
+  --ka-line: var(--atlas-muted, #a8b2c1);
+  --ka-border: var(--atlas-line, #303a48);
+  --ka-control: var(--atlas-control-line, #7384a0);
+  --ka-surface: var(--atlas-panel, #141920);
+  --ka-soft: var(--atlas-raised, #1b2431);
+  --ka-accent: var(--atlas-accent, #bdf580);
+  --ka-on-accent: var(--atlas-on-accent, #111c1c);
+  --ka-accent-soft: var(--atlas-accent-soft, #253523);
+  --ka-blue: var(--atlas-info, #a8c6ff);
+  --ka-blue-bg: var(--atlas-info-soft, #1b2941);
+  --ka-green: var(--atlas-pass, #77e2bb);
+  --ka-green-bg: var(--atlas-pass-soft, #172f2b);
+  --ka-amber: var(--atlas-warn, #f7b47a);
+  --ka-amber-bg: var(--atlas-warn-soft, #342a22);
+  --ka-red: var(--atlas-fail, #ffa79a);
+  --ka-red-bg: var(--atlas-fail-soft, #352326);
+  --ka-purple: var(--atlas-violet, #c6b6ff);
+}
+.ka-model {
+  font-size: 14px;
+}
+.ka-model-head {
+  gap: 8px 10px;
+  margin-bottom: 12px;
+}
+.ka-model-title {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+.ka-model-badge {
+  border-color: transparent;
+  border-radius: 5px;
+  padding: 3px 8px;
+}
+.ka-model-frame {
+  border-left: 2px solid var(--ka-blue);
+  padding: 4px 0 4px 12px;
+  margin: 0 0 16px;
+}
+.ka-model-fig {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 6px 2px 10px;
+}
+.ka-model-fig figcaption {
+  position: sticky;
+  left: 0;
+}
+.ka-model-svg-w {
+  min-width: 860px;
+}
+.ka-model-zone rect {
+  stroke-width: 1;
+}
+.ka-model-box > rect {
+  stroke-width: 1.2;
+}
+.ka-model-box.ka-model-tone-ink .ka-model-t {
+  fill: var(--ka-term-ink);
+}
+.ka-model-pickable:focus-visible {
+  outline: 2px solid var(--ka-accent);
+  outline-offset: 3px;
+}
+.ka-model-pickable:hover > rect {
+  stroke-width: 2.5;
+}
+.ka-model-dim {
+  opacity: 0.72;
+}
+.ka-model-controls {
+  background: var(--ka-soft);
+  border: 1px solid var(--ka-border);
+  border-radius: 12px;
+  padding: 14px;
+  gap: 14px 20px;
+}
+.ka-model-controls-heading {
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.ka-model-controls-heading b {
+  font-size: 14px;
+  font-weight: 650;
+}
+.ka-model-controls-heading span {
+  color: var(--ka-muted);
+  font-size: 13px;
+}
+.ka-model-field-label {
+  color: var(--ka-ink);
+}
+.ka-model-seg {
+  border-color: var(--ka-control);
+  border-radius: 8px;
+  background: var(--ka-surface);
+}
+.ka-model-seg-btn {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-height: 44px;
+}
+.ka-model-seg-btn[aria-checked='true'] {
+  background: var(--ka-accent-soft);
+}
+.ka-model-reset,
+.ka-model-act {
+  min-height: 44px;
+  border-color: var(--ka-control);
+}
+.ka-model-read {
+  gap: 0;
+  margin: 18px 0 0;
+  border-block: 1px solid var(--ka-border);
+}
+.ka-model-read-item {
+  background: transparent;
+  border-left-width: 2px;
+  border-radius: 0;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+.ka-model-read-item dd {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.65;
+}
+.ka-model-read-item dt {
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+.ka-model-bound {
+  font-size: 13px;
+}
+.ka-model-table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ka-model-more summary,
+.ka-locate {
+  min-height: 44px;
+  align-content: center;
+}
+.ka-model-detail {
+  background: var(--ka-soft);
+  border-radius: 9px;
+}
+.ka-model-log li {
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.ka-model-edge-history {
+  color: var(--ka-muted);
+}
+.ka-index-icon {
+  color: var(--ka-surface);
+}
+.ka-model-k-pid .ka-model-fig {
+  background: radial-gradient(ellipse at 35% 25%, var(--ka-blue-bg), transparent 68%);
+  border-radius: 12px;
+}
+.ka-pid-boundary {
+  fill: var(--ka-soft);
+  stroke: var(--ka-control);
+  stroke-width: 1;
+}
+.ka-pid-inner {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+  stroke-width: 1;
+  stroke-dasharray: 5 5;
+}
+.ka-pid-dots {
+  fill: var(--ka-faint);
+  opacity: 0.2;
+}
+.ka-pid-device.ka-model-hot {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--ka-blue) 35%, transparent));
+}
+.ka-pid-device.ka-model-dim {
+  opacity: 0.6;
+}
+.ka-pid-primary {
+  font: 600 22px var(--ka-mono);
+  fill: var(--ka-ink);
+}
+.ka-pid-secondary {
+  font-family: var(--ka-mono);
+}
+@container kam (max-width: 760px) {
+  .ka-model-fig-dual .ka-model-svg-w {
+    display: none;
+  }
+  .ka-model-fig-dual .ka-model-svg-n {
+    display: block;
+    width: 100%;
+    min-width: 330px;
+    max-width: 420px;
+    margin-inline: auto;
+  }
+  .ka-model-controls {
+    padding: 12px;
+  }
+  .ka-model-read {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container kam (max-width: 380px) {
+  .ka-model-head {
+    gap: 6px 8px;
+  }
+  .ka-model-focus {
+    flex-basis: 100%;
+    order: 2;
+  }
+  .ka-model-controls-heading {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
+  .ka-model-read {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ka-model button {
+    transition:
+      background-color 180ms ease,
+      border-color 180ms ease;
+  }
+}
+
+.ka-model-t-term {
+  font-size: 13px;
+}
+.ka-model-read-item[data-ka-read='hop'] {
+  grid-column: 1 / -1;
+}
+@container kam (max-width: 300px) {
+  .ka-model-read {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Lesson mechanisms: independent compositions share only drawing materials. */
+.ka-lesson-scene {
+  background: radial-gradient(ellipse at 42% 24%, var(--ka-blue-bg), transparent 72%);
+  border-radius: 12px;
+}
+.ka-ls-text {
+  fill: var(--ka-ink);
+  font-size: 14.5px;
+}
+.ka-ls-caption {
+  font-weight: 650;
+}
+.ka-ls-note {
+  fill: var(--ka-muted);
+  font-size: 14px;
+}
+.ka-ls-mono {
+  font-family: var(--ka-mono);
+}
+.ka-ls-surface {
+  fill: var(--ka-soft);
+  stroke: var(--ka-border);
+  stroke-width: 1;
+}
+.ka-ls-zone {
+  fill: color-mix(in srgb, var(--ka-surface) 65%, transparent);
+  stroke: var(--ka-control);
+  stroke-dasharray: 5 5;
+}
+.ka-ls-wire {
+  fill: none;
+  stroke: var(--ka-purple);
+  stroke-width: 1.5;
+}
+.ka-ls-dashed {
+  stroke-dasharray: 4 5;
+}
+.ka-ls-object-bg {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-control);
+  stroke-width: 1.1;
+}
+.ka-ls-object-label {
+  font-weight: 600;
+}
+.ka-ls-role {
+  fill: var(--ka-muted);
+}
+.ka-ls-progress circle {
+  fill: var(--ka-surface);
+  stroke: var(--ka-muted);
+  stroke-width: 1;
+}
+.ka-ls-progress .is-run {
+  fill: var(--ka-ink);
+  stroke: var(--ka-ink);
+}
+.ka-ls-object.is-current .ka-ls-object-bg {
+  stroke: var(--ka-blue);
+  stroke-width: 2;
+}
+.ka-ls-object.is-selected .ka-ls-object-bg {
+  fill: var(--ka-accent-soft);
+  stroke: var(--ka-accent);
+  stroke-width: 2;
+}
+.ka-ls-object.is-selected .ka-ls-object-label {
+  fill: var(--ka-accent);
+}
+.ka-ls-object:hover .ka-ls-object-bg,
+.ka-ls-handle:hover rect {
+  stroke: var(--ka-accent);
+  stroke-width: 2;
+}
+.ka-ls-handle-bg {
+  fill: var(--ka-surface);
+  stroke: var(--ka-control);
+}
+.ka-ls-handle-bg.shared {
+  fill: var(--ka-purple-bg);
+  stroke: var(--ka-purple);
+}
+.ka-ls-handle-bg.separate {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+}
+.ka-ls-memory-bank {
+  fill: var(--ka-surface);
+  stroke: var(--ka-control);
+}
+.ka-ls-cell {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+}
+.ka-ls-empty {
+  fill: var(--ka-surface);
+  stroke: var(--ka-control);
+  stroke-dasharray: 3 4;
+}
+.ka-ls-filled {
+  fill: var(--ka-purple-bg);
+  stroke: var(--ka-purple);
+  stroke-width: 2;
+}
+.ka-ls-layer-back {
+  fill: var(--ka-soft);
+  stroke: var(--ka-control);
+  stroke-dasharray: 4 4;
+}
+.ka-ls-layer-front {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+}
+.ka-ls-gate {
+  fill: var(--ka-purple-bg);
+  stroke: var(--ka-purple);
+  stroke-width: 2;
+}
+.ka-ls-bar {
+  fill: var(--ka-blue);
+}
+.ka-ls-sample-bg {
+  fill: var(--ka-soft);
+  stroke: var(--ka-border);
+}
+.ka-ls-sample:hover .ka-ls-sample-bg {
+  stroke: var(--ka-accent);
+}
+.ka-model-k-generic .ka-model-fig:has(.ka-lesson-scene)::after {
+  content: none;
+}
+.ka-lesson-index {
+  margin-top: 14px;
+  border-block: 1px solid var(--ka-border);
+}
+.ka-lesson-index summary {
+  min-height: 44px;
+  align-content: center;
+  color: var(--ka-blue);
+  font-weight: 600;
+  cursor: pointer;
+}
+.ka-lesson-index-fig {
+  margin: 4px 0 12px;
+}
+.ka-lesson-observation {
+  margin-top: 14px;
+  border-left: 2px solid var(--ka-blue);
+  padding: 8px 12px;
+  background: var(--ka-soft);
+  border-radius: 0 8px 8px 0;
+}
+.ka-lesson-observation-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ka-lesson-observation-head span {
+  font-size: 13px;
+  color: var(--ka-muted);
+}
+.ka-lesson-observation pre {
+  height: 128px;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ka-border);
+  border-radius: 6px;
+  color: var(--ka-ink);
+  background: var(--ka-surface);
+  font: 13px/1.7 var(--ka-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ka-lesson-source {
+  margin: 4px 0;
+  max-height: 78px;
+  overflow: auto;
+  font-size: 13px;
+  color: var(--ka-muted);
+}
+.ka-lesson-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--ka-muted);
+  font-size: 13px;
+}
+.ka-lesson-waiting {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ka-muted);
+}
+.ka-lesson-observation.is-waiting {
+  padding-block: 6px;
+}
+.ka-topology-badge-bg {
+  fill: var(--ka-surface);
+  stroke: var(--ka-control);
+  stroke-width: 1.2;
+}
+.ka-topology-badge-text {
+  fill: var(--ka-ink);
+  font-size: 14.5px;
+  font-weight: 650;
+}
+.ka-topology-badge-leader {
+  fill: none;
+  stroke: var(--ka-control);
+  stroke-width: 1;
+}
+.ka-model-k-topology .ka-model-box .ka-model-t-sub {
+  fill: var(--ka-ink);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+@container kam (max-width: 760px) {
+  .ka-model-k-topology .ka-model-svg-n,
+  .ka-model-fig-dual .ka-lesson-scene.ka-model-svg-n {
+    min-width: 310px;
+    max-width: 390px;
+  }
+  .ka-model-k-generic .ka-model-fig:has(.ka-lesson-scene) figcaption {
+    display: block;
+  }
+}
+
+.ka-model-k-topology .ka-model-edges li {
+  white-space: normal;
+  word-break: break-word;
+  line-break: anywhere;
+}
+.ka-ls-replica-mark {
+  stroke: var(--ka-purple);
+  stroke-width: 1.4;
+}
+.ka-model-k-topology .ka-model-edges li {
+  padding-right: 8px;
+}
+@media (max-width: 760px) {
+  .model-slot:has(.ka-lesson-scene) {
+    padding-inline: 0;
+  }
+}
+@container kam (max-width: 760px) {
+  .ka-model-fig-dual .ka-lesson-scene.ka-model-svg-n {
+    width: 100%;
+    min-width: 0;
+  }
+  .ka-lesson-scene.ka-model-svg-n .ka-ls-text {
+    font-size: 15.1px;
+  }
+}
+
+.ka-ls-namespace.is-current > .ka-ls-zone {
+  stroke: var(--ka-blue);
+  stroke-width: 1.8;
+}
+.ka-ls-namespace.is-selected > .ka-ls-zone {
+  stroke: var(--ka-accent);
+  stroke-width: 2;
 }

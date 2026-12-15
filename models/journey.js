@@ -27,7 +27,7 @@ export function lessonDiagram(R, variant) {
     return lines.length ? lines : ['—'];
   };
   const cards = fields.map((r) => ({ ...r, labels: wrap(r.label), lines: wrap(r.value) }));
-  const kids = [g.text(14, 20, '当前步骤的对象与观察', { cls: 'ka-model-t-zone' })];
+  const kids = [g.text(14, 20, '这一步的对象和读数', { cls: 'ka-model-t-zone' })];
   let y = 34;
   for (let start = 0; start < cards.length; start += cols) {
     const row = cards.slice(start, start + cols);
@@ -65,8 +65,8 @@ export function lessonFrameOf(index, item, id, frames) {
 export function lessonLegend() {
   return legend([
     { tone: 'blue', text: '对象与条件' },
-    { tone: 'green', text: '正常观察' },
-    { tone: 'amber', text: '阶段或条件限定' },
+    { tone: 'green', text: '正常读数' },
+    { tone: 'amber', text: '受阶段或条件限制' },
   ]);
 }
 
@@ -75,54 +75,57 @@ const STEPS = [
     actor: 'kubectl',
     write: '创建 Deployment',
     watch: '',
-    text: 'kubectl 提交 Deployment；API server 认证、准入、校验后写入 etcd。',
+    text: 'kubectl 提交 Deployment 后，API server 完成认证、准入和校验，再写入 etcd。',
   },
   {
     actor: 'deploy',
     write: '创建 ReplicaSet',
     watch: 'Deployment',
-    text: 'Deployment 控制器 watch 到新对象，按模板创建 ReplicaSet。',
+    text: 'Deployment 控制器 watch 到新对象后，按模板创建 ReplicaSet。',
   },
   {
     actor: 'rs',
     write: '创建 Pod',
     watch: 'ReplicaSet',
-    text: 'ReplicaSet 控制器比较期望与实际副本数，创建 Pod；此时 nodeName 为空。',
+    text: 'ReplicaSet 控制器比较期望和实际副本数，再创建 Pod。此时 nodeName 仍为空。',
   },
   {
     actor: 'sched',
     write: '写入 Binding',
     watch: '未绑定 Pod',
-    text: '调度器为未绑定 Pod 过滤、打分，写入 Binding，使 nodeName=node-1。',
+    text: '调度器为未绑定的 Pod 过滤节点、打分，再写入 Binding，此时 nodeName=node-1。',
   },
   {
     actor: 'kubelet',
     write: '',
     watch: '绑定到本节点的 Pod',
-    text: 'node-1 的 kubelet watch 到 Pod，经 CRI 创建 sandbox、拉取镜像、创建并启动容器。',
+    text: 'node-1 的 kubelet watch 到 Pod 后，经 CRI 创建 sandbox、拉取镜像，再创建并启动容器。',
   },
   {
     actor: 'kubelet',
     write: '更新 Pod status',
     watch: '',
-    text: 'kubelet 将容器状态与探针结果写回 Pod status：Running、Ready。',
+    text: 'kubelet 把容器状态和探针结果写回 Pod status，显示 Running、Ready。',
   },
   {
     actor: 'eps',
     write: '更新 EndpointSlice',
     watch: 'Pod Ready',
-    text: 'EndpointSlice 控制器加入 Ready 端点；Deployment 状态更新 availableReplicas。',
+    text: 'EndpointSlice 控制器加入 Ready 端点，Deployment 状态也更新 availableReplicas。',
   },
 ];
 
 const FAULTS = {
   none: { at: 6, text: '' },
-  admission: { at: 0, text: '准入拒绝：对象没有写入 etcd，后续组件看不到任何变化。' },
+  admission: { at: 0, text: '请求被准入拒绝，对象没有写入 etcd，后续组件看不到变化。' },
   unschedulable: {
     at: 3,
     text: 'FailedScheduling：0/1 nodes are available，Pod 保持 Pending，nodeName 为空。',
   },
-  image: { at: 5, text: 'kubelet 拉取镜像失败：ErrImagePull → ImagePullBackOff，Pod Pending，不 Ready。' },
+  image: {
+    at: 5,
+    text: 'kubelet 拉取镜像失败，出现 ErrImagePull → ImagePullBackOff。Pod 仍为 Pending，尚未 Ready。',
+  },
 };
 
 export function journeyModel(p) {
@@ -156,7 +159,7 @@ export function journeyLessonFrame(index, item) {
     {
       values: { t: 4, replicas: 2, fault: 'none' },
       caption:
-        '教学样例：选取 apply 后紧接的列表采样；Deployment 与 RS 已创建两个 Pod，但两个 Pod 处于不同阶段。图按列表分别显示，不把单一时间步视作两个对象的相同时刻。',
+        '先看这份教学样例中 apply 后紧接着查到的列表。Deployment 与 RS 已创建两个 Pod，但它们处于不同阶段。图中分别显示列表里的状态，单一时间步不能代表两个对象的相同时刻。',
       readouts: [
         r('deployment', 'Deployment', 'READY 0/2 / UP-TO-DATE 2 / AVAILABLE 0'),
         r('replicaset', 'ReplicaSet', 'DESIRED 2 / CURRENT 2 / READY 0'),
@@ -166,7 +169,8 @@ export function journeyLessonFrame(index, item) {
     },
     {
       values: { t: 3, replicas: 2, fault: 'none' },
-      caption: '教学样例：本步已读取两 Pod 的 node-1 绑定与三级归属；没有本步 Ready 或 EndpointSlice 观察。',
+      caption:
+        '这一步的教学样例查到了两个 Pod 的 node-1 绑定和三级归属，还没有这一步的 Ready 或 EndpointSlice 观察。',
       readouts: [
         r('owners', '对象归属', 'Deployment → ReplicaSet → 两个 Pod'),
         r('nodes', '两个 Pod 的 NODE', 'node-1', 'green'),
@@ -176,7 +180,7 @@ export function journeyLessonFrame(index, item) {
     {
       values: { t: 4, replicas: 2, fault: 'none' },
       caption:
-        '教学样例：事件流包含 Scheduled 与后续 Pulled/Created/Started；选取绑定已确认的时刻。本步没有读取 Ready，不由 Started 推断就绪。',
+        '这份教学样例的事件流先有 Scheduled，随后是 Pulled/Created/Started。图中选取已确认绑定的时刻。这一步没有读取 Ready，不能凭 Started 推断就绪。',
       readouts: [
         r('scheduled', 'PodScheduled / nodeName', 'True / node-1', 'green'),
         r('events', '事件顺序', 'ScalingReplicaSet → SuccessfulCreate → Scheduled → Pulled/Created/Started'),
@@ -186,7 +190,7 @@ export function journeyLessonFrame(index, item) {
     {
       values: { t: 5, replicas: 2, fault: 'none' },
       caption:
-        '教学样例：选取 describe 与列表均显示 Running、Ready 的时刻；本例未配置 readiness 探针，也未创建 Service，不生成端点结论。',
+        '接着看教学样例中 describe 和列表都显示 Running、Ready 的时刻。本例没有配置 readiness 探针，也没有创建 Service，还不能判断端点情况。',
       readouts: [
         r(
           'conditions',
@@ -201,7 +205,7 @@ export function journeyLessonFrame(index, item) {
     {
       values: { t: 4, replicas: 2, fault: 'none' },
       caption:
-        '教学样例：选取删除后替代 Pod 正在 ContainerCreating 的瞬间；一个原 Pod 仍 Running，新 UID 表示新对象，不是原 Pod 复活。',
+        '这份教学样例停在删除之后，替代 Pod 正处于 ContainerCreating，一个原 Pod 仍为 Running。新 UID 表示新对象，原 Pod 并没有复活。',
       readouts: [
         r('remaining', '原 Pod t7m4q', 'Running；原 UID 3f6b8c1e-…', 'green'),
         r('replacement', '替代 Pod w9z2r', 'ContainerCreating；新 UID 8a2d4f7b-…', 'amber'),
@@ -408,7 +412,7 @@ function box0(b) {
 export default {
   lessonFrame: journeyLessonFrame,
   kind: 'journey',
-  title: 'Pod 创建旅程',
+  title: 'Pod 怎样创建',
   ids: ['pod-journey'],
   schema() {
     return {
@@ -431,7 +435,9 @@ export default {
   op(op, params, state) {
     if (op === 'next') {
       if (params.t >= state.maxT)
-        return { error: state.blocked ? `已停在第 ${state.t + 1} 步：${state.fault.text}` : '已到最后一步' };
+        return {
+          error: state.blocked ? `已停在第 ${state.t + 1} 步：${state.fault.text}` : '已经到最后一步了',
+        };
       const t = params.t + 1;
       const m = journeyModel({ ...params, t });
       return {
@@ -440,7 +446,7 @@ export default {
       };
     }
     if (op === 'prev') {
-      if (params.t <= 0) return { error: '已在第一步' };
+      if (params.t <= 0) return { error: '现在就是第一步' };
       const t = params.t - 1;
       return { params: { ...params, t }, text: `回到第 ${t + 1} 步：${STEPS[t].text}` };
     }
@@ -468,9 +474,9 @@ export default {
         ? lessonLegend()
         : legend([
             { line: 'control', text: 'watch 通知（API → 组件）' },
-            { line: 'forward', text: '写入对象 / 调用' },
+            { line: 'forward', text: '写对象或发起调用' },
             { line: 'fail', text: '写入被拒或失败' },
-            { line: 'muted', text: '其他组件同样只连 API server' },
+            { line: 'muted', text: '其他组件也只连 API server' },
           ]),
       controls: [
         h(
@@ -485,10 +491,10 @@ export default {
           { v: 2, t: '2' },
           { v: 3, t: '3' },
         ]),
-        R.seg('fault', '注入条件', [
+        R.seg('fault', '试改条件', [
           { v: 'none', t: '无' },
           { v: 'admission', t: '准入拒绝' },
-          { v: 'unschedulable', t: '无节点可放' },
+          { v: 'unschedulable', t: '无节点可调度' },
           { v: 'image', t: '镜像拉取失败' },
         ]),
       ],
@@ -517,7 +523,7 @@ export default {
       ],
       extra: R.projected ? null : list,
       boundary:
-        '组件只通过 API server 读写对象，彼此不直接调用；图中省略 kube-controller-manager 进程边界、Lease 与事件对象。单节点 node-1；准入拒绝与镜像失败为教学分支。',
+        '各组件都通过 API server 读写对象，彼此不直接调用。图中只设一个节点 node-1，省略了 kube-controller-manager 进程边界、Lease 与事件对象。准入拒绝和镜像失败都属于教学分支。',
     };
   },
 };

@@ -122,12 +122,12 @@ export function serviceLessonFrame(index, item) {
   const port = index === 3 ? 80 : 8080;
   const healthy = selector === 'web' && port === 8080;
   const captions = [
-    '本步课堂投影：两个就绪 Pod 与经 Service 返回的 atlas-web-a；地址取课文映射。可调模型使用另一组文档保留地址，单次返回正文不决定后端数量。',
-    '本步课堂投影：selector 改为 app=api 后端点为空，Service 失败而直连成功；两个 Pod 继续 Ready。仅显示本步采样，不估算控制面收敛延迟。',
-    '本步课堂投影：修回 selector 并重新读回两个就绪端点，单次请求返回 atlas-web-a；不把这一正文解释为只有一个可用后端。',
-    '本步课堂投影：targetPort=80，两个端点仍 Ready；进程监听 8080，经 Service 失败而直连成功。',
-    '本步课堂投影：targetPort 恢复 8080，端点与端口重新读回，请求返回 atlas-web-b。',
-    '本步节点侧规则为教学样例，未在现场采集；图选择 iptables 分支。实际 kube-proxy mode 以配置为准，不能由此前请求成功确定。',
+    '这一步查到了两个就绪 Pod，经 Service 收到 atlas-web-a，地址按课文映射。可调模型另用一组文档保留地址。只看一次返回正文，不能判断后端数量。',
+    'selector 改成 app=api 后，端点为空，经 Service 失败，直连却成功，两个 Pod 仍 Ready。图中只显示这一步的采样，不估算控制面收敛延迟。',
+    '修回 selector 后，重新查到了两个就绪端点，这次请求返回 atlas-web-a。只看这个正文，不能说可用后端只有一个。',
+    'targetPort=80 时，两个端点仍 Ready，进程却监听 8080。这一步经 Service 失败，直连成功。',
+    'targetPort 恢复 8080 后，重新核对端点和端口，请求返回 atlas-web-b。',
+    '这一步的节点侧规则是教学样例，未在现场采集，图中选择 iptables 分支。实际 kube-proxy mode 要查配置，此前请求成功还不能确定它。',
   ];
   const common = [
     r('pods', '课堂 Pod 地址 / 节点', 'web-a 192.0.2.11；web-b 192.0.2.12；node-1', 'green'),
@@ -320,17 +320,17 @@ function ariaLabel(mode, snap, ev) {
   }
   const { F, I } = ev;
   const parts = [];
-  parts.push(F.request ? `请求症状：${F.request.ok ? '返回正文' : 'curl 返回码 7'}` : '请求未查');
+  parts.push(F.request ? `请求症状：${F.request.ok ? '返回正文' : 'curl 返回码 7'}` : '请求还没查');
   parts.push(
     F.svc
       ? `Service selector app=${F.svc.selector}，targetPort ${F.svc.targetPort}，describe 端点 ${F.svc.readyEps} 个`
-      : 'Service 定义未查'
+      : 'Service 配置未查'
   );
   parts.push(F.slice ? `EndpointSlice 地址 ${F.slice.addrs} 个` : 'EndpointSlice 未查');
   parts.push(F.pods ? `Pod 标签 app=web，就绪 ${F.pods.filter(Boolean).length} / 2` : 'Pod 标签与就绪未查');
   parts.push(F.direct ? '直连 8080 有正文' : '直连未查');
   if (I.match) parts.push(`推断匹配 ${I.match.n} 个 Pod`);
-  return `Service 请求路径，按已查证据：${parts.join('；')}。`;
+  return `Service 请求路径。已查到的情况为 ${parts.join('；')}。`;
 }
 
 function draw(R, variant, mode, snap, ev) {
@@ -626,7 +626,7 @@ export default {
       controls.push(
         h('p', {
           class: 'ka-model-note',
-          text: '查看 Service 配置和 Pod 标签后，可调整条件做模型对照；对照结果不计入取证。',
+          text: '先查 Service 配置和 Pod 标签，再试改条件。这里得到的是模型对照结果，不计入取证。',
         })
       );
     }
@@ -637,7 +637,7 @@ export default {
         ? h(
             'details',
             { class: 'ka-model-more' },
-            h('summary', { text: '节点规则示意（iptables 模式，链名已简化）' }),
+            h('summary', { text: '看节点规则示意（iptables 模式，链名已简化）' }),
             h('pre', { class: 'ka-model-code', text: rulesText(snap) })
           )
         : null;
@@ -664,19 +664,20 @@ export default {
           ];
 
     const boundary = {
-      scene: '实线卡片只来自已执行的检查；紫色由这些检查推出。节点转发规则没有对应检查，只能推断。',
+      scene:
+        '实线卡片显示已执行检查得到的结果，紫色显示据此作出的推断。还没有直接检查节点转发规则，图中只作推断。',
       model:
-        '模型对照只改 selector、targetPort 和就绪数，假设容器在 8080 提供服务、kube-proxy 为 iptables 模式。结果是推演，修复后仍需重新检查。',
-      full: '只模拟 selector、targetPort 和就绪数，假设容器在 8080 提供服务、kube-proxy 为 iptables 模式。地址取自文档保留网段，链名为示意。',
+        '这里可以试改 selector、targetPort 和就绪数。假设容器在 8080 提供服务，kube-proxy 使用 iptables 模式。结果来自推演，修复后仍要重新检查。',
+      full: '这里只模拟 selector、targetPort 和就绪数，假设容器在 8080 提供服务，kube-proxy 使用 iptables 模式。地址来自文档保留网段，链名只作示意。',
       lesson:
-        '可调模型使用独立示例身份：VIP 203.0.113.40，Pod 198.51.100.21 / 198.51.100.37；课堂投影使用课文中的 VIP 198.51.100.21 与 Pod 192.0.2.11 / 192.0.2.12。只模拟 selector、targetPort 和就绪数，假设容器在 8080 提供服务、kube-proxy 为 iptables 模式。地址取自文档保留网段，链名为示意。',
+        '可调模型另设示例身份，VIP 203.0.113.40，Pod 198.51.100.21 / 198.51.100.37。课堂图沿用课文中的 VIP 198.51.100.21 和 Pod 192.0.2.11 / 192.0.2.12。这里只模拟 selector、targetPort 和就绪数，假设容器在 8080 提供服务，kube-proxy 使用 iptables 模式。地址来自文档保留网段，链名只作示意。',
     }[mode];
 
     const badge = {
       scene: { t: '取证视图', tone: 'blue' },
       full: { t: '复盘对照', tone: 'blue' },
       model: null,
-      lesson: { t: '教学模型', tone: 'blue' },
+      lesson: { t: '推演示例', tone: 'blue' },
     }[mode];
 
     return {

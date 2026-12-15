@@ -45,6 +45,12 @@ export function newAttempt(item) {
 export function isCase(item) {
   return item.group === 'incidents';
 }
+// Queries are chosen from the observation's phase; the saved probe id stays stable.
+export function probeCommand(probe, state = {}) {
+  return state.fixed && typeof probe.afterCommand === 'string' && probe.afterCommand.trim()
+    ? probe.afterCommand
+    : probe.command;
+}
 // Rendering and persistence share one grammar. Only store a destination that exists.
 export function canonicalRoute(raw, catalog, observations) {
   if (!text(raw, 180)) return null;
@@ -113,7 +119,7 @@ export function replay(
   assert(date(attempt.createdAt) && text(attempt.notes, LIMITS.notes), '尝试时间或笔记不合法。');
   assert(
     Array.isArray(attempt.events) && attempt.events.length <= LIMITS.events,
-    `每次尝试最多 ${LIMITS.events} 个事件。`
+    `每次练习最多 ${LIMITS.events} 个事件。`
   );
   const s = initialState(item),
     incident = isCase(item);
@@ -207,7 +213,13 @@ export function replay(
         if (!s.seen.includes(p.id)) s.seen.push(p.id);
         if (s.fixed && !s.afterSeen.includes(p.id)) s.afterSeen.push(p.id);
         if (s.fixed && item.verify.includes(p.id) && !s.verified.includes(p.id)) s.verified.push(p.id);
-        observe(e, p.command, s.fixed ? p.after : p.before, p.label, s.fixed ? '处置后复验' : '处置前证据');
+        observe(
+          e,
+          probeCommand(p, s),
+          s.fixed ? p.after : p.before,
+          p.label,
+          s.fixed ? '处置后复验' : '处置前证据'
+        );
         break;
       }
       case 'phase':
@@ -244,10 +256,10 @@ export function replay(
           e,
           f.command,
           s.fixEffective
-            ? '处置已在演练中生效。请重新检查状态与用户请求。'
+            ? '修复已在演练中生效。请重新检查状态和用户请求。'
             : f.correct
-              ? '处置未生效。还需收齐关键证据并给出正确判断。'
-              : `此处置未采用。预览影响：${f.reason}`,
+              ? '修复还没生效。先补齐关键检查，再给出正确判断。'
+              : `这项修复未采用。影响预览为 ${f.reason}`,
           f.label,
           '处置反馈'
         );
