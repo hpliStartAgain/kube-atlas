@@ -1,0 +1,283 @@
+{
+  "schemaVersion": 1,
+  "evidenceMode": "live-experiment",
+  "date": "2026-12-15",
+  "environment": {
+    "kernel": "5.14.0-570.25.1.el9_6.x86_64",
+    "architecture": "x86_64",
+    "python": "3.9.21",
+    "cgroup": "v2",
+    "mmapPageSize": 4096,
+    "distribution": "RHEL 9.6",
+    "mountFilesystem": "ext4"
+  },
+  "budget": {
+    "topics": [
+      "linux-pids-count",
+      "linux-memory-kinds"
+    ],
+    "threads": 3,
+    "anonymousBytes": 8388608,
+    "fileBytes": 8388608,
+    "aggregateLimits": {
+      "cpu.max": "100000 100000",
+      "memory.max": "134217728",
+      "memory.swap.max": "0",
+      "pids.max": "16"
+    },
+    "deadlineSeconds": 60,
+    "requires": "disposable Linux; root; Python 3; existing cgroup v2 cpu/memory/pids delegation; regular /opt filesystem",
+    "execution": "--run --consent disposable-linux"
+  },
+  "topics": {
+    "linux-pids-count": {
+      "status": "passed",
+      "checks": {
+        "initialOneTask": true,
+        "threeAdditionalThreads": true,
+        "oneProcessThroughout": true,
+        "joinedToOneTask": true,
+        "exitedToZero": true,
+        "workerExitZero": true
+      },
+      "observations": {
+        "additionalThreads": 3,
+        "baseline": {
+          "pidsCurrent": 1,
+          "processCount": 1,
+          "threadCount": 1
+        },
+        "threadsReady": {
+          "sample": {
+            "pidsCurrent": 4,
+            "processCount": 1,
+            "threadCount": 4
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000194,
+          "matched": true
+        },
+        "threadsJoined": {
+          "sample": {
+            "pidsCurrent": 1,
+            "processCount": 1,
+            "threadCount": 1
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000182,
+          "matched": true
+        },
+        "processExited": {
+          "sample": {
+            "pidsCurrent": 0,
+            "processCount": 0,
+            "threadCount": 0
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000244,
+          "matched": true
+        },
+        "workerExitCode": 0
+      }
+    },
+    "linux-memory-kinds": {
+      "status": "passed",
+      "checks": {
+        "anonymousAnonIncrease": true,
+        "anonymousFileSmall": true,
+        "anonymousReleased": true,
+        "fileCacheIncrease": true,
+        "fileAnonSmall": true,
+        "fileShmemSmall": true,
+        "fixedFileSize": true,
+        "fileCacheDecreasedAfterUnlink": true,
+        "workerExitZero": true,
+        "noTasksAfter": true
+      },
+      "observations": {
+        "anonymousBytes": 8388608,
+        "fileBytes": 8388608,
+        "baseline": {
+          "currentBytes": 8007680,
+          "stat": {
+            "anon": 6680576,
+            "file": 0,
+            "shmem": 0,
+            "file_dirty": 0,
+            "file_writeback": 0,
+            "kernel": 155648,
+            "kernel_stack": 0,
+            "pagetables": 65536,
+            "slab": 66448
+          }
+        },
+        "anonymousTouched": {
+          "sample": {
+            "currentBytes": 16396288,
+            "stat": {
+              "anon": 16080896,
+              "file": 0,
+              "shmem": 0,
+              "file_dirty": 0,
+              "file_writeback": 0,
+              "kernel": 192512,
+              "kernel_stack": 0,
+              "pagetables": 86016,
+              "slab": 82752
+            }
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.00086,
+          "matched": true
+        },
+        "anonymousReleased": {
+          "sample": {
+            "currentBytes": 8003584,
+            "stat": {
+              "anon": 7692288,
+              "file": 0,
+              "shmem": 0,
+              "file_dirty": 0,
+              "file_writeback": 0,
+              "kernel": 176128,
+              "kernel_stack": 0,
+              "pagetables": 69632,
+              "slab": 83752
+            }
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000355,
+          "matched": true
+        },
+        "fileWritten": {
+          "sample": {
+            "currentBytes": 16654336,
+            "stat": {
+              "anon": 7753728,
+              "file": 8388608,
+              "shmem": 0,
+              "file_dirty": 0,
+              "file_writeback": 0,
+              "kernel": 413696,
+              "kernel_stack": 0,
+              "pagetables": 69632,
+              "slab": 317072
+            }
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000375,
+          "matched": true
+        },
+        "fileUnlinked": {
+          "sample": {
+            "currentBytes": 7999488,
+            "stat": {
+              "anon": 7753728,
+              "file": 0,
+              "shmem": 0,
+              "file_dirty": 0,
+              "file_writeback": 0,
+              "kernel": 184320,
+              "kernel_stack": 0,
+              "pagetables": 69632,
+              "slab": 93296
+            }
+          },
+          "samples": 1,
+          "elapsedSeconds": 0.000279,
+          "matched": true
+        },
+        "anonymousDeltaFromBaseline": {
+          "anon": 9400320,
+          "file": 0,
+          "shmem": 0,
+          "file_dirty": 0,
+          "file_writeback": 0,
+          "kernel": 36864,
+          "kernel_stack": 0,
+          "pagetables": 20480,
+          "slab": 16304
+        },
+        "fileDeltaFromReleased": {
+          "anon": 61440,
+          "file": 8388608,
+          "shmem": 0,
+          "file_dirty": 0,
+          "file_writeback": 0,
+          "kernel": 237568,
+          "kernel_stack": 0,
+          "pagetables": 0,
+          "slab": 233320
+        },
+        "afterExit": {
+          "currentBytes": 57344,
+          "stat": {
+            "anon": 0,
+            "file": 0,
+            "shmem": 0,
+            "file_dirty": 0,
+            "file_writeback": 0,
+            "kernel": 36864,
+            "kernel_stack": 0,
+            "pagetables": 0,
+            "slab": 20168
+          }
+        },
+        "workerExitCode": 0,
+        "noTasksAfter": true
+      }
+    }
+  },
+  "cleanup": {
+    "ownedHostMounts": 0,
+    "memoryPeakBytes": 17022976,
+    "cgroupAbsent": true,
+    "cacheFileAbsent": true,
+    "workAbsent": true,
+    "directoryAbsent": true,
+    "protectedServicesUnchanged": true,
+    "nodeReadinessUnchanged": true,
+    "protectedHttpUnchanged": true
+  },
+  "limitsReadback": {
+    "cpu.max": "100000 100000",
+    "memory.max": "134217728",
+    "memory.swap.max": "0",
+    "pids.max": "16"
+  },
+  "preflight": {
+    "memAvailableAtLeast1GiB": true,
+    "diskFreeAtLeast512MiB": true,
+    "controllersEnabled": true,
+    "fileFilesystemType": "ext2/ext3"
+  },
+  "eventDeltas": {
+    "memory": {
+      "low": 0,
+      "high": 0,
+      "max": 0,
+      "oom": 0,
+      "oom_kill": 0,
+      "oom_group_kill": 0
+    },
+    "pids": {
+      "max": 0
+    }
+  },
+  "noLimitEvents": true,
+  "elapsedSeconds": 0.235219,
+  "contentMode": "现场实测（公开脱敏摘要）",
+  "evidenceNotes": [
+    "PID/TID 列表仅保留数量，进程集合是否相同由原始列表比较后保留布尔判据。",
+    "目录最终状态和保护对象结论取自实验结束后的独立现场回读。",
+    "memory.stat 与 memory.current 分别读取，非原子快照；保留实际数值，不将差值强行等同申请字节数。"
+  ],
+  "boundaries": [
+    "只有一个进程及 3 个等待线程，没有测试 pids 耗尽或触发拒绝。",
+    "匿名映射为 MAP_PRIVATE|MAP_ANONYMOUS，逐页轻触；文件为 ext4 上全新独有 8 MiB 普通文件。",
+    "memory.stat.file 包括 tmpfs/shared memory；本例另读 shmem，并核对实际挂载为 ext4。",
+    "未触发 OOM、主动 reclaim 或 drop_caches；文件 unlink 后的下降是本样本观察。",
+    "基线 anon=6680576、映射后 anon=16080896，增量 9400320，大于申请的 8388608；没有进一步分离解释器活动与记账采样差异。",
+    "进程退出后 anon/file 归零但 memory.current=57344，内核记账可在无任务后仍非零。"
+  ]
+}

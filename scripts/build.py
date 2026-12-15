@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Build course arrays, the readable course book and source experiment ZIPs.
+
+Run from a clone: python3 scripts/build.py
+Read-only comparison: python3 scripts/build.py --check
+Experiment data and downloads only: python3 scripts/build.py --labs-only
+"""
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+import ast
+import html
+import os
+from pathlib import Path
+import re
+import tempfile
+from urllib.parse import unquote, urlsplit
+
+from build_render import archive, curriculum, digest, encoded
+from build_validate import GROUPS, IDS, Invalid, catalog, fail, load_json, observations, public_text
+
+
+REQUIRED_LABS = {
+    "linux": {"README.md", "linux-lab.py", "lab-init.go", "measurements.json", "observations.json", "LICENSE", "LICENSE-CONTENT", "ATTRIBUTION.md"},
+    "kubernetes": {"README.md", "lab.py", "observations.json", "LICENSE", "LICENSE-CONTENT", "ATTRIBUTION.md"},
+}
+LAB_SUFFIXES = {".md", ".py", ".go", ".json"}
+MANAGED = ("web/data", "web/downloads", "docs/curriculum")
+MAX_FILE = 2 * 1024 * 1024
+MAX_INPUTS = 32 * 1024 * 1024
+
+
+def safe_path(root, relative):
+    if not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+        fail(relative, "path must remain relative to project")
+    current = root
+    if current.is_symlink():
+        fail(".", "project root is a symlink")
+    parts = Path(relative).parts
+    for n, part in enumerate(parts):
+        current /= part
+        if current.is_symlink():
+            fail(relative, "symlinks are not permitted")
+        if n < len(parts) - 1 and current.exists() and not current.is_dir():
+            fail(relative, "parent path is not a directory")
+    return current
+
+
+def regular_files(root, relative):
+    base = safe_path(root, relative)
+    if not base.exists():
+        return []
+    if not base.is_dir():
+        fail(relative, "expected directory")
+    result = []
+    for path in sorted(base.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        safe_path(root, rel)
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            fail(rel, "only regular files are permitted")
+        result.append(rel)
+    return result
+
+
+def snapshot(root, labs_only=False):
+    paths = ["LICENSE", "LICENSE-CONTENT"]
+    for group, required in REQUIRED_LABS.items():
+        directory = f"labs/{group}"
+        found = regular_files(root, directory)
+        missing = required - {p[len(directory) + 1:] for p in found}
+        if missing:
+            fail(directory, "missing inputs: " + ", ".join(sorted(missing)))
+        for path in found:
+            filename = Path(path).name
+            if filename not in ("LICENSE", "LICENSE-CONTENT") and Path(path).suffix not in LAB_SUFFIXES:
+                fail(path, "experiment packages accept only source, JSON, Markdown and licenses")
+            paths.append(path)
+    if not labs_only:
+        paths.extend(regular_files(root, "content"))
+    inputs = {}
+    for path in sorted(paths):
+        target = safe_path(root, path)
+        if not target.is_file():
+            fail(path, "missing regular input file")
+        if target.stat().st_size > MAX_FILE:
+            fail(path, "source file exceeds 2 MiB")
+        inputs[path] = target.read_bytes()
+    if sum(len(x) for x in inputs.values()) > MAX_INPUTS:
+        fail("inputs", "source tree exceeds 32 MiB")
+    return inputs
+
+
+def validate_labs(inputs):
+    for path, data in inputs.items():
+        if not path.startswith("labs/"):
+            continue
+        try:
+            body = data.decode("utf-8")
+        except UnicodeError:
+            fail(path, "experiment source must be UTF-8")
+        public_text(body, path)
+        if path.endswith(".py"):
+            try:
+                ast.parse(body, filename=path)
+            except SyntaxError as exc:
+                fail(path, f"invalid Python syntax at line {exc.lineno}: {exc.msg}")
+        if path.endswith(".json"):
+            load_json(data, path)
+        if Path(path).name in ("LICENSE", "LICENSE-CONTENT"):
+            if data != inputs[Path(path).name]:
+                fail(path, "experiment license differs from project license")
+    if b"MIT License" not in inputs["LICENSE"] or b"Attribution 4.0 International" not in inputs["LICENSE-CONTENT"]:
+        fail("licenses", "expected MIT and CC BY 4.0 license texts")
+
+
+def expected_outputs(inputs, labs_only=False):
+    validate_labs(inputs)
+    groups = None if labs_only else catalog(inputs)
+    valid_ids = IDS if labs_only else {x["id"] for group in groups.values() for x in group}
+    replay = observations(inputs, valid_ids)
+    lab_inputs = {k: v for k, v in inputs.items() if not k.startswith("content/")}
+    replay_version = digest(lab_inputs)
+    out = {
+        "web/data/observations.json": encoded(replay),
+        "web/data/observations-version.json": encoded({"schemaVersion": 1, "version": replay_version, "count": len(replay)}),
+        "web/downloads/LICENSE": inputs["LICENSE"],
+        "web/downloads/LICENSE-CONTENT": inputs["LICENSE-CONTENT"],
+    }
+    for group in REQUIRED_LABS:
+        out[f"web/downloads/{group}.zip"] = archive(inputs, group)
+    out["web/downloads/README.md"] = (
+        "# Kube Atlas 实验源码包\n\n"
+        "[Linux 实验](linux.zip) · [Kubernetes 实验](kubernetes.zip)\n\n"
+        "下载后解压，在对应目录先阅读 README.md。Linux 固定程序按指南从 Go 源码编译。"
+        "实验脚本先预览，在有权操作的隔离环境确认前提、预算和清理条件后执行。\n\n"
+        "作者：hpliStartAgain and contributors。代码 [MIT](LICENSE)，原创课文 [CC BY 4.0](LICENSE-CONTENT)。"
+        "每个包含独立许可、署名、说明和观察记录。\n"
+    ).encode()
+    if groups is not None:
+        version = digest(inputs)
+        for group in GROUPS:
+            out[f"web/data/{group}.json"] = encoded(groups[group])
+        out["web/data/version.json"] = encoded({
+            "schemaVersion": 1, "algorithm": "blake2b-256", "contentVersion": version,
+            "observationsVersion": replay_version,
+            "counts": {**{g: len(groups[g]) for g in GROUPS}, "observations": len(replay)},
+            "revisions": {x["id"]: x["revision"] for items in groups.values() for x in items},
+        })
+        out.update(curriculum(groups, replay, version))
+    return out
+
+
+def check_links(inputs, outputs):
+    available = {**inputs, **outputs}
+    pattern = re.compile(r"\[[^\]\n]*\]\((?:<([^>]+)>|([^\s)]+))\)")
+    def without_code(body):
+        return re.sub(r"(?ms)^(`{3,})[^\n]*\n.*?^\1\s*$", "", body)
+    def anchors(body):
+        result, counts = set(), {}
+        for heading in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*#*\s*$", without_code(body)):
+            value = html.unescape(heading).lower().replace("\\", "").replace("`", "")
+            value = re.sub(r"<[^>]*>", "", value)
+            value = re.sub(r"[^\w\- ]", "", value).replace(" ", "-")
+            n = counts.get(value, 0)
+            counts[value] = n + 1
+            result.add(value if not n else value + "-" + str(n))
+        return result
+    for path, data in available.items():
+        if not path.endswith(".md"):
+            continue
+        body = data.decode("utf-8")
+        # Links inside authored code samples describe command output.
+        body = without_code(body)
+        for match in pattern.finditer(body):
+            url = match.group(1) or match.group(2)
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                fail(path, "invalid Markdown destination")
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            target = Path(os.path.normpath(str(Path(path).parent / unquote(parsed.path)))).as_posix()
+            if target.startswith("../") or target.startswith("/") or target not in available:
+                fail(path, f"broken or nonportable link: {url}")
+            if parsed.fragment and target.endswith(".md") and unquote(parsed.fragment) not in anchors(available[target].decode("utf-8")):
+                fail(path, f"missing Markdown heading: {url}")
+
+
+def current_outputs(root, labs_only):
+    paths = []
+    for directory in MANAGED:
+        if labs_only and directory == "docs/curriculum":
+            continue
+        for path in regular_files(root, directory):
+            if not labs_only or path.startswith("web/downloads/") or Path(path).name in ("observations.json", "observations-version.json"):
+                paths.append(path)
+    return {path: safe_path(root, path).read_bytes() for path in paths}
+
+
+def build(root, check=False, labs_only=False):
+    inputs = snapshot(root, labs_only)
+    outputs = expected_outputs(inputs, labs_only)
+    check_links(inputs, outputs)
+    before = current_outputs(root, labs_only)
+    missing = sorted(outputs.keys() - before.keys())
+    stale = sorted(before.keys() - outputs.keys())
+    changed = sorted(k for k in outputs.keys() & before.keys() if before[k] != outputs[k])
+    if check and (missing or stale or changed):
+        messages = [f"{p}: {label}" for label, paths in (("missing generated file", missing), ("obsolete generated file", stale), ("outdated generated file", changed)) for p in paths]
+        raise Invalid("\n".join(messages))
+    if snapshot(root, labs_only) != inputs:
+        fail("inputs", "inputs changed during build; retry after authors finish")
+    if not check:
+        # Validate all destination parents before changing any output.
+        for path in outputs:
+            target = safe_path(root, path)
+            if target.exists() and not target.is_file():
+                fail(path, "generated destination is not a regular file")
+        for path in missing + changed:
+            target = safe_path(root, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            handle, temp_name = tempfile.mkstemp(prefix=".build-", dir=target.parent)
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(outputs[path])
+                os.chmod(temp_name, 0o644)
+                os.replace(temp_name, target)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+        for path in stale:
+            safe_path(root, path).unlink()
+    return {"mode": "labs" if labs_only else "full", "outputs": len(outputs), "updated": 0 if check else len(missing) + len(changed), "removed": 0 if check else len(stale)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="compare generated files without writing")
+    parser.add_argument("--labs-only", action="store_true", help="build experiment arrays and downloads independently")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help="project root (defaults to this checkout)")
+    args = parser.parse_args(argv)
+    try:
+        result = build(args.root.absolute(), args.check, args.labs_only)
+    except (Invalid, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print(" ".join(f"{k}={v}" for k, v in result.items()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,229 @@
+[
+  {
+    "id": "k8s-service-selector",
+    "group": "kubernetes",
+    "title": "Service 选择条件改变时，端点和请求如何变化",
+    "question": "Pod 全部 Ready，Service 为什么仍然失败？",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"healthy\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "健康基线：app=web 匹配两个后端，targetPort=8080，请求返回正文。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"api\"}}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"selector_fault\",\n  \"selector\": {\n    \"app\": \"api\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": null,\n      \"endpoints\": []\n    }\n  ],\n  \"selected\": 0,\n  \"available\": 0,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "仅 selector 改为 app=api。Pod 仍 Ready，直连返回各自正文；端点归零且 Service 请求失败，rc=1。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"selector_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "修回 app=web 后重新采证：两个 Ready 端点恢复，Service 再次返回正文。"
+      },
+      {
+        "command": "lab.py: cleanup() → get namespace --ignore-not-found",
+        "output": "{\n  \"namespaceRemaining\": 0,\n  \"podsRemaining\": 0,\n  \"servicesRemaining\": 0\n}",
+        "explain": "核对 Namespace 与对象 UID 后精确清理；再次查询为空。"
+      }
+    ],
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "related": [
+      "service-selector",
+      "service-path",
+      "controllers"
+    ]
+  },
+  {
+    "id": "k8s-service-targetport",
+    "group": "kubernetes",
+    "title": "两个 Ready 端点为何仍无法提供请求",
+    "question": "EndpointSlice 中有两个 Ready 后端，能否据此排除端口错误？",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"selector_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "端口故障前沿用已经恢复的健康状态。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}]}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"targetport_fault\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 80,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 80,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "只改 targetPort=80。EndpointSlice 端口相应为 80，两个端点仍 Ready；服务请求失败，而直连 Pod 8080 仍返回正文。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":8080}]}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"targetport_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "修回 8080 后从相同客户端重新请求，返回 atlas-web-b。"
+      }
+    ],
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "related": [
+      "service-selector",
+      "service-path"
+    ]
+  },
+  {
+    "id": "k8s-readiness",
+    "group": "kubernetes",
+    "title": "就绪数变化会重启容器吗",
+    "question": "所有后端都不 Ready 时，Pod IP 直连是否必然失败？",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"targetport_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "健康基线中两个后端均 Ready。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-a -- rm /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"readiness_one\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": false,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 1,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "只移除第一个后端的就绪标记。EndpointSlice 仍记录两个目标，但只有一个 ready=true；Service 返回仍就绪的 web-b。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-b -- rm /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"readiness_zero\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": false,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": false,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 0,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "再使第二个后端不就绪。可用端点为零，Service 请求失败；两个 Pod IP 8080 直连均成功，且 restartCount 仍为 0。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-a -- touch /work/ready\nkubectl -n \"$NS\" exec web-b -- touch /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"readiness_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "恢复标记后先读取的 Pod 列表有 1/2 Ready，随后读取的 EndpointSlice 有 2/2 可用端点，Service 请求已成功。各项来自依次执行的 API 请求，并非同一时刻快照；本组不据此判定差异原因或精确延迟，继续复查 Pod、端点和请求。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"final_healthy\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "同一次试验后续 final_healthy 观察再次读取 Pod、EndpointSlice 和请求：两份 Pod 均 Ready，2/2 端点可用，Service 返回 atlas-web-b。这次只读复查显示各项均恢复；各 API 仍分别采样，不将它们视为事务快照。"
+      }
+    ],
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "related": [
+      "probes",
+      "probe-loop",
+      "service-path"
+    ]
+  },
+  {
+    "id": "k8s-pending-selector",
+    "group": "kubernetes",
+    "title": "没有节点能匹配的 Pod 如何恢复",
+    "question": "Pending 表示容器已经启动后异常吗？",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pod schedule-check -o json",
+        "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true\n}",
+        "explain": "无额外调度限制的健康样本已绑定并 Running。"
+      },
+      {
+        "command": "lab.py: delete_pod(\"schedule-check\") → create(same_spec + unique_unmatched_nodeSelector)\nkubectl -n \"$NS\" get pod schedule-check -o json",
+        "output": "{\n  \"phase\": \"Pending\",\n  \"bound\": false,\n  \"condition\": {\n    \"message\": \"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\",\n    \"reason\": \"Unschedulable\",\n    \"status\": \"False\",\n    \"type\": \"PodScheduled\"\n  }\n}",
+        "explain": "重建时只增加一个不存在的节点标签值。实际条件为 Unschedulable，没有绑定节点；没有修改任何节点标签。"
+      },
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"pending_unrelated_service\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}",
+        "explain": "单独的调度样本 Pending 时，两个 web 后端和 Service 仍正常。"
+      },
+      {
+        "command": "lab.py: delete_pod(\"schedule-check\") → create(same_spec_without_nodeSelector)\nkubectl -n \"$NS\" exec schedule-check -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true,\n  \"rc\": 0,\n  \"body\": \"atlas-web-a\"\n}",
+        "explain": "去掉该调度条件后重建。新 Pod 已绑定并 Running，随后从该 Pod 请求 Service 返回正确正文。"
+      }
+    ],
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。 调度字段使用重建对照，各阶段为不同 Pod UID；不是对已绑定 Pod 原地迁移。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "related": [
+      "pending-fit",
+      "scheduler",
+      "pod-journey"
+    ]
+  },
+  {
+    "id": "k8s-cri-task-cgroup",
+    "group": "kubernetes",
+    "title": "Pod、sandbox、task 与 cgroup 怎样对应",
+    "question": "一个 Pod 的 API 身份如何关联到节点上的进程与资源限制？",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pod web-a -o json\ncrictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"\ncrictl --timeout 5s inspectp \"$OWN_SANDBOX_ID\"",
+        "output": "{\n  \"containerState\": \"CONTAINER_RUNNING\",\n  \"sandboxState\": \"SANDBOX_READY\",\n  \"podUIDMatchesContainerLabel\": true,\n  \"podUIDMatchesSandboxMetadata\": true,\n  \"containerIDEqualsSandboxID\": false\n}",
+        "explain": "先从自建 Pod 得到容器 ID，再核对 CRI 标签中的 Pod UID。sandbox 和业务容器是不同对象。"
+      },
+      {
+        "command": "ctr -n k8s.io tasks ls\n读取本次容器 /proc/$OWN_PID/status 与父进程 cmdline",
+        "output": "{\n  \"taskStatus\": \"RUNNING\",\n  \"taskPIDEqualsContainerPID\": true,\n  \"shimBinary\": \"containerd-shim-runc-v2\",\n  \"shimArgumentMatchesSandboxID\": true,\n  \"shimArgumentMatchesContainerID\": false,\n  \"podContainerIDEqualsMatchedTaskID\": true\n}",
+        "explain": "仅投影本次 task 行。本样本父 shim 使用 sandbox ID，task PID 与容器宿主 PID 一致；不据此推广所有运行时。"
+      },
+      {
+        "command": "读取本次容器 /proc/$OWN_PID/cgroup 与对应 cgroup v2 文件",
+        "output": "{\n  \"hierarchy\": \"cgroup v2 / kubepods.slice / burstable Pod slice / container scope\",\n  \"cpu.max\": \"10000 100000\",\n  \"memory.max\": \"33554432\",\n  \"pids.max\": \"1644765\",\n  \"pids.current\": \"7\"\n}",
+        "explain": "10000/100000 表示该容器 CPU 配额为 0.1 核，33554432 字节为 32 MiB。pids.max 为节点继承值；实验没有施加 64 PID 限额。"
+      },
+      {
+        "command": "lab.py: cleanup() → recheck own task and cgroup",
+        "output": "{\n  \"ownTaskRemaining\": 0,\n  \"ownCgroupRemaining\": false,\n  \"allAttemptSandboxesRemaining\": 0,\n  \"allAttemptContainerMetadataRemaining\": 0\n}",
+        "explain": "Namespace 精确清理后，本次 task、cgroup 和后续只读检查的 CRI 元数据均归零。"
+      }
+    ],
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。 此项仅在实验所在节点获得授权后只读执行；普通集群实验不要求宿主权限。 containerd metadata 未单独采集，CRI 返回 status.id 的显式比较未单独归档；只展示已保存的关联关系。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "related": [
+      "cri-sandbox",
+      "shim-task",
+      "cpu-quota",
+      "kubelet-sync"
+    ]
+  },
+  {
+    "id": "k8s-rollout-stall",
+    "group": "kubernetes",
+    "title": "服务仍回包，滚动发布却停住了",
+    "question": "为什么用户请求成功，仍不能认定最新 Deployment 发布完成？",
+    "environment": "单节点 Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；BusyBox 1.36.1；maxSurge=1，maxUnavailable=0，progressDeadlineSeconds=30",
+    "date": "2026-12-15",
+    "steps": [
+      {
+        "command": "rollout-lab.py: create → observe healthy (Deployment / ReplicaSet / Pod / EndpointSlice / client wget)",
+        "output": "{\n  \"phase\": \"healthy\",\n  \"deployment\": {\n    \"generation\": 1,\n    \"observedGeneration\": 1,\n    \"desired\": 1,\n    \"replicas\": 1,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"NewReplicaSetAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:08Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}",
+        "explain": "generation 与 observedGeneration 均为 1；原 ReplicaSet 有一个 Ready Pod，Service 的一个 Ready 端点返回预期正文。"
+      },
+      {
+        "command": "rollout-lab.py: JSON Patch readiness /work/ready → /work/not-ready; observe candidate_not_ready",
+        "output": "{\n  \"phase\": \"candidate_not_ready\",\n  \"deployment\": {\n    \"generation\": 2,\n    \"observedGeneration\": 2,\n    \"desired\": 1,\n    \"replicas\": 2,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"ReplicaSetUpdated\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:14Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:08Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"candidate\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      },\n      {\n        \"podRole\": \"candidate\",\n        \"ready\": false,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}",
+        "explain": "API 更新已经被控制器观测。两个 ReplicaSet 的父对象相同；新版 Running、未 Ready，旧版仍 Ready 并继续提供请求。"
+      },
+      {
+        "command": "rollout-lab.py: wait for Progressing=False, reason=ProgressDeadlineExceeded; observe request",
+        "output": "{\n  \"phase\": \"progress_deadline_exceeded\",\n  \"deployment\": {\n    \"generation\": 2,\n    \"observedGeneration\": 2,\n    \"desired\": 1,\n    \"replicas\": 2,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"False\",\n        \"reason\": \"ProgressDeadlineExceeded\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:45Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:45Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"candidate\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      },\n      {\n        \"podRole\": \"candidate\",\n        \"ready\": false,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}",
+        "explain": "取得 Progressing=False / ProgressDeadlineExceeded，同时 Available=True。generation=2 仍指向故障条件；Service 的 Ready 端点属于原副本，请求正文保持正确。"
+      },
+      {
+        "command": "rollout-lab.py: JSON Patch readiness /work/not-ready → /work/ready; observe recovered",
+        "output": "{\n  \"phase\": \"recovered\",\n  \"deployment\": {\n    \"generation\": 3,\n    \"observedGeneration\": 3,\n    \"desired\": 1,\n    \"replicas\": 1,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"NewReplicaSetAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:48Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:48Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 0,\n      \"replicas\": 0,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}",
+        "explain": "显式恢复原探针引用后 generation=observedGeneration=3，原 ReplicaSet 被复用，故障 ReplicaSet 的期望与实际副本均为 0。最终一个 Ready 服务端和一个端点，请求再次成功。"
+      },
+      {
+        "command": "rollout-lab.py: verify ownership → inventory → delete exact Namespace → get --ignore-not-found; separate read-only runtime/health check",
+        "output": "{\n  \"namespaceRemaining\": 0,\n  \"ownedWorkloadsRemaining\": 0,\n  \"inventoryUnknownObjects\": 0,\n  \"independentReadback\": {\n    \"namespaceRemaining\": 0,\n    \"ownedPodsRemaining\": 0,\n    \"sandboxMetadataRemaining\": 0,\n    \"sandboxReadyRemaining\": 0,\n    \"sandboxStates\": [],\n    \"containerMetadataRemaining\": 0,\n    \"runningContainersRemaining\": 0,\n    \"tasksRemaining\": 0,\n    \"podCgroupsRemaining\": 0,\n    \"nodeConditions\": [\n      {\n        \"NetworkUnavailable\": \"False\",\n        \"MemoryPressure\": \"False\",\n        \"DiskPressure\": \"False\",\n        \"PIDPressure\": \"False\",\n        \"Ready\": \"True\"\n      }\n    ]\n  }\n}",
+        "explain": "删除前发现并核对 74 类 Namespace 资源，未知对象为 0。同步等待 Namespace 删除并回读不存在；另用独立连接核对运行时与健康。sandbox 元数据和运行对象分别计数。"
+      }
+    ],
+    "boundary": "现场实测，单次 Deployment 探针引用对照。output 是实际 JSON 字段投影，省略随机名称、UID、节点与地址；original/candidate 由同一 Deployment 下真实 ownerReferences 相等关系映射。命令为完整脚本阶段的阅读缩写。保留 generation、observedGeneration、条件、数量、就绪、重启、owner 相等校验、EndpointSlice 目标相等校验、请求退出码与正文；未采集独立 HTTP 状态码。恢复原模板时复用了原 ReplicaSet。未验证新镜像发布、跨节点、第三方控制器或生产业务。首个准备 Namespace 在 Deployment server dry-run 拒绝后已回收，没有创建工作负载；正式对照仅一次。",
+    "cleanup": "本次两个独占 Namespace 均已回读不存在；自有 Pod、运行容器、task 和 Pod cgroup 均为 0。回收步骤保留最终 CRI 元数据和运行状态计数。脚本正常与可处理异常会核对所有权后删除精确 Namespace；强制中断时按 rollout.md 的回执入口恢复核对。",
+    "related": [
+      "controllers",
+      "rollout",
+      "rollout-stuck"
+    ]
+  }
+]

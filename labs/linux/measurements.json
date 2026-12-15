@@ -1,0 +1,352 @@
+{
+  "schemaVersion": 1,
+  "evidenceMode": "live-experiment",
+  "date": "2026-12-15",
+  "kernel": "5.14.0-570.25.1.el9_6.x86_64",
+  "budget": {
+    "cpu": 1,
+    "memoryMiB": 256,
+    "tasks": 64,
+    "fileMiB": 256,
+    "deadlineSeconds": 180
+  },
+  "topics": {
+    "pid-procfs": {
+      "status": "passed",
+      "checks": {
+        "pidOneInBoth": true,
+        "oldProcIsHostView": true,
+        "newProcIsChildView": true,
+        "groupsEmpty": true
+      },
+      "observations": {
+        "inherited": {
+          "pid": 1,
+          "remountedProc": false,
+          "proc1SamePidNamespace": false,
+          "inheritedProc1WasSameNamespace": false,
+          "nspidBeforeRemountDepth": 2,
+          "groupEmptyAfter": true,
+          "procSelfEqualsGetpid": false
+        },
+        "remounted": {
+          "pid": 1,
+          "remountedProc": true,
+          "proc1SamePidNamespace": true,
+          "inheritedProc1WasSameNamespace": false,
+          "nspidBeforeRemountDepth": 2,
+          "groupEmptyAfter": true,
+          "procSelfEqualsGetpid": true
+        }
+      }
+    },
+    "cgroup-v2": {
+      "status": "passed",
+      "checks": {
+        "cpuMaxRestored": true,
+        "throttlingObserved": true,
+        "quotaUsedLessCpu": true,
+        "restoredCpuIncreased": true,
+        "groupsEmpty": true
+      },
+      "observations": [
+        {
+          "cpuMax": "100000 100000",
+          "workload": {
+            "wallSeconds": 2.0000024451874197,
+            "userSeconds": 2.016603,
+            "iterations": 2948132
+          },
+          "statDelta": {
+            "usage_usec": 2024901,
+            "user_usec": 2019961,
+            "system_usec": 4940,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 21,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "emptyAfter": true
+        },
+        {
+          "cpuMax": "20000 100000",
+          "workload": {
+            "wallSeconds": 2.0000028850045055,
+            "userSeconds": 0.42667099999999997,
+            "iterations": 599098
+          },
+          "statDelta": {
+            "usage_usec": 432905,
+            "user_usec": 430911,
+            "system_usec": 1994,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 21,
+            "nr_throttled": 21,
+            "throttled_usec": 1632851,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "emptyAfter": true
+        },
+        {
+          "cpuMax": "100000 100000",
+          "workload": {
+            "wallSeconds": 2.0000029620714486,
+            "userSeconds": 2.018397,
+            "iterations": 3052483
+          },
+          "statDelta": {
+            "usage_usec": 2025542,
+            "user_usec": 2022557,
+            "system_usec": 2984,
+            "core_sched.force_idle_usec": 0,
+            "nr_periods": 20,
+            "nr_throttled": 0,
+            "throttled_usec": 0,
+            "nr_bursts": 0,
+            "burst_usec": 0
+          },
+          "emptyAfter": true
+        }
+      ]
+    },
+    "overlayfs": {
+      "status": "passed",
+      "checks": {
+        "lowerOrderChangesResult": true,
+        "copyUp": true,
+        "deleteLeavesLower": true,
+        "restored": true,
+        "unmounted": true
+      },
+      "observations": {
+        "upperWorkSameFilesystem": true,
+        "firstOrder": "A",
+        "beforeUpperBaseExists": false,
+        "lowerAfterWrite": "base\n",
+        "upperAfterWrite": "base\nchanged\n",
+        "mergedAfterWrite": "base\nchanged\n",
+        "deletedMergedAbsent": true,
+        "deletedLowerPresent": true,
+        "whiteoutCharacterDevice": true,
+        "whiteoutDevice": [
+          0,
+          0
+        ],
+        "restoredMergedContent": "keep lower\n",
+        "reversedOrder": "B",
+        "mountRemovedInsideNamespace": true,
+        "groupEmptyAfter": true
+      }
+    },
+    "veth-bridge": {
+      "status": "passed",
+      "checks": {
+        "normalFaultRecovery": true,
+        "faultPortDown": true,
+        "twoBridgePorts": true,
+        "fourHopCounters": true
+      },
+      "observations": {
+        "normal": {
+          "rc": 0,
+          "out": "PING 192.0.2.2 (192.0.2.2) 56(84) bytes of data.\n64 bytes from 192.0.2.2: icmp_seq=1 ttl=64 time=0.055 ms\n\n--- 192.0.2.2 ping statistics ---\n1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.055/0.055/0.055/0.000 ms",
+          "err": ""
+        },
+        "fault": {
+          "rc": 1,
+          "out": "PING 192.0.2.2 (192.0.2.2) 56(84) bytes of data.\n\n--- 192.0.2.2 ping statistics ---\n1 packets transmitted, 0 received, 100% packet loss, time 0ms",
+          "err": ""
+        },
+        "recovered": {
+          "rc": 0,
+          "out": "PING 192.0.2.2 (192.0.2.2) 56(84) bytes of data.\n64 bytes from 192.0.2.2: icmp_seq=1 ttl=64 time=0.057 ms\n\n--- 192.0.2.2 ping statistics ---\n1 packets transmitted, 1 received, 0% packet loss, time 0ms\nrtt min/avg/max/mdev = 0.057/0.057/0.057/0.000 ms",
+          "err": ""
+        },
+        "routeDevice": "peer-a",
+        "routeHasGateway": false,
+        "bridgePorts": [
+          {
+            "ifname": "host-a",
+            "master": "br-lab"
+          },
+          {
+            "ifname": "host-b",
+            "master": "br-lab"
+          }
+        ],
+        "faultPortUp": false,
+        "portPacketDelta": {
+          "rx": 2,
+          "tx": 2
+        },
+        "path": [
+          "peer-a",
+          "host-a",
+          "br-lab",
+          "host-b",
+          "peer-b"
+        ],
+        "normalHopPacketDelta": {
+          "peer-a": {
+            "rx": 2,
+            "tx": 2
+          },
+          "host-a": {
+            "rx": 2,
+            "tx": 2
+          },
+          "host-b": {
+            "rx": 2,
+            "tx": 2
+          },
+          "peer-b": {
+            "rx": 2,
+            "tx": 2
+          }
+        },
+        "groupEmptyAfter": true
+      }
+    },
+    "runc": {
+      "status": "passed",
+      "checks": {
+        "lifecycle": true,
+        "pidOne": true,
+        "noEffectiveCapabilities": true,
+        "noNewPrivileges": true,
+        "deleted": true
+      },
+      "observations": {
+        "states": [
+          "created",
+          "running",
+          "stopped"
+        ],
+        "containerLimits": {
+          "cpu.max": "100000 100000",
+          "memory.max": "134217728",
+          "pids.max": "32"
+        },
+        "initOutput": [
+          {
+            "CapEff": "0000000000000000",
+            "NSpid": "1",
+            "NoNewPrivs": "1",
+            "Seccomp": "0",
+            "go": "go1.27.2",
+            "phase": "started",
+            "pid": 1,
+            "ppid": 0
+          },
+          {
+            "phase": "exiting",
+            "exitCode": 0
+          }
+        ],
+        "stateAfterDeleteRc": 1,
+        "ownRuntimeListAfterDelete": [],
+        "hostKernelShared": true,
+        "rootReadonly": true,
+        "capabilitiesEmpty": true
+      }
+    },
+    "containerd-readonly": {
+      "status": "passed",
+      "checks": {
+        "versionInterfaceResponded": true
+      },
+      "observations": {
+        "containerd": {
+          "rc": 0,
+          "out": "containerd containerd.io v1.7.29 442cb34bda9a6a0fed82a2ca7cade05c5c749582",
+          "err": ""
+        },
+        "clientServerVersionLines": [
+          "Client:",
+          "Version:  v1.7.29",
+          "Server:",
+          "Version:  v1.7.29"
+        ],
+        "interfaceRc": 0
+      }
+    }
+  },
+  "cleanup": {
+    "hostLinksEqual": true,
+    "hostOwnedMounts": 0,
+    "peakMemoryBytes": "22155264",
+    "cgroupAbsent": true,
+    "workspaceFileBytes": 2574202,
+    "workAbsent": true,
+    "remoteDirectoryAbsent": true,
+    "protectedServicesSameState": true,
+    "nodeReadinessSame": true,
+    "protectedHttpStatusesSame": true
+  },
+  "versions": {
+    "unshare": {
+      "rc": 0,
+      "out": "unshare from util-linux 2.37.4",
+      "err": ""
+    },
+    "ip": {
+      "rc": 0,
+      "out": "ip utility, iproute2-6.11.0, libbpf 1.5.0",
+      "err": ""
+    },
+    "runc": {
+      "rc": 0,
+      "out": "runc version 1.3.3\ncommit: v1.3.3-0-gd842d771\nspec: 1.2.1\ngo: go1.24.9\nlibseccomp: 2.5.2",
+      "err": ""
+    },
+    "containerd": {
+      "rc": 0,
+      "out": "containerd containerd.io v1.7.29 442cb34bda9a6a0fed82a2ca7cade05c5c749582",
+      "err": ""
+    },
+    "python3": {
+      "rc": 0,
+      "out": "Python 3.9.21",
+      "err": ""
+    }
+  },
+  "limitsReadback": {
+    "cpu.max": "100000 100000",
+    "memory.max": "268435456",
+    "memory.swap.max": "0",
+    "pids.max": "64"
+  },
+  "elapsedSeconds": 11.183,
+  "contentMode": "本轮实测（公开脱敏回放）",
+  "testedEnvironment": {
+    "distribution": "RHEL 9.6",
+    "architecture": "x86_64",
+    "kernel": "5.14.0-570.25.1.el9_6.x86_64",
+    "cgroupMode": "v2",
+    "utilLinux": "2.37.4",
+    "iproute2": "6.11.0",
+    "runc": "1.3.3",
+    "ociRuntimeSpecReported": "1.2.1",
+    "ociConfigVersion": "1.2.0",
+    "containerd": "1.7.29",
+    "python": "3.9.21",
+    "workloadGo": "1.27.2"
+  },
+  "redactions": [
+    "宿主机 PID 改为与 getpid 的相等关系；命名空间标识仅保留相等关系。"
+  ],
+  "limits": [
+    "CPU 样本为单线程、每组 2 秒；1 核与 0.2 核对照后恢复 1 核，没有验证权重争抢或尾延迟。",
+    "memory.max 和 pids.max 为读回的保护限额；没有执行 OOM、PID 耗尽或 cgroup v1 原生实验。",
+    "OverlayFS whiteout 在本次内核上为 0:0 字符设备；其他版本的表示需分别检查。",
+    "网络为隔离 netns 内的二层通信；端点计数包含 ARP 等协议，不能充当逐包抓包或集群网络证据。",
+    "runc 程序以 UID 65534、空 capabilities、noNewPrivileges 和只读 rootfs 运行；未配置 seccomp，未使用 user namespace。仅运行随附可信固定程序。",
+    "程序打印的 exitCode=0 是应用输出；runc stopped 是进程已退出的状态证据，没有独立 wait 退出码采集。",
+    "containerd 部分只读版本接口；没有创建 containerd 任务，没有验证 CRI 或 kubelet 调用。",
+    "文件预算为固定小文件、单文件上限和用量读回；ext4 目录不提供 256 MiB 的硬容量配额。",
+    "保护对象验收为服务状态、节点 Ready、有限 HTTP 与接口名称对照；没有全业务端到端验收。"
+  ]
+}

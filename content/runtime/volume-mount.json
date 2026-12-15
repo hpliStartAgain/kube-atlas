@@ -1,0 +1,186 @@
+{
+  "id": "volume-mount",
+  "order": 11,
+  "revision": 1,
+  "group": "runtime",
+  "title": "容器重启后，哪些文件能留下？",
+  "summary": "通过实际挂载与对象身份判断根层、bind、emptyDir 与 PVC 的保存范围。",
+  "question": "容器重启或 Pod 被替换后，同一路径下的文件为什么会有不同结果？",
+  "minutes": 27,
+  "tags": [
+    "mount",
+    "bind",
+    "emptyDir",
+    "PVC",
+    "rootfs",
+    "生命周期"
+  ],
+  "scene": "storage",
+  "nodes": [
+    "镜像",
+    "可写层",
+    "挂载点",
+    "卷",
+    "Pod"
+  ],
+  "steps": [
+    {
+      "title": "先看路径来源",
+      "why": "区分「路径相同」与「底层存储相同」。",
+      "command": "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml\n# 读取同一容器内 /proc/self/mountinfo",
+      "output": "教学推演：镜像原含 /data/default.txt；运行配置将 emptyDir 挂到 /data，容器内最初看到空目录。",
+      "explain": "挂载覆盖该路径的可见视图，不需要删除镜像里的文件。先看 volumeMounts 的 name/mountPath/readOnly/subPath，再看 volumes 的实际类型。mountinfo 的挂载点与文件系统来源能证明当前视图；镜像层列表不能单独回答 /data 落在哪。",
+      "focus": 2,
+      "predict": {
+        "prompt": "将空卷挂到镜像已有文件的 /data，为什么 default.txt 不见了？",
+        "choices": [
+          "可写层删除了镜像中的原文件",
+          "挂载覆盖了原目录的可见视图",
+          "kubelet 将原文件迁移到卷内"
+        ],
+        "answer": 1,
+        "reason": "挂载改变路径解析，原镜像文件仍在下层。whiteout 是 OverlayFS 删除语义，kubelet 也不会据此把任意镜像目录自动复制到 emptyDir；需要复制时应有明确初始化动作。"
+      }
+    },
+    {
+      "title": "比较两种写入",
+      "why": "把可写层修改与卷修改放到不同对象上。",
+      "command": "# 仅在自有可丢弃实验中记录两个路径\n# /tmp/root-marker：未挂卷的根层路径\n# /data/volume-marker：emptyDir 挂载内路径",
+      "output": "教学推演：本次写入分别进入容器 active snapshot 与 Pod 卷；两个文件名相近，所有者和生命周期不同。",
+      "explain": "容器重建时通常使用新可写层，根层文件不可作为 Kubernetes 持久数据保证。卷让数据独立于单个容器实例；但是卷类型决定是否跨 Pod 存活。readOnlyRootFilesystem 不会自动让所有 volumeMounts 只读。",
+      "focus": 1
+    },
+    {
+      "title": "只替换容器",
+      "why": "以 Pod UID 不变、容器 ID 改变定义本课的「重启」。",
+      "command": "# 阅读替换前后 Pod UID、容器 ID、restartCount 与文件检查结果\nkubectl -n \"$NS\" get pod \"$OWN_POD\" -o json",
+      "output": "教学推演：Pod UID 相同，容器 ID 改变；根层 marker 不再保证存在；同一 emptyDir 的 volume-marker 仍在。",
+      "explain": "普通应用崩溃后 kubelet 重建容器，不要求重新创建 Pod 卷。若 Pod UID 也改变，这已经是 Pod 替换，不能把丢文件归因于同一种「重启」。容器重启前后的文件检查也要确认挂载路径没被修改。",
+      "focus": 4
+    },
+    {
+      "title": "再替换 Pod",
+      "why": "用新 UID 区分 emptyDir 与外部持久存储。",
+      "command": "# 阅读新旧 Pod 的 UID、volumes 与 PVC claimName\n# 不在真实集群中为本课删除 Pod",
+      "output": "教学推演：新 Pod UID；新 emptyDir 初始为空。新 Pod 引用仍绑定的同一 PVC 时，数据可继续存在，前提是卷仍在且挂载成功。",
+      "explain": "emptyDir 与 Pod 生命周期绑定，即使调度到同一节点也不能按旧目录名找回。PVC 持久性取决于声明和后端存储的生命周期、访问模式、拓扑与回收策略；新 Pod Running 不代表卷数据已验证。",
+      "focus": 3
+    },
+    {
+      "title": "核对退出后的归属",
+      "why": "把进程回收、卸载与删除后端数据分开。",
+      "command": "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml\nkubectl get pv \"$OWN_PV\" -o yaml\n# 只读检查 reclaimPolicy、claimRef 与挂载事件",
+      "output": "教学推演：Retain 与 Delete 对释放后的回收有不同含义；卸载容器 bind mount 本身不删除其来源目录。",
+      "explain": "bind 是挂载机制，不是数据保存策略。hostPath 的来源在节点，具有节点依赖和权限风险；PVC 由控制面和 CSI 等组件管理。不要为了验证保存范围而删除声明或后端目录，应先核对所有权、备份、回收策略和读写证据。",
+      "focus": 3
+    }
+  ],
+  "deep": [
+    {
+      "title": "挂载引用与文件视图",
+      "body": "Linux 进程沿挂载树解析路径。bind mount 把已有目录或文件暴露到另一挂载点，mount namespace 决定哪些挂载可见；OverlayFS 决定根层合并视图，卷可以覆盖根层中的某个子路径。source 路径、mountPath、subPath 和实际 mountinfo 要一起看。对文件执行 unlink、卸载挂载、删除容器快照和删除远端卷，作用对象不同。源目录仍在但容器路径不可见，可能只是未挂载或挂载失败。"
+    },
+    {
+      "title": "按身份定义生命周期",
+      "body": "本课将「容器重启」限定为同一 Pod UID 下业务容器实例替换，将「Pod 替换」限定为新 UID。Kubernetes v1.34 的卷文档说明 emptyDir 在容器崩溃后保留，Pod 生命周期结束则不能保留为持久保证；PVC 表达对持久卷的请求，数据还受 PV 回收策略和后端保留、快照、备份影响。emptyDir.medium=Memory 使用内存型文件系统，其写入会占用相应内存资源，不能因为名字是卷就从 OOM 判断中排除。"
+    }
+  ],
+  "quiz": {
+    "prompt": "应用换了容器 ID，/data 文件也丢了。哪组检查最能区分容器重建与 Pod 替换导致的结果？",
+    "choices": [
+      "镜像 tag、应用版本与启动参数",
+      "节点空闲磁盘、inode 与目录权限",
+      "CPU limit、重启间隔与探针参数",
+      "Pod UID、卷类型与实际挂载来源"
+    ],
+    "answer": 3,
+    "reason": "新旧 Pod UID 区分 Pod 替换与容器重建，卷类型与实际挂载决定文件所在。磁盘和权限适用于写入失败，镜像和启动参数适用于初始内容变化；本题先确认身份与保存范围。"
+  },
+  "lab": {
+    "requires": "本课文件和生命周期对照为教学推演，未做容器重建、Pod 替换或 PVC 实验。可离线阅读自己的脱敏 Pod YAML，或在已有授权的教学 Pod 内只读 mountinfo；只对自有对象查询，缺权限、卷归属或后端保留信息即停止。",
+    "commands": [
+      "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml",
+      "# 已获准的自有容器内：cat /proc/self/mountinfo",
+      "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml"
+    ],
+    "expect": "能将每个待检查路径归到根层或具体卷，并根据 Pod UID、容器 ID、卷类型写出保存范围；持久性结论需结合后端和实际读写验证。",
+    "cleanup": "只读检查无需清理。离线阅读不会创建 PVC。另行创建临时存储实验时，先按精确身份结束自有 Pod，再核对卸载和 PV 回收策略；未确认备份与后端归属前不要删除 PVC、PV 或源目录。"
+  },
+  "source": {
+    "kind": "教学推演",
+    "note": "按 Kubernetes release-1.34 卷与持久卷文档、OCI 与 containerd 固定版本解释。文件覆盖、容器重建、Pod 替换、bind 与 PVC 行为均为教学对照，未声称执行持久性实验。",
+    "links": [
+      {
+        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/volumes.md",
+        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/volumes.md"
+      },
+      {
+        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/persistent-volumes.md",
+        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/persistent-volumes.md"
+      },
+      {
+        "title": "opencontainers/runtime-spec v1.2.1: config.md",
+        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config.md"
+      },
+      {
+        "title": "containerd/containerd v1.7.29: docs/content-flow.md",
+        "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/docs/content-flow.md"
+      }
+    ]
+  },
+  "related": [
+    "image-snapshot",
+    "pvc-csi",
+    "mount-propagation",
+    "mount-fail"
+  ],
+  "contrast": {
+    "question": "同一路径的文件能跨过哪一种替换？",
+    "fixed": "标记文件已写入卷并读回。替换后无初始化复制或应用写入，挂载路径不变。同一 PVC 持续绑定同一 PV，后端保留且挂载成功。",
+    "axes": [
+      {
+        "label": "卷类型",
+        "choices": [
+          "emptyDir",
+          "同一 PVC"
+        ]
+      },
+      {
+        "label": "生命周期事件",
+        "choices": [
+          "仅重建容器",
+          "换为新 Pod UID"
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "signal": "原 Pod 卷内文件仍在",
+        "why": "容器实例改变但 Pod UID 不变，同一 emptyDir 不随业务容器的崩溃重建而重新初始化。",
+        "check": "对照 Pod UID、容器 ID、卷名与实际挂载，再读回该文件。"
+      },
+      {
+        "signal": "新 emptyDir 不含原文件",
+        "why": "新 Pod UID 对应新的临时卷生命周期。即使节点或目录名相似，也不能依赖旧 emptyDir 保存数据。",
+        "check": "核对新旧 Pod UID 与 emptyDir 来源，区分新卷和原 Pod 的卷。"
+      },
+      {
+        "signal": "原 PVC 后端文件仍在",
+        "why": "容器重建不改变这项持续绑定的外部卷。容器运行状态本身仍不能代替数据读回。",
+        "check": "核对同一 PVC、PV 及挂载来源，再比较文件内容与容器实例。"
+      },
+      {
+        "signal": "新 Pod 仍读同一后端文件",
+        "why": "本格已固定 PVC、PV 和后端保留，且重新挂载成功。保存来自卷生命周期，而非新旧 Pod 路径相同。",
+        "check": "核对新 Pod 的 claimName、PV 身份和实际读写结果，不只看 Running。"
+      }
+    ],
+    "cues": [
+      "初始内容来自哪里",
+      "修改写入哪个对象",
+      "实际挂载覆盖哪条路径",
+      "后端身份是否一致",
+      "此次改变的是哪种身份"
+    ]
+  }
+}

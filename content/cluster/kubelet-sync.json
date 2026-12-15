@@ -1,0 +1,212 @@
+{
+  "id": "kubelet-sync",
+  "order": 6,
+  "revision": 1,
+  "group": "cluster",
+  "title": "kubelet 调谐",
+  "summary": "从 Pod 的 API 身份追到节点上的 sandbox、task 与 cgroup，理解 kubelet 如何用 PLEG 感知容器变化、经 CRI 调谐期望状态，并把状态回报给 API Server。",
+  "question": "一个 Pod 的 API 身份如何关联到节点上的进程与资源限制？",
+  "minutes": 30,
+  "tags": [
+    "kubelet",
+    "PLEG",
+    "CRI",
+    "sandbox",
+    "containerd",
+    "shim",
+    "cgroup",
+    "SyncPod",
+    "静态 Pod",
+    "状态回报"
+  ],
+  "scene": "runtime",
+  "nodes": [
+    "API Server",
+    "kubelet",
+    "PLEG",
+    "CRI（containerd）",
+    "shim 与容器进程",
+    "cgroup"
+  ],
+  "steps": [
+    {
+      "title": "从 Pod UID 关联到 CRI 对象",
+      "why": "API 里的 Pod 与节点上的容器是两套身份。先用 Pod UID 把两者对上，才能谈调谐。",
+      "command": "kubectl -n atlas-lab get pod web-a -o json\n# 以下节点侧命令仅在获准登录实验节点时执行（只读）：\ncrictl --timeout 5s inspect <own-container-id>\ncrictl --timeout 5s inspectp <own-sandbox-id>",
+      "output": "{\n  \"containerState\": \"CONTAINER_RUNNING\",\n  \"sandboxState\": \"SANDBOX_READY\",\n  \"podUIDMatchesContainerLabel\": true,\n  \"podUIDMatchesSandboxMetadata\": true,\n  \"containerIDEqualsSandboxID\": false\n}",
+      "explain": "kubelet 创建容器时把 Pod UID 写进 CRI 标签与 sandbox 元数据，这是两套身份的关联键。sandbox 与业务容器是不同对象：sandbox 持有 Pod 的网络命名空间，业务容器加入其中；containerID 不等于 sandboxID，也不等于 Pod UID。输出为实测投影，真实 ID 已省略。",
+      "focus": 3,
+      "predict": {
+        "prompt": "先预测：同一个 Pod 的 sandbox ID 与业务容器 ID 是什么关系？",
+        "choices": [
+          "不同对象，业务容器加入先创建的 sandbox",
+          "同一个 ID，CRI 用一个 sandbox 对象表示整个 Pod",
+          "sandbox ID 就是 Pod UID，只是同一身份的两个名字",
+          "业务容器 ID 是节点上 pause 进程的 PID"
+        ],
+        "answer": 0,
+        "reason": "CRI 的 RunPodSandbox 先创建 Pod 级 sandbox 并持有网络命名空间，CreateContainer 再创建业务容器加入其中，两者 ID 不同，实测 containerIDEqualsSandboxID=false。如何推翻其他选项：B 用 crictl inspect 与 inspectp 返回的不同 id 证伪；某些运行时（如 VM 类 sandbox）实现差异更大，但 CRI 对象分离一致。C 用 kubectl get pod 的 metadata.uid 与 CRI id 对比证伪，UID 通过标签关联而非相等；当标签缺失时关联会断，那是另一类故障。D 混淆进程身份与对象身份，PID 可用于定位 /proc 与 cgroup，但不是容器 ID；在 containerd 样本中 task PID 与容器宿主 PID 一致，这恰好用 PID 把两层连起来而不是等同。"
+      },
+      "evidence": "2026-12-15 现场实测节选，公开实验观察 k8s-cri-task-cgroup 第 1 步；Kubernetes v1.34.10、containerd 1.7.29。节点侧只读检查在实验所在节点获授权后执行，普通集群实验不要求宿主权限。"
+    },
+    {
+      "title": "从容器 ID 关联到 task 与 shim",
+      "why": "容器最终是节点上的进程。确认 task PID 与宿主进程一致，才能用 /proc 与 cgroup 继续追查。",
+      "command": "# 节点侧只读，仅在获授权时执行：\nctr -n k8s.io tasks ls\n# 仅投影本次容器对应的行，读取 /proc/<own-pid>/status 与父进程 cmdline",
+      "output": "{\n  \"taskStatus\": \"RUNNING\",\n  \"taskPIDEqualsContainerPID\": true,\n  \"shimBinary\": \"containerd-shim-runc-v2\",\n  \"shimArgumentMatchesSandboxID\": true,\n  \"shimArgumentMatchesContainerID\": false,\n  \"podContainerIDEqualsMatchedTaskID\": true\n}",
+      "explain": "containerd 用 task 表示运行中的容器进程，task PID 与 CRI 返回的容器宿主 PID 一致。本样本中父进程是 containerd-shim-runc-v2，其参数标识 sandbox ID 而非业务容器 ID。这是 containerd 1.7.29 的实测样本，不能推广为『每个容器都有独立 shim』或所有运行时的行为。输出为实测投影。",
+      "focus": 4,
+      "evidence": "2026-12-15 现场实测节选，公开实验观察 k8s-cri-task-cgroup 第 2 步；task 状态、PID 一致性与 shim 参数关联为实测值，进程身份已省略。"
+    },
+    {
+      "title": "读 cgroup 限额，对应 requests 与 limits",
+      "why": "资源限额最终落在 cgroup 文件上。把 API 字段与内核数值对上，才能解释限流与 OOM。",
+      "command": "# 节点侧只读，仅在获授权时执行：\n# 读取本次容器 /proc/<own-pid>/cgroup 与对应 cgroup v2 文件",
+      "output": "{\n  \"hierarchy\": \"cgroup v2 / kubepods.slice / burstable Pod slice / container scope\",\n  \"cpu.max\": \"10000 100000\",\n  \"memory.max\": \"33554432\",\n  \"pids.max\": \"1644765\",\n  \"pids.current\": \"7\"\n}",
+      "explain": "cpu.max 的 10000/100000 表示每 100 ms 周期最多运行 10 ms，即 0.1 核，对应 limits.cpu=100m；memory.max 33554432 字节即 32 MiB，对应 limits.memory=32Mi。该 Pod requests 小于 limits，QoS 为 Burstable，所以落在 burstable Pod slice。pids.max 是节点继承值，实验没有施加每 Pod 64 PID 之类的限额，不能把 CPU/内存 limits 推断为 PID 限额。数值为实测。",
+      "focus": 5,
+      "evidence": "2026-12-15 现场实测节选，公开实验观察 k8s-cri-task-cgroup 第 3 步；cgroup v2 层级与 cpu.max、memory.max、pids.max/current 为实测值。containerd metadata 未单独采集，只展示已保存的关联关系。"
+    },
+    {
+      "title": "状态回报与故障分层",
+      "why": "节点侧的事实要回到 API 对象才能被值班看到。理解回报路径，才能把故障定位到正确的层。",
+      "command": "kubectl -n atlas-lab describe pod web-a\nkubectl -n atlas-lab get pod web-a -o jsonpath='{.status.conditions}'\nkubectl -n atlas-lab get events --field-selector involvedObject.name=web-a",
+      "output": "Conditions: PodScheduled=True, Initialized=True, Ready=True, ContainersReady=True\nEvents: Scheduled（调度器）→ Pulled/Created/Started（kubelet）\n（教学推演样例）",
+      "explain": "kubelet 的 PLEG 周期性 relist 容器状态（v1.34.0 通用 PLEG 为 1 秒，阈值 3 分钟），变化生成事件交给 pod worker，SyncPod 计算期望与当前差异并经 CRI 执行；状态管理器再把容器状态、Pod IP 与条件写回 API Server。故障分层：未绑定查调度器，已绑定未启动查 kubelet 事件与 CRI，容器反复退出查 lastState 与退避，节点失联查租约与 NodeReady。静态 Pod 是例外：kubelet 从本地 manifest 目录直接启动，API 中只有只读的 mirror Pod 投影，删除 mirror Pod 不会删除静态 Pod。本步输出为教学推演。",
+      "focus": 1
+    },
+    {
+      "title": "清理后回读：运行残留与元数据分开看",
+      "why": "实验结束要证明节点上的进程与资源限制真的消失，而不是只看 API 对象没了。",
+      "command": "# 实验脚本清理后，节点侧只读复核：\n# ctr tasks ls 中本次 task、/sys/fs/cgroup 中本次路径、crictl 中本次 sandbox/container",
+      "output": "{\n  \"ownTaskRemaining\": 0,\n  \"ownCgroupRemaining\": false,\n  \"allAttemptSandboxesRemaining\": 0,\n  \"allAttemptContainerMetadataRemaining\": 0\n}",
+      "explain": "Namespace 精确删除后，本次 task 与 cgroup 归零；CRI 中已停止容器的元数据可能由 kubelet 异步 GC，稍后的只读复核也归零。区分运行残留（进程、cgroup）与元数据残留（CRI 记录）能避免把 GC 延迟误判为清理失败。输出为实测投影。",
+      "focus": 3,
+      "evidence": "2026-12-15 现场实测节选，公开实验观察 k8s-cri-task-cgroup 第 4 步；清理后 task、cgroup 与 CRI 元数据归零为实测值。"
+    }
+  ],
+  "deep": [
+    {
+      "title": "SyncPod：期望与当前的差异计算",
+      "body": "kubelet 调谐入口是 SyncPod（v1.34.0 pkg/kubelet/kubelet.go 第 1899 行），输入是 Pod 期望对象、mirror Pod 与来自 PLEG/缓存的 podStatus。它先处理终止与静态 Pod 分支，再计算需要创建或杀掉的容器：sandbox 不就绪时先重建 sandbox，容器镜像缺失时先拉取。\n\n容器创建走 startContainer（v1.34.0 pkg/kubelet/kuberuntime/kuberuntime_container.go 第 199 行）：拉镜像、生成容器配置、经 CRI CreateContainer 与 StartContainer 启动。\n\nCRI 之下，containerd 的 RunPodSandbox（v1.7.29 pkg/cri/server/sandbox_run.go 第 59 行）创建并启动 Pod 级 sandbox。源码问题：SyncPod 为什么需要 podStatus 参数而不是自己向运行时查询？答案是状态由 PLEG 统一采集并缓存，调谐读缓存保证多个 Pod 的调谐不重复打运行时，也保证状态视图一致。\n\n每个 Pod 的操作由 pod worker 串行化，同一 Pod 的并发更新不会交错执行；不同 Pod 可以并行。权限边界：kubelet 用自己的客户端证书向 API Server 回报本节点 Pod 状态，Node 授权器限制它只能改本节点对象。"
+    },
+    {
+      "title": "PLEG、状态回报与静态 Pod 的例外",
+      "body": "PLEG（Pod Lifecycle Event Generator）是 kubelet 感知容器变化的来源。v1.34.0 中通用 PLEG 每 1 秒 relist 一次（kubelet.go 第 206 行 genericPlegRelistPeriod），两次 relist 间隔超过 3 分钟阈值会记录不健康；Evented PLEG 以 CRI 事件为主，relist 周期放宽到 300 秒、阈值 10 分钟（第 210–211 行）。\n\nrelist 发现容器出生/死亡后生成事件，触发对应 Pod 的 SyncPod，这就是『容器退出后 kubelet 很快知道』的机制。状态回报方向相反：kubelet 把容器状态、Pod IP、条件经 API Server 写回，kubectl 看到的 status 是这条上行链路的产物，存在秒级延迟。\n\n节点心跳有两种：Node .status 更新（node-status-update-frequency 默认 10 秒）与 kube-node-lease 命名空间的 Lease 对象，node-pressure 课展开。\n\n静态 Pod 不走调度与绑定：kubelet 从本地 manifest 目录读取并直接启动，向 API Server 创建 mirror Pod 供只读查看；API 侧删除 mirror Pod 后 kubelet 会重建它，真正删除要改节点上的 manifest 文件。\n\n反例：把 mirror Pod 当作普通 Pod 去 patch（会被拒绝或覆盖）；把容器退出等同于 Pod 删除（restartPolicy=Always 时 kubelet 会重启）；在 Evented PLEG 集群用 1 秒 relist 的预期去判断状态延迟。"
+    }
+  ],
+  "quiz": {
+    "prompt": "Pod 处于 Running，但应用无响应，restartCount 持续增长。第一优先查哪里？",
+    "choices": [
+      "先查节点是否有 MemoryPressure 等压力条件",
+      "查 Service 端点是否把该 Pod 摘除",
+      "查镜像仓库是否限流导致拉取失败或超时",
+      "查容器 lastState 与 kubelet 事件"
+    ],
+    "answer": 3,
+    "reason": "Pod 已绑定且 restartCount 增长，故障在节点容器层：lastState.terminated 的 exitCode 与 reason 区分 OOMKilled（137）、Error 与探针击杀，kubelet 事件给出 BackOff 与 Unhealthy 记录，这是最有区分度的第一手证据。其他选项何时再考虑：节点压力会导致驱逐，但驱逐是删除 Pod 而不是增加 restartCount，当 Pod 真的消失且事件有 Evicted 时再查压力条件；端点摘除解释流量丢失，不解释容器重启，当症状是不接流量而进程正常时再查；镜像拉取失败表现为 ErrImagePull/ImagePullBackOff，容器根本起不来，与 Running 且重启增长不符，当事件出现 Pull 失败时再查仓库。"
+  },
+  "lab": {
+    "requires": "可丢弃测试集群与 kubectl 权限，允许创建临时 Namespace atlas-kubelet 及其中 Pod；节点缓存 busybox:1.36.1 或等价镜像。节点侧 crictl/ctr 观察为可选项，仅在获准登录实验节点时执行且全程只读；默认实验不要求宿主权限。停止条件：Namespace 非本课所有、镜像不可用、准入拒绝或 65 秒未 Ready 时停止并清理。",
+    "commands": [
+      "kubectl create namespace atlas-kubelet",
+      "kubectl -n atlas-kubelet apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: web-a\n  labels: {app: web}\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"printf '%s\\n' atlas-web-a > /work/index.html; exec httpd -f -p 8080 -h /work\"]\n    ports: [{containerPort: 8080}]\n    resources:\n      requests: {cpu: 10m, memory: 16Mi}\n      limits: {cpu: 100m, memory: 32Mi}\n    volumeMounts: [{name: work, mountPath: /work}]\n  volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]\nEOF",
+      "kubectl -n atlas-kubelet wait --for=condition=Ready pod/web-a --timeout=65s",
+      "kubectl -n atlas-kubelet get pod web-a -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].containerID} {.status.qosClass}'",
+      "kubectl -n atlas-kubelet describe pod web-a",
+      "kubectl -n atlas-kubelet exec web-a -- wget -T 2 -q -O - http://127.0.0.1:8080/",
+      "# 可选（仅获授权的实验节点，只读）：crictl inspect <container-id>；crictl inspectp <sandbox-id>；ctr -n k8s.io tasks ls；读取本次容器 /proc/<pid>/cgroup 与 cpu.max、memory.max"
+    ],
+    "expect": "Pod Ready，qosClass=Burstable，containerID 形如 containerd://<id>；describe 事件按 Scheduled → Pulled → Created → Started；容器内自请求返回 atlas-web-a。可选节点侧观察中 Pod UID 与 CRI 标签一致、containerID 不等于 sandboxID、cpu.max 为 10000 100000、memory.max 为 33554432。",
+    "cleanup": "kubectl delete namespace atlas-kubelet --wait=true，再 kubectl get namespace atlas-kubelet --ignore-not-found 确认为空。节点侧只读观察不产生写入；若执行了可选观察，清理后复核本次 task 与 cgroup 路径消失。"
+  },
+  "source": {
+    "kind": "现场实测",
+    "factDate": "2026-12-15",
+    "testedEnvironment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点可丢弃测试集群",
+    "note": "步骤 1–3 与步骤 5 来自公开实验观察 k8s-cri-task-cgroup（2026-12-15 现场实测节选），关联关系、task PID 一致性与 cgroup 数值为实测值；真实 Namespace、地址、UID、容器 ID 与进程身份已省略。节点侧检查仅在实验所在节点获授权后只读执行。步骤 4 的事件与条件输出为教学推演；PLEG 周期引自 v1.34.0 源码。shim 参数关联是 containerd 1.7.29 样本，不推广到所有运行时。实验 Pod 由 API 直接创建，不是 kubelet 静态 Pod；静态 Pod 机制为原理说明。",
+    "links": [
+      {
+        "title": "Kubernetes 文档：容器运行时接口（CRI）",
+        "url": "https://kubernetes.io/docs/concepts/architecture/cri/"
+      },
+      {
+        "title": "Kubernetes 文档：节点",
+        "url": "https://kubernetes.io/docs/concepts/architecture/nodes/"
+      },
+      {
+        "title": "Kubernetes 文档：静态 Pod",
+        "url": "https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/"
+      },
+      {
+        "title": "v1.34.0 源码：kubelet SyncPod",
+        "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/kubelet/kubelet.go#L1899"
+      },
+      {
+        "title": "v1.34.0 源码：容器创建 startContainer",
+        "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/kubelet/kuberuntime/kuberuntime_container.go#L199"
+      },
+      {
+        "title": "containerd v1.7.29 源码：RunPodSandbox",
+        "url": "https://github.com/containerd/containerd/blob/v1.7.29/pkg/cri/server/sandbox_run.go#L59"
+      }
+    ]
+  },
+  "related": [
+    "cri-sandbox",
+    "shim-task",
+    "cpu-quota",
+    "pod-journey",
+    "cri-timeout"
+  ],
+  "contrast": {
+    "question": "API 中仍在运行，节点进程也还在吗？",
+    "fixed": "单业务容器此前已上报运行。同一 Pod UID，观察窗口内不重启、不替换。API 状态只比较容器状态字段。",
+    "axes": [
+      {
+        "label": "节点容器状态",
+        "choices": [
+          "仍在运行",
+          "已经退出"
+        ]
+      },
+      {
+        "label": "状态回报",
+        "choices": [
+          "已同步最新状态",
+          "回报中断"
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "signal": "节点运行，API 显示运行",
+        "why": "节点事实已同步到 API。两处一致只说明此容器在采样时运行，不保证业务成功。",
+        "check": "把同一容器 ID 的 CRI 状态、task PID 与 API 的 containerStatuses 对齐时间比较。"
+      },
+      {
+        "signal": "节点运行，API 保留旧运行态",
+        "why": "回报中断不必然停止已运行进程。API 的旧运行态此时恰好仍与节点一致。",
+        "check": "对照节点进程存活、CRI 采样时间和 kubelet 状态上报错误，不能只读 API 状态。"
+      },
+      {
+        "signal": "节点退出，API 显示已终止",
+        "why": "退出已被节点感知并成功上报。本窗口没有重启，API 可见终止状态。",
+        "check": "核对 CRI 退出时间、退出码与 API 的 terminated 字段，确认属于同一容器 ID。"
+      },
+      {
+        "signal": "节点退出，API 仍显示运行",
+        "why": "退出事实未能上报，旧运行态遮住节点变化。Pod phase 或旧状态不能证明进程存活。",
+        "check": "比对节点 CRI 退出记录与 API 容器状态，并读取同时段 kubelet 上报失败记录。"
+      }
+    ],
+    "cues": [
+      "状态来自哪个采样时刻",
+      "期望与当前如何对齐",
+      "如何获知容器变化",
+      "用哪个标识关联对象",
+      "进程对应哪个容器",
+      "限制属于哪层对象"
+    ]
+  }
+}

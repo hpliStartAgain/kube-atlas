@@ -1,0 +1,968 @@
+/* SPDX-License-Identifier: MIT */
+.ka-trace {
+  --trace-blue: #245ce0;
+  --trace-text: #152239;
+  --trace-muted: #596b83;
+  --trace-line: #dce4ef;
+  --trace-green: #19734b;
+  --trace-amber: #8b580c;
+  color: var(--trace-text);
+  font-size: 14px;
+  line-height: 1.55;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  background: linear-gradient(150deg, #f8faff, #fbfcfe 70%);
+  border: 1px solid var(--trace-line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.ka-trace * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.ka-trace .ka-trace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #fff;
+  border-bottom: 1px solid #e6ebf3;
+}
+.ka-trace .ka-trace-badge {
+  color: #2858bc;
+  background: #eaf1ff;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+}
+.ka-trace .ka-trace-position {
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px 0;
+}
+.ka-trace .ka-trace-stage {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 1 auto;
+  width: auto;
+  min-height: 36px;
+  padding: 6px 11px;
+  margin: 0;
+  background: #fff;
+  border: 1px solid #dce4ef;
+  color: #52657f;
+  border-radius: 7px;
+  box-shadow: none;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.ka-trace .ka-trace-stage:hover {
+  border-color: #7296e9;
+  background: #f1f5ff;
+}
+.ka-trace .ka-trace-stage[aria-current='step'] {
+  background: var(--trace-blue);
+  border-color: var(--trace-blue);
+  color: #fff;
+  font-weight: 650;
+}
+.ka-trace .ka-trace-stage:focus-visible {
+  outline: 3px solid #e0a229;
+  outline-offset: 2px;
+}
+.ka-trace .ka-trace-stage:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+.ka-trace .ka-trace-canvas {
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+.ka-trace .ka-trace-section {
+  padding: 13px 15px;
+  background: #fff;
+  border: 1px solid #e0e6ef;
+  border-radius: 9px;
+}
+.ka-trace .ka-trace-label {
+  margin: 0 0 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  color: #50617b;
+  letter-spacing: 0.03em;
+}
+.ka-trace .ka-trace-control {
+  border-style: dashed;
+  background: #f5f8ff;
+}
+.ka-trace .ka-trace-traffic {
+  border-left: 3px solid #477ada;
+}
+.ka-trace .ka-trace-config {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+.ka-trace .ka-trace-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr));
+  gap: 9px;
+}
+.ka-trace .ka-trace-metric {
+  padding: 10px 12px;
+  background: #f7f9fc;
+  border: 1px solid #e8edf4;
+  border-radius: 7px;
+}
+.ka-trace .ka-trace-metric-label {
+  font-size: 12px;
+  color: var(--trace-muted);
+  display: block;
+}
+.ka-trace .ka-trace-metric-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.ka-trace .ka-trace-metric-value {
+  font-size: clamp(20px, 3vw, 28px);
+  font-weight: 670;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ka-trace .ka-trace-unit {
+  font-size: 12px;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-pair {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  border-bottom: 1px solid #eff2f7;
+}
+.ka-trace .ka-trace-pair:last-child {
+  border-bottom: 0;
+}
+.ka-trace .ka-trace-key {
+  font-size: 12px;
+  color: var(--trace-muted);
+  flex: 1 1 42%;
+}
+.ka-trace .ka-trace-value {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  flex: 1 1 50%;
+}
+.ka-trace .ka-trace-pods {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px;
+}
+.ka-trace .ka-trace-pod {
+  padding: 10px 12px;
+  border: 1px solid #d9e3f2;
+  border-radius: 8px;
+  background: #fbfdff;
+}
+.ka-trace .ka-trace-pod-name {
+  display: block;
+  color: #254f98;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+.ka-trace .ka-trace-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--trace-muted);
+  line-height: 1.65;
+}
+.ka-trace .ka-trace-note:first-child {
+  margin-top: 0;
+}
+.ka-trace .ka-trace-ok {
+  color: var(--trace-green);
+}
+.ka-trace .ka-trace-warn {
+  color: var(--trace-amber);
+}
+.ka-trace .ka-trace-note.ka-trace-warn {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff7e7;
+  border: 1px solid #f1dfb7;
+}
+.ka-trace .ka-trace-request {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid #e8edf5;
+}
+.ka-trace .ka-trace-request:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.ka-trace .ka-trace-request-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ka-trace .ka-trace-rc {
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+}
+.ka-trace .ka-trace-body {
+  display: block;
+  grid-column: 1/-1;
+  color: #243853;
+  font:
+    13px ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+}
+.ka-trace .ka-trace-muted {
+  color: var(--trace-muted);
+  font-size: 11px;
+  grid-column: 1/-1;
+}
+.ka-trace .ka-trace-flow {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ka-trace .ka-trace-chip {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  flex: 1 1 100px;
+  padding: 12px 10px;
+  background: #f4f7fc;
+  border: 1px solid #dce5f1;
+  border-radius: 8px;
+}
+.ka-trace .ka-trace-chip-label {
+  font-size: 14px;
+  font-weight: 650;
+}
+.ka-trace .ka-trace-chip-value {
+  font-size: 12px;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-chip.ka-trace-warn {
+  background: #fff8eb;
+  border-color: #ead6ae;
+}
+.ka-trace .ka-trace-chip.ka-trace-ok {
+  background: #f1faf5;
+  border-color: #cce4d7;
+}
+.ka-trace .ka-trace-arrow {
+  align-self: center;
+  color: #7e91ad;
+  font-size: 18px;
+  padding: 0 1px;
+}
+.ka-trace .ka-trace-budget {
+  height: 24px;
+  background: repeating-linear-gradient(
+    90deg,
+    #edf1f7 0,
+    #edf1f7 calc(10% - 1px),
+    #d8e1ee calc(10% - 1px),
+    #d8e1ee 10%
+  );
+  border-radius: 5px;
+  overflow: hidden;
+  margin-bottom: 10px;
+  border: 1px solid #dbe4f1;
+}
+.ka-trace .ka-trace-budget-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #235bd7, #6994ec);
+}
+.ka-trace .ka-trace-cpu-row {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) 120px;
+  align-items: center;
+  gap: 7px 10px;
+  padding: 10px 8px;
+  border-radius: 6px;
+}
+.ka-trace .ka-trace-cpu-row + .ka-trace-cpu-row {
+  border-top: 1px solid #edf1f6;
+}
+.ka-trace .ka-trace-current {
+  background: #f0f5ff;
+}
+.ka-trace .ka-trace-round {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ka-trace .ka-trace-time-track {
+  height: 9px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #e6edf8;
+}
+.ka-trace .ka-trace-time-fill {
+  height: 100%;
+  display: block;
+  background: #527edf;
+  border-radius: 3px;
+}
+.ka-trace .ka-trace-cpu-value {
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ka-trace .ka-trace-cpu-detail {
+  grid-column: 2/-1;
+  font-size: 11px;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-layers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+.ka-trace .ka-trace-layer {
+  padding: 12px;
+  background: #f7f9fd;
+  border: 1px solid #dce5f1;
+  border-radius: 8px;
+  border-top: 3px solid #a6badb;
+}
+.ka-trace .ka-trace-layer:last-child {
+  border-top-color: #4777d9;
+  background: #f1f6ff;
+}
+.ka-trace .ka-trace-layer-name {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  margin: 0 0 8px;
+}
+.ka-trace .ka-trace-layer .ka-trace-pair {
+  display: block;
+}
+.ka-trace .ka-trace-layer .ka-trace-key,
+.ka-trace .ka-trace-layer .ka-trace-value {
+  display: block;
+  text-align: left;
+  white-space: pre-wrap;
+}
+.ka-trace .ka-trace-counter {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    12px/1.75 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  padding: 4px 0;
+  color: #304b70;
+}
+.ka-trace .ka-trace-comparison {
+  padding: 10px 11px;
+}
+.ka-trace .ka-trace-comparison .ka-trace-label {
+  margin-bottom: 7px;
+}
+.ka-trace .ka-trace-matrix {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  margin: 0;
+}
+.ka-trace .ka-trace-matrix-caption {
+  caption-side: top;
+  text-align: left;
+  color: var(--trace-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 0 0 6px;
+}
+.ka-trace .ka-trace-matrix th,
+.ka-trace .ka-trace-matrix td {
+  padding: 5px 2px;
+  border: 0;
+  border-bottom: 1px solid #e6edf6;
+  text-align: center;
+  font-weight: 400;
+  vertical-align: middle;
+  background: transparent;
+}
+.ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
+  width: 76px;
+  text-align: left;
+  color: var(--trace-muted);
+  font-size: 11px;
+  padding-right: 4px;
+}
+.ka-trace .ka-trace-matrix .ka-trace-matrix-current {
+  background: #eaf1ff;
+  color: #214c9c;
+}
+.ka-trace .ka-trace-matrix-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 19px;
+  flex-wrap: wrap;
+}
+.ka-trace .ka-trace-matrix-number {
+  font:
+    12px/1.4 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: nowrap;
+}
+.ka-trace .ka-trace-ticks {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+  line-height: 1;
+}
+.ka-trace .ka-trace-tick {
+  font-size: 8px;
+  line-height: 1;
+}
+.ka-trace .ka-trace-filled {
+  color: var(--trace-green);
+}
+.ka-trace .ka-trace-empty {
+  color: var(--trace-amber);
+}
+.ka-trace .ka-trace-unknown {
+  color: #7c8ca3;
+}
+.ka-trace .ka-trace-matrix .ka-trace-ok {
+  color: var(--trace-green);
+}
+.ka-trace .ka-trace-matrix .ka-trace-warn {
+  color: var(--trace-amber);
+}
+.ka-trace .ka-trace-matrix-step {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 3px;
+  margin: 0;
+  background: #f5f8fd;
+  border: 1px solid #d5e1f1;
+  color: #49617f;
+  border-radius: 6px;
+  box-shadow: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.ka-trace .ka-trace-matrix-step[aria-pressed='true'] {
+  color: white;
+  background: #245ce0;
+  border-color: #245ce0;
+}
+.ka-trace .ka-trace-matrix-step:focus-visible,
+.ka-trace .ka-trace-details-toggle:focus-visible {
+  outline: 3px solid #c28a22;
+  outline-offset: 2px;
+}
+.ka-trace .ka-trace-matrix-legend {
+  font-size: 11px;
+  line-height: 1.5;
+  margin-top: 6px;
+}
+.ka-trace .ka-trace-service-result {
+  padding: 0 10px;
+  background: #f5f9ff;
+  border-left: 3px solid #5a83d8;
+  border-radius: 5px;
+}
+.ka-trace .ka-trace-service-result .ka-trace-request {
+  padding: 7px 0;
+}
+.ka-trace .ka-trace-service-result .ka-trace-body {
+  font-size: 12px;
+}
+.ka-trace .ka-trace-details {
+  border-top: 1px solid #e0e8f3;
+}
+.ka-trace .ka-trace-details-toggle {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #3761aa;
+  cursor: pointer;
+  padding: 8px 1px;
+}
+.ka-trace .ka-trace-details-body {
+  padding: 4px 0 8px;
+}
+.ka-trace[data-kind='cpu'] .ka-trace-metric {
+  padding: 8px 10px;
+}
+.ka-trace[data-kind='service'] .ka-trace-canvas {
+  gap: 8px;
+}
+.ka-trace .ka-trace-resource-row {
+  padding: 9px 8px;
+  border-bottom: 1px solid #e4eaf3;
+  border-radius: 5px;
+}
+.ka-trace .ka-trace-resource-row:last-child {
+  border-bottom: 0;
+}
+.ka-trace .ka-trace-resource-phase {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+.ka-trace .ka-trace-count-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 38px;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0;
+}
+.ka-trace .ka-trace-count-name,
+.ka-trace .ka-trace-count-number {
+  font-size: 12px;
+  color: #52657f;
+}
+.ka-trace .ka-trace-count-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ka-trace .ka-trace-count-track {
+  background: #e8eef6;
+  border-radius: 3px;
+  height: 8px;
+  overflow: hidden;
+}
+.ka-trace .ka-trace-count-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+.ka-trace .ka-trace-count-fill.ka-trace-process {
+  background: #75859d;
+}
+.ka-trace .ka-trace-count-fill.ka-trace-task {
+  background: #4778dd;
+}
+.ka-trace .ka-trace-resource-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+}
+.ka-trace .ka-trace-resource-meta {
+  font-size: 11px;
+  color: var(--trace-muted);
+}
+.ka-trace .ka-trace-memory-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--trace-muted);
+  margin-bottom: 7px;
+}
+.ka-trace .ka-trace-anon-key:before,
+.ka-trace .ka-trace-file-key:before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: #4c7cdd;
+  margin-right: 5px;
+  border-radius: 2px;
+}
+.ka-trace .ka-trace-file-key:before {
+  background: #278d83;
+}
+.ka-trace .ka-trace-memory-track {
+  display: flex;
+  align-items: stretch;
+  height: 10px;
+  overflow: hidden;
+  background: #e8eef6;
+  border-radius: 3px;
+}
+.ka-trace .ka-trace-memory-segment.ka-trace-anon {
+  background: #4c7cdd;
+}
+.ka-trace .ka-trace-memory-segment.ka-trace-file {
+  background: #278d83;
+}
+.ka-trace .ka-trace-memory-categories {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 5px;
+}
+.ka-trace .ka-trace-memory-categories .ka-trace-pair {
+  display: block;
+  border: 0;
+  padding: 0;
+}
+.ka-trace .ka-trace-memory-categories .ka-trace-key,
+.ka-trace .ka-trace-memory-categories .ka-trace-value {
+  display: block;
+  text-align: left;
+  font-size: 11px;
+}
+.ka-trace .ka-trace-memory-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 5px;
+  border-top: 1px solid #e4eaf3;
+  padding-top: 4px;
+}
+.ka-trace .ka-trace-memory-total .ka-trace-key,
+.ka-trace .ka-trace-memory-total .ka-trace-value {
+  font-size: 11px;
+}
+.ka-trace .ka-trace-rollout-conditions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+}
+.ka-trace .ka-trace-rollout-condition {
+  border-left: 3px solid #87a7df;
+  background: #f1f6ff;
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+.ka-trace .ka-trace-rollout-condition.ka-trace-warn {
+  border-color: #c58b2d;
+  background: #fff7e8;
+}
+.ka-trace .ka-trace-condition-state {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+}
+.ka-trace .ka-trace-condition-reason {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font:
+    11px/1.6 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  margin-top: 2px;
+}
+.ka-trace .ka-trace-rollout-sets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 8px;
+}
+.ka-trace .ka-trace-rollout-set {
+  background: #f9fbfe;
+  border: 1px solid #dbe4f2;
+  border-radius: 7px;
+  padding: 9px 11px;
+}
+.ka-trace .ka-trace-rollout-cleanup {
+  margin-top: 10px;
+  border-top: 1px solid #dce5f1;
+  padding-top: 10px;
+}
+.ka-trace[data-kind='rollout'] .ka-trace-canvas {
+  gap: 8px;
+}
+@media (max-width: 520px) {
+  .ka-trace .ka-trace-head {
+    padding: 10px 12px;
+  }
+  .ka-trace .ka-trace-stages {
+    padding: 9px 10px 0;
+    gap: 5px;
+  }
+  .ka-trace .ka-trace-stage {
+    min-height: 38px;
+    padding: 6px 9px;
+  }
+  .ka-trace .ka-trace-canvas {
+    padding: 10px;
+    gap: 9px;
+  }
+  .ka-trace .ka-trace-section {
+    padding: 11px;
+  }
+  .ka-trace .ka-trace-layers {
+    grid-template-columns: 1fr;
+  }
+  .ka-trace .ka-trace-flow {
+    flex-direction: column;
+  }
+  .ka-trace .ka-trace-chip {
+    flex-basis: auto;
+    min-height: 58px;
+  }
+  .ka-trace .ka-trace-arrow {
+    transform: rotate(90deg);
+    line-height: 1;
+  }
+  .ka-trace .ka-trace-cpu-row {
+    grid-template-columns: 49px minmax(0, 1fr);
+    gap: 5px 8px;
+  }
+  .ka-trace .ka-trace-cpu-value {
+    grid-column: 2;
+    text-align: left;
+  }
+  .ka-trace .ka-trace-cpu-detail {
+    grid-column: 1/-1;
+  }
+  .ka-trace .ka-trace-request {
+    grid-template-columns: 1fr;
+  }
+  .ka-trace .ka-trace-value {
+    font-size: 12px;
+  }
+  .ka-trace .ka-trace-pair {
+    gap: 8px;
+  }
+  .ka-trace .ka-trace-note {
+    font-size: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ka-trace * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+@media (max-width: 520px) {
+  .ka-trace .ka-trace-matrix th.ka-trace-matrix-key {
+    width: 63px;
+    font-size: 10px;
+  }
+  .ka-trace .ka-trace-matrix-number {
+    font-size: 11px;
+  }
+  .ka-trace .ka-trace-matrix-cell {
+    gap: 2px;
+    flex-wrap: nowrap;
+  }
+  .ka-trace .ka-trace-tick {
+    font-size: 6px;
+  }
+  .ka-trace .ka-trace-matrix th,
+  .ka-trace .ka-trace-matrix td {
+    padding: 5px 1px;
+  }
+  .ka-trace .ka-trace-matrix-legend {
+    font-size: 10px;
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metric {
+    padding: 7px 5px;
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metric-value {
+    font-size: 14px;
+    letter-spacing: -0.4px;
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-metric-label {
+    font-size: 10px;
+  }
+  .ka-trace[data-kind='cpu'] .ka-trace-unit {
+    font-size: 10px;
+  }
+}
+.ka-trace .ka-trace-stack-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ka-trace .ka-trace-stack-stage {
+  appearance: none;
+  display: inline-flex;
+  width: auto;
+  min-height: 30px;
+  padding: 5px 8px;
+  margin: 0;
+  background: #f5f8fd;
+  border: 1px solid #dce5f1;
+  border-radius: 5px;
+  color: #526a8a;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.ka-trace .ka-trace-stack-stage[aria-current='step'] {
+  color: #fff;
+  border-color: #245ce0;
+  background: #245ce0;
+}
+.ka-trace .ka-trace-stack-stage:focus-visible {
+  outline: 3px solid #c28a22;
+  outline-offset: 2px;
+}
+.ka-trace .ka-trace-stack-limits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.ka-trace .ka-trace-stack-network {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) 58px minmax(0, 1fr);
+  gap: 8px;
+  align-items: stretch;
+}
+.ka-trace .ka-trace-stack-zone {
+  padding: 10px;
+  border: 1px dashed #9eb5d9;
+  background: #f3f7ff;
+  border-radius: 8px;
+}
+.ka-trace .ka-trace-stack-zone:last-child {
+  background: #f1f8f7;
+  border-color: #9ebfb8;
+}
+.ka-trace .ka-trace-stack-nodes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ka-trace .ka-trace-stack-node {
+  flex: 1 1 65px;
+  padding: 8px 5px;
+  border: 1px solid #cfdced;
+  border-radius: 5px;
+  background: #fff;
+  font:
+    11px/1.5 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  text-align: center;
+}
+.ka-trace .ka-trace-stack-node.ka-trace-port-down {
+  background: #fff3db;
+  color: #8b580c;
+  border-color: #d8ae61;
+}
+.ka-trace .ka-trace-stack-port-state {
+  display: block;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.ka-trace .ka-trace-stack-node-arrow {
+  color: #7087a7;
+  font-size: 16px;
+}
+.ka-trace .ka-trace-stack-veth {
+  align-self: center;
+  text-align: center;
+  color: #4d6d9b;
+}
+.ka-trace .ka-trace-stack-veth-arrow {
+  display: block;
+  font-size: 23px;
+  line-height: 1.4;
+}
+.ka-trace .ka-trace-stack-veth-label {
+  display: block;
+  font-size: 10px;
+}
+.ka-trace .ka-trace-stack-marker {
+  display: block;
+  font:
+    12px/1.6 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  color: #335988;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .ka-trace .ka-trace-stack-network {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .ka-trace .ka-trace-stack-node {
+    flex-basis: 55px;
+    font-size: 10px;
+    padding: 7px 3px;
+  }
+  .ka-trace .ka-trace-stack-nodes {
+    gap: 3px;
+  }
+  .ka-trace .ka-trace-stack-node-arrow {
+    font-size: 12px;
+  }
+  .ka-trace .ka-trace-stack-veth {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+  }
+  .ka-trace .ka-trace-stack-veth-arrow {
+    transform: rotate(90deg);
+  }
+  .ka-trace .ka-trace-stack-limits .ka-trace-metric {
+    padding: 7px 5px;
+  }
+  .ka-trace .ka-trace-stack-limits .ka-trace-metric-label,
+  .ka-trace .ka-trace-stack-limits .ka-trace-unit {
+    font-size: 10px;
+  }
+  .ka-trace .ka-trace-stack-limits .ka-trace-metric-value {
+    font-size: 18px;
+  }
+}

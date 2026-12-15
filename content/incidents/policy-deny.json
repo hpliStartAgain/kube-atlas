@@ -1,0 +1,298 @@
+{
+  "id": "policy-deny",
+  "order": 15,
+  "revision": 1,
+  "group": "incidents",
+  "title": "加购物车开始报错，redis 却在线",
+  "summary": "上午安全加固之后，cart 服务连不上 redis，加购物车接口返回 500。redis 本身健康，放行规则也写了。要找出被拦下的到底是哪一段流量。",
+  "symptom": "10:00 安全团队在 shop 命名空间启用了出口默认拒绝，并为 cart 访问 redis 单独加了放行策略。10:05 起加购物车接口大量 500，cart 日志反复出现 redis 连接失败。redis 的监控显示连接数下降、延迟正常。",
+  "impact": "加购物车成功率从 99.9% 降到 3% 左右，下单转化随之下跌。",
+  "level": "进阶",
+  "scene": "network",
+  "minutes": 20,
+  "tags": [
+    "NetworkPolicy",
+    "默认拒绝",
+    "出口策略",
+    "DNS",
+    "CoreDNS",
+    "i/o timeout",
+    "namespaceSelector"
+  ],
+  "nodes": [
+    "加购物车 API",
+    "cart Pod",
+    "出口策略",
+    "CoreDNS（kube-system）",
+    "redis（shop）"
+  ],
+  "topology": {
+    "zones": [
+      {
+        "label": "shop 命名空间",
+        "nodes": [
+          0,
+          1,
+          4
+        ]
+      },
+      {
+        "label": "节点数据面",
+        "nodes": [
+          2
+        ]
+      },
+      {
+        "label": "kube-system",
+        "nodes": [
+          3
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "to": 1,
+        "kind": "forward",
+        "label": "加购物车请求"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "kind": "forward",
+        "label": "DNS 查询 UDP 53"
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "kind": "forward",
+        "label": "无放行规则，默认拒绝"
+      },
+      {
+        "from": 1,
+        "to": 4,
+        "kind": "forward",
+        "label": "TCP 6379，已放行"
+      },
+      {
+        "from": 4,
+        "to": 1,
+        "kind": "return",
+        "label": "redis 响应"
+      },
+      {
+        "from": 3,
+        "to": 1,
+        "kind": "return",
+        "label": "DNS 应答（修复后）"
+      }
+    ]
+  },
+  "probes": [
+    {
+      "id": "app-logs",
+      "label": "查看 cart 最近的错误日志",
+      "command": "kubectl logs -n shop deploy/cart --since=5m | tail -n 2",
+      "before": "level=error msg=\"redis connect\" addr=redis.shop.svc.cluster.local:6379 err=\"dial tcp: lookup redis.shop.svc.cluster.local on 203.0.113.10:53: read udp 198.51.100.37:41822->203.0.113.10:53: i/o timeout\"\nlevel=error msg=\"add item failed\" sku=A-1001 err=\"redis unavailable\"",
+      "after": "level=info msg=\"redis connected\" addr=redis.shop.svc.cluster.local:6379 pool=16\nlevel=info msg=\"add item\" sku=A-1001 latency_ms=4",
+      "focus": 1,
+      "interpret": "失败发生在 lookup 阶段：cart 向 DNS 服务 203.0.113.10:53 发出 UDP 查询后超时，还没有走到 TCP 连接 redis 这一步。日志里写着「redis 连接失败」，真正失败的却是名字解析。修复后连接池建立，加购物车耗时 4 毫秒。"
+    },
+    {
+      "id": "netpol",
+      "label": "列出 shop 命名空间的网络策略",
+      "command": "kubectl get networkpolicy -n shop",
+      "before": "NAME                  POD-SELECTOR   AGE\nallow-cart-to-redis   app=cart       47m\ndefault-deny-egress   <none>         47m",
+      "after": "NAME                  POD-SELECTOR   AGE\nallow-cart-to-redis   app=cart       53m\nallow-dns-egress      <none>         2m\ndefault-deny-egress   <none>         53m",
+      "focus": 2,
+      "interpret": "default-deny-egress 选中命名空间内全部 Pod，只声明 Egress 类型、不含任何规则，意味着所有出口流量默认拒绝，只有其他策略明确放行的才能通过。修复后多出一条覆盖全部 Pod 的 DNS 放行策略。"
+    },
+    {
+      "id": "policy",
+      "label": "查看 cart 的放行策略内容",
+      "command": "kubectl describe networkpolicy allow-cart-to-redis -n shop",
+      "before": "Name:         allow-cart-to-redis\nNamespace:    shop\nCreated on:   2026-12-15 10:02:41 +0800 CST\nLabels:       <none>\nAnnotations:  <none>\nSpec:\n  PodSelector:     app=cart\n  Not affecting ingress traffic\n  Allowing egress traffic:\n    To Port: 6379/TCP\n    To:\n      PodSelector: app=redis\n  Policy Types: Egress",
+      "after": "Name:         allow-cart-to-redis\nNamespace:    shop\nCreated on:   2026-12-15 10:02:41 +0800 CST\nLabels:       <none>\nAnnotations:  <none>\nSpec:\n  PodSelector:     app=cart\n  Not affecting ingress traffic\n  Allowing egress traffic:\n    To Port: 6379/TCP\n    To:\n      PodSelector: app=redis\n  Policy Types: Egress",
+      "focus": 2,
+      "interpret": "这条策略只放行 cart 到 app=redis 的 TCP 6379。NetworkPolicy 的规则是叠加放行：Pod 被某条出口策略选中后，只有所有策略的放行规则之和能出去。这里没有任何规则放行到 kube-system 的 53 端口。策略本身没有改动，修复前后一致。"
+    },
+    {
+      "id": "dns",
+      "label": "分别从 cart 和其他命名空间解析 redis",
+      "command": "kubectl exec -n shop deploy/cart -- nslookup -timeout=2 redis.shop.svc.cluster.local; kubectl exec -n tools deploy/toolbox -- nslookup -timeout=2 redis.shop.svc.cluster.local",
+      "before": ";; connection timed out; no servers could be reached\n\ncommand terminated with exit code 1\nServer:\t\t203.0.113.10\nAddress:\t203.0.113.10:53\n\nName:\tredis.shop.svc.cluster.local\nAddress: 203.0.113.57",
+      "after": "Server:\t\t203.0.113.10\nAddress:\t203.0.113.10:53\n\nName:\tredis.shop.svc.cluster.local\nAddress: 203.0.113.57\n\nServer:\t\t203.0.113.10\nAddress:\t203.0.113.10:53\n\nName:\tredis.shop.svc.cluster.local\nAddress: 203.0.113.57",
+      "focus": 3,
+      "interpret": "同一个名字，从 tools 命名空间解析正常，从 cart 超时。CoreDNS 在工作，差别在发出查询的一侧：shop 命名空间的出口策略。修复后两边都能解析。"
+    },
+    {
+      "id": "direct",
+      "label": "从 cart 直接连接 redis Pod 的 6379",
+      "command": "kubectl exec -n shop deploy/cart -- nc -zv -w 2 198.51.100.84 6379",
+      "before": "198.51.100.84 (198.51.100.84:6379) open",
+      "after": "198.51.100.84 (198.51.100.84:6379) open",
+      "focus": 4,
+      "interpret": "绕开名字、直接用 redis Pod 的地址，6379 端口可以建立连接，说明 allow-cart-to-redis 生效、redis 正常监听。这一项在修复前后一致，用来排除「放行规则写错」和「redis 不可用」。"
+    },
+    {
+      "id": "business",
+      "label": "调用一次加购物车接口",
+      "command": "curl -s -o /dev/null -w '%{http_code} %{time_total}\\n' -X POST https://shop.atlas.example/api/cart/items -H 'Content-Type: application/json' -d '{\"sku\":\"A-1001\",\"qty\":1}'",
+      "before": "500 10.021",
+      "after": "200 0.087",
+      "focus": 0,
+      "interpret": "修复前请求在 cart 的 10 秒 redis 超时后返回 500。修复后 87 毫秒返回 200，这是业务层复验。"
+    }
+  ],
+  "hypotheses": [
+    {
+      "label": "redis 放行规则写错了",
+      "correct": false,
+      "reason": "推翻依据：从 cart 直接连接 redis Pod 的 6379 可以建立连接，日志中的失败发生在名字解析阶段。何时再考虑：直接用 Pod 地址连接 6379 也超时，或策略的 podSelector 与 redis 的标签不一致。"
+    },
+    {
+      "label": "默认拒绝出口挡住了 DNS 查询",
+      "correct": true,
+      "reason": "default-deny-egress 让 shop 的所有 Pod 只能访问被明确放行的目标，而唯一的放行规则只覆盖 redis 的 6379。cart 到 CoreDNS 的 53 端口没有放行，名字解析超时，日志表现为 redis 连接失败。"
+    },
+    {
+      "label": "CoreDNS 出现故障",
+      "correct": false,
+      "reason": "推翻依据：从 tools 命名空间解析同一个名字正常，只有 shop 命名空间的 Pod 超时。何时再考虑：所有命名空间都解析失败，或 CoreDNS Pod 不就绪、日志中有大量错误。"
+    },
+    {
+      "label": "redis 连接数打满，拒绝新连接",
+      "correct": false,
+      "reason": "推翻依据：失败发生在 DNS 查询阶段，还没有连到 redis；redis 的延迟正常、连接数反而下降。何时再考虑：连接已建立但命令超时，或 redis 报告 max number of clients reached。"
+    }
+  ],
+  "fixes": [
+    {
+      "label": "删除默认拒绝出口策略",
+      "command": "kubectl -n shop delete networkpolicy default-deny-egress",
+      "correct": false,
+      "reason": "业务会立刻恢复，但撤掉了安全团队要求的出口控制，shop 的 Pod 重新可以访问任意目标。何时适用：默认拒绝是误操作，并且安全负责人同意先回退、补齐规则后再启用。"
+    },
+    {
+      "label": "放行到 CoreDNS 的 53 端口",
+      "command": "kubectl apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: allow-dns-egress\n  namespace: shop\nspec:\n  podSelector: {}\n  policyTypes: [\"Egress\"]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels:\n          kubernetes.io/metadata.name: kube-system\n      podSelector:\n        matchLabels:\n          k8s-app: kube-dns\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\nEOF",
+      "correct": true,
+      "reason": "保留默认拒绝，只补上命名空间内所有 Pod 都需要的 DNS 出口：目标限定为 kube-system 中带 k8s-app=kube-dns 标签的 Pod，同时放行 UDP 与 TCP，覆盖应答被截断后改用 TCP 的情况。改完复查 cart 的解析、日志与加购物车接口。"
+    },
+    {
+      "label": "把 redis 地址改成 Pod IP",
+      "command": "kubectl -n shop set env deployment/cart REDIS_ADDR=198.51.100.84:6379",
+      "correct": false,
+      "reason": "绕开了 DNS，但 Pod 重建后地址会变；cart 访问的其他名字仍然解析失败，问题只是被推迟。何时适用：只在排查时临时验证直连路径，验证后应改回 Service 名字。"
+    },
+    {
+      "label": "重启 CoreDNS",
+      "command": "kubectl -n kube-system rollout restart deployment/coredns",
+      "correct": false,
+      "reason": "CoreDNS 工作正常，重启不会改变 shop 命名空间的出口策略，cart 的查询仍会被拦下；重启期间还会影响全集群的解析。何时适用：所有命名空间都解析失败，且 CoreDNS 自身报错或不就绪。"
+    }
+  ],
+  "required": [
+    "app-logs",
+    "dns",
+    "direct"
+  ],
+  "verify": [
+    "dns",
+    "netpol",
+    "business"
+  ],
+  "debrief": {
+    "cause": "安全加固在 shop 命名空间加了出口默认拒绝策略，同时只为 cart 放行了到 redis 的 TCP 6379。cart 通过 Service 名字访问 redis，需要先向 CoreDNS 发出 UDP 53 查询，这段流量没有放行规则，被默认拒绝。名字解析超时，cart 日志表现为 redis 连接失败。",
+    "mechanism": "NetworkPolicy 按 Pod 选择：一个 Pod 被任何一条 Egress 类型的策略选中后，它的出口流量只允许所有相关策略放行规则的并集。只声明类型、不含规则的策略即默认拒绝。策略由支持 NetworkPolicy 的网络插件在节点数据面实施，被拒绝的包通常直接丢弃，所以客户端看到的是超时而不是拒绝。",
+    "prevention": "启用出口默认拒绝时，把 DNS 放行作为同一变更的一部分；在预发环境用解析、直连、业务请求三类检查验证策略；为解析超时和 NetworkPolicy 丢包设置可观测指标。",
+    "boundary": "若直接用 Pod 地址连接 redis 也失败，问题在 redis 放行规则或 redis 本身；若所有命名空间都解析失败，问题在 CoreDNS。集群使用 NodeLocal DNSCache 时，Pod 的 DNS 目标是节点上的链路本地地址，按 Pod 选择的放行规则不一定匹配，需要改用 ipBlock 或按插件文档处理。网络插件不支持 NetworkPolicy 时，策略会被静默忽略，不会出现本案现象。"
+  },
+  "lab": {
+    "requires": "支持 NetworkPolicy 的一次性测试集群（例如安装了 Calico 或 Cilium 的 kind），集群 DNS 的 Pod 带 k8s-app=kube-dns 标签。两条策略都只在本次新建的命名空间内生效，不影响其他命名空间。开始前用 kubectl config current-context 确认目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建；名字已被占用时创建会失败，此时停止实验，不复用已有命名空间。所有命令在同一个终端中依次执行，以保留 RUN 与 NS 变量。",
+    "commands": [
+      "kubectl config current-context && kubectl get nodes -o wide",
+      "kubectl -n kube-system get pods -l k8s-app=kube-dns -o name",
+      "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-netpol-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",
+      "kubectl -n \"$NS\" run client --image=busybox:1.36.1 --restart=Never -- sleep 3600 && kubectl -n \"$NS\" wait --for=condition=Ready pod/client --timeout=60s",
+      "kubectl -n \"$NS\" exec client -- nslookup -timeout=2 kubernetes.default.svc.cluster.local",
+      "printf '%s' '{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"default-deny-egress\"},\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Egress\"]}}' | kubectl apply -n \"$NS\" -f - && sleep 5 && kubectl -n \"$NS\" exec client -- nslookup -timeout=2 kubernetes.default.svc.cluster.local",
+      "printf '%s' '{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"allow-dns-egress\"},\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Egress\"],\"egress\":[{\"to\":[{\"namespaceSelector\":{\"matchLabels\":{\"kubernetes.io/metadata.name\":\"kube-system\"}},\"podSelector\":{\"matchLabels\":{\"k8s-app\":\"kube-dns\"}}}],\"ports\":[{\"protocol\":\"UDP\",\"port\":53},{\"protocol\":\"TCP\",\"port\":53}]}]}}' | kubectl apply -n \"$NS\" -f - && sleep 5 && kubectl -n \"$NS\" exec client -- nslookup -timeout=2 kubernetes.default.svc.cluster.local"
+    ],
+    "expect": "第 2 条至少列出一个 DNS Pod。第一次解析成功；加上默认拒绝后解析超时；再加上 DNS 放行后恢复。如果第二次解析仍然成功，说明当前网络插件没有实施 NetworkPolicy，这也是一个需要记住的结果。",
+    "cleanup": "在同一终端执行：test \"$(kubectl get namespace \"$NS\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NS\" --wait=true；随后 kubectl get namespace \"$NS\" 应返回 NotFound。清理只在运行编号标签与 $RUN 一致时删除；标签不一致、变量丢失，或第一步创建命名空间就失败时，不执行删除，直接结束。两条 NetworkPolicy 随命名空间一并删除。"
+  },
+  "source": {
+    "kind": "教学推演",
+    "note": "本案的服务、地址、日志与命令输出为教学推演，不是实测样本。被拒绝流量表现为超时还是拒绝，取决于网络插件的实现；本案按常见的丢包行为推演。NetworkPolicy 的选择与叠加语义以 Kubernetes 文档为准。实验命令未经课程作者在主机或集群上执行，属于未实测步骤；预期结果按官方文档与机制推演，实际输出以读者环境为准。",
+    "links": [
+      {
+        "title": "Kubernetes 文档：Network Policies",
+        "url": "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
+      },
+      {
+        "title": "Kubernetes 文档：DNS for Services and Pods",
+        "url": "https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/"
+      },
+      {
+        "title": "Kubernetes 文档：Well-Known Labels, Annotations and Taints（kubernetes.io/metadata.name）",
+        "url": "https://kubernetes.io/docs/reference/labels-annotations-taints/"
+      }
+    ]
+  },
+  "related": [
+    "network-policy",
+    "dns-path",
+    "service-path",
+    "dns-delay"
+  ],
+  "contrast": {
+    "question": "名字解析成功就表示后端端口可达吗？",
+    "fixed": "插件实施出口默认拒绝，目标服务健康且入口放行。DNS 直达 CoreDNS，放行包含 UDP 与 TCP 53。不含节点本机缓存，按解析后再连后端的顺序观察。",
+    "axes": [
+      {
+        "label": "DNS 出口",
+        "choices": [
+          "放行",
+          "未放行"
+        ]
+      },
+      {
+        "label": "后端 TCP 出口",
+        "choices": [
+          "放行",
+          "未放行"
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "signal": "可解析，后端 TCP 可建立",
+        "why": "两个目标分别有放行规则，名字与连接两阶段都可通过。TCP 可建立仍不能代替应用命令或用户请求验证。",
+        "check": "分别核对解析响应、后端连接记录与业务响应，确认来自同一源 Pod。"
+      },
+      {
+        "signal": "可解析，后端连接超时",
+        "why": "DNS 放行不包含后端端口，解析成功后仍可在 TCP 阶段被丢弃。不能把连接阶段的失败归给解析器。",
+        "check": "核对日志中解析完成时刻、目标地址端口与该 Pod 的出口规则并集。"
+      },
+      {
+        "signal": "解析超时，直连路径可通过",
+        "why": "后端端口放行不会隐含放行 DNS。使用名称时先在解析阶段等待，直接地址的观测可独立说明后端通路。",
+        "check": "比较同源 Pod 的解析记录与直接地址连接记录，并核对 DNS 目标选择条件。"
+      },
+      {
+        "signal": "解析先超时，后端也未获放行",
+        "why": "前置解析失败会遮住后续 TCP 尝试。即使放开 DNS，后端出口规则仍需核对，不能将一次修复推为全程恢复。",
+        "check": "分别读取 DNS 与后端端口的策略选择结果，再用分阶段记录验证两段路径。"
+      }
+    ],
+    "cues": [
+      "业务错误对应哪个阶段",
+      "解析与连接各自如何记录",
+      "选中哪些来源与目的",
+      "名称查询使用哪种传输",
+      "比较地址与端口的观测"
+    ]
+  }
+}

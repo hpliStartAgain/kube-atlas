@@ -1,0 +1,156 @@
+{
+  "id": "oci-bundle",
+  "order": 1,
+  "revision": 1,
+  "group": "runtime",
+  "title": "怎样组装一个 OCI Bundle？",
+  "summary": "把静态程序、根目录、挂载、命名空间与资源配置装进同一份可解释的 bundle。",
+  "question": "只有一个可执行文件时，runc 还需要哪些材料，才能把它作为隔离进程启动？",
+  "minutes": 28,
+  "tags": [
+    "OCI",
+    "runc",
+    "rootfs",
+    "namespace",
+    "cgroup",
+    "config.json"
+  ],
+  "scene": "oci",
+  "nodes": [
+    "程序",
+    "rootfs",
+    "配置",
+    "内核",
+    "进程"
+  ],
+  "steps": [
+    {
+      "title": "准备程序",
+      "why": "先排除镜像下载、动态链接器和交互终端带来的变量。",
+      "command": "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
+      "output": "教学推演：rootfs/ 下只有 lab-init、proc/、dev/；静态程序不要求 /bin/sh。",
+      "explain": "容器执行的是 Linux 程序。rootfs 无须是一套完整发行版；但程序依赖的解释器、动态链接器和文件必须能从新根找到。把宿主 /bin/echo 直接复制进去，可能因 ELF 解释器缺失而报 ENOENT，即使文件本身存在。",
+      "focus": 0
+    },
+    {
+      "title": "写入配置",
+      "why": "把「运行什么」与「从哪里看文件」写成可审阅的字段。",
+      "command": "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
+      "output": "教学推演：ociVersion=1.2.0；root.path=rootfs；process.args=[\"/lab-init\"]；cwd=/；user=65534:65534。",
+      "explain": "root.path 相对 bundle 解释，process.args 的绝对路径在容器根内解释。OCI Runtime Specification 描述运行配置；OCI Image Specification 描述可分发的镜像，两者不能用文件名互换。这里没有镜像 manifest，也能运行。",
+      "focus": 2,
+      "predict": {
+        "prompt": "如果只把 root.path 改为 missing-rootfs，而 /lab-init 仍在原目录，会怎样？",
+        "choices": [
+          "仍能创建，在 start 时才解析 root.path",
+          "创建失败，根目录准备无法完成",
+          "沿用旧根，等程序访问文件时再报错"
+        ],
+        "answer": 1,
+        "reason": "root.path 指向运行时必须使用的目录，目录缺失会阻断创建。若目录存在但入口依赖缺失，则可能到 start 才失败；这两类证据应分开。"
+      }
+    },
+    {
+      "title": "拆开隔离项",
+      "why": "把进程视角、挂载视图与资源预算分别定位到字段。",
+      "command": "python3 - <<'READ'\nimport json,os,pathlib\nc=json.loads((pathlib.Path(os.environ[\"WORK\"])/\"bundle/config.json\").read_text())\nfor k in [\"namespaces\",\"cgroupsPath\",\"resources\"]: print(k,c[\"linux\"][k])\nprint(\"mounts\",c[\"mounts\"])\nREAD",
+      "output": "教学推演：namespaces 包含 pid/mount/uts/ipc/network/cgroup；mounts 含 proc 与 tmpfs；memory.limit=134217728；pids.limit=32。",
+      "explain": "新 network namespace 初始不含可访问外部的业务接口；新 mount namespace 不自动提供正确 procfs；cgroup namespace 改变可见路径，资源限制由 resources 和实际层级决定。只读根目录外仍可有独立可写挂载，本例 /dev 是 tmpfs。",
+      "focus": 3
+    },
+    {
+      "title": "核对输入",
+      "why": "让语法错误、执行路径错误与隔离能力不足有不同检查入口。",
+      "command": "python3 -m json.tool \"$WORK/bundle/config.json\"\ntest -x \"$WORK/bundle/rootfs/lab-init\"\nfile \"$WORK/bundle/rootfs/lab-init\"",
+      "output": "教学推演：JSON 可解析；目标为 Linux amd64 静态可执行文件。",
+      "explain": "json.tool 只检查 JSON 语法。还要核对字段满足规范、文件可执行、架构匹配、内核允许 namespace 与 cgroup 操作。Seccomp 和 user namespace 未配置，不能由「有 namespace」推断适合运行不可信程序。",
+      "focus": 1
+    },
+    {
+      "title": "创建并读回",
+      "why": "检查配置是否真的转成运行对象和控制文件。",
+      "command": "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
+      "output": "实测节选：status=created；cpu.max=100000 100000；memory.max=134217728；pids.max=32。",
+      "explain": "本次受限脚本读回的是容器自身 cgroup。OCI memory.limit 使用字节，CPU quota/period 使用微秒。控制文件与配置相符是下层证据；程序此时尚未执行用户入口，不能把 created 当作业务成功。",
+      "focus": 3,
+      "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。"
+    },
+    {
+      "title": "启动并收尾",
+      "why": "同时确认程序行为、退出状态与资源回收。",
+      "command": "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo\nrunc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json",
+      "output": "实测节选：running → stopped；程序内 pid=1、ppid=0；CapEff=0；NoNewPrivs=1；Seccomp=0；delete 后独立 list=[]。",
+      "explain": "runc 启动同一宿主内核上的进程，没有启动客户内核。PID、权限与资源是不同维度。程序打印 exitCode=0 是应用输出，本记录没有独立 wait 退出码，完整退出诊断留到生命周期一课。",
+      "focus": 4,
+      "evidence": "2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。"
+    }
+  ],
+  "deep": [
+    {
+      "title": "配置怎样落到内核",
+      "body": "OCI Linux 配置的 namespaces、resources、mounts 分别驱动命名空间建立或加入、cgroup 资源应用以及挂载准备。runc v1.3.3 的 prepareRootfs 负责准备根目录和挂载，再由后续初始化路径完成切根等工作。字段不是一张「隔离已成功」证明；用 state 的宿主 PID 关联 /proc/<PID>/ns、mountinfo、cgroup，再读实际控制文件，才能逐项核对。namespace 的 path 为空表示新建；填写合法句柄路径表示加入既有空间，二者的共享关系不同。"
+    },
+    {
+      "title": "rootfs 的最小依赖",
+      "body": "execve 需要的不只是文件名。脚本的 shebang 指向解释器，动态 ELF 的 PT_INTERP 指向动态链接器，运行中还可能打开证书、时区或配置。本例把依赖压缩为可信静态 Go 程序与 procfs，便于辨认每个新增挂载的作用。root.readonly 只约束根挂载；bind、tmpfs 和可写卷有各自权限。网络、设备、能力集、Seccomp、用户映射与内核漏洞共同决定边界，实验成功只证明这份固定程序能运行。"
+    },
+    {
+      "title": "同一个文件，为什么先能改，后来只能读？",
+      "body": "在「复现与实测」打开联网容器综合实验。第 2 步中，控制进程通过合并目录写入 state/marker.txt。下层仍读到 base-marker，上层和合并视图都变成 copy-up-marker。先查哪一层变了，再看哪个进程有写权限。\n\n第 3 步，runc 用这份合并视图作为容器根目录。第 5 步，服务以 UID 65534 返回 copy-up-marker，同时报告 rootReadOnly=true。前一次写入发生在组装阶段，应用启动时看到的是只读根挂载。挂载的访问方式与层中是否已有数据，是两个独立问题。\n\n换个条件试想，如果在 /state 上又挂了一个空卷，应用将从哪里读取文件？路径查找会跨入这个挂载点。此时即使镜像和可写层中都能找到文件，应用也可能报告文件不存在。先核对实际挂载，再去检查构建产物。"
+    }
+  ],
+  "quiz": {
+    "prompt": "将程序改成动态链接 ELF 后，create 成功、start 报 no such file or directory，但 rootfs 中能看见该程序。下一项最有价值的检查是什么？",
+    "choices": [
+      "核对 ELF 架构与宿主架构是否相符",
+      "核对 mountinfo 中 procfs 的挂载视角",
+      "核对 PT_INTERP 与新根内的共享库",
+      "核对 cgroup 的 pids.current 与上限"
+    ],
+    "answer": 2,
+    "reason": "文件存在而 exec 报 ENOENT，优先核对动态加载器路径。架构错误通常提供不同 exec 错误，procfs 视角与 pids 限额也不能解释丢失的解释器。若出现 Exec format error 或 EAGAIN，再分别检查架构或任务限额。"
+  },
+  "lab": {
+    "requires": "可丢弃 Linux x86_64 虚拟机；root shell；Go、Python 3、runc 1.3.3；cgroup v2 根层已启用 cpu/memory/pids。先解压 Linux 实验包，确认 lab-init.go 为随附可信程序。以下为手工组装推演配方，完整受限实测由实验包固定脚本提供。缺依赖、控制器或独占环境即停止；不要调整在服役主机。",
+    "commands": [
+      "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
+      "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
+      "python3 -m json.tool \"$WORK/bundle/config.json\"",
+      "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
+      "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo",
+      "runc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json"
+    ],
+    "expect": "看见 config.json 与静态 rootfs 组成 bundle；created、running、stopped 分开出现。具体 PID、时序和编译器版本随环境变化；程序仅运行约 3 秒。",
+    "cleanup": "先确认 stopped，再精确 delete atlas-demo；独立 list 应为空。若异常只处理该 state root 下的 atlas-demo，确认对象归属后 kill，再 delete。检查本次 config.json 指向的自有 cgroup 为空且已移除，确认 WORK 内没有挂载，最后仅删除该 mktemp 目录；挂载或进程残留时保留目录排查。"
+  },
+  "source": {
+    "kind": "现场实测",
+    "note": "生命周期与资源读回来自公开 Linux 实测；手工目录、完整配方和缺依赖分支为教学推演。只有固定可信程序被执行；无 user namespace，Seccomp=0。",
+    "links": [
+      {
+        "title": "opencontainers/runtime-spec v1.2.1: bundle.md",
+        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/bundle.md"
+      },
+      {
+        "title": "opencontainers/runtime-spec v1.2.1: config.md",
+        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config.md"
+      },
+      {
+        "title": "opencontainers/runtime-spec v1.2.1: config-linux.md",
+        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config-linux.md"
+      },
+      {
+        "title": "opencontainers/runc v1.3.3: libcontainer/rootfs_linux.go",
+        "url": "https://raw.githubusercontent.com/opencontainers/runc/v1.3.3/libcontainer/rootfs_linux.go"
+      }
+    ],
+    "factDate": "2026-12-15",
+    "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
+  },
+  "related": [
+    "runc-life",
+    "root-switch",
+    "capabilities",
+    "cpu-quota"
+  ]
+}

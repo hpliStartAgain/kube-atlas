@@ -1,0 +1,271 @@
+{
+  "id": "network-policy",
+  "order": 11,
+  "revision": 1,
+  "group": "cluster",
+  "title": "网络策略",
+  "summary": "用默认拒绝与逐条放行实验理解 NetworkPolicy 的双向允许模型：连接需要源端 egress 与目的端 ingress 同时放行，DNS 出站不豁免，策略由 CNI 数据面执行。",
+  "question": "应用默认拒绝策略后，Pod 为什么连域名都解析不了？",
+  "minutes": 25,
+  "tags": [
+    "NetworkPolicy",
+    "egress",
+    "ingress",
+    "默认拒绝",
+    "DNS 出站",
+    "CNI",
+    "policyTypes",
+    "podSelector",
+    "namespaceSelector"
+  ],
+  "scene": "network",
+  "nodes": [
+    "客户端 Pod",
+    "客户端节点 CNI",
+    "API Server",
+    "后端 Pod",
+    "后端节点 CNI",
+    "CoreDNS"
+  ],
+  "topology": {
+    "zones": [
+      {
+        "label": "客户端节点",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "控制面",
+        "nodes": [
+          2
+        ]
+      },
+      {
+        "label": "后端节点",
+        "nodes": [
+          3,
+          4
+        ]
+      },
+      {
+        "label": "集群 DNS",
+        "nodes": [
+          5
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "from": 2,
+        "to": 1,
+        "kind": "control",
+        "label": "WATCH NetworkPolicy（客户端节点）"
+      },
+      {
+        "from": 2,
+        "to": 4,
+        "kind": "control",
+        "label": "WATCH NetworkPolicy（后端节点）"
+      },
+      {
+        "from": 0,
+        "to": 1,
+        "kind": "forward",
+        "label": "出站请求"
+      },
+      {
+        "from": 1,
+        "to": 4,
+        "kind": "forward",
+        "label": "跨节点转发"
+      },
+      {
+        "from": 4,
+        "to": 3,
+        "kind": "forward",
+        "label": "入站允许判定"
+      },
+      {
+        "from": 0,
+        "to": 5,
+        "kind": "forward",
+        "label": "DNS 查询（需 egress 放行）"
+      },
+      {
+        "from": 3,
+        "to": 0,
+        "kind": "return",
+        "label": "应答（策略隐含放行）"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "title": "基线：无策略时全部放行",
+      "why": "NetworkPolicy 默认不隔离任何 Pod。先确认基线连通，后续拒绝才能归因到策略。",
+      "command": "kubectl create namespace atlas-policy\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/\nkubectl -n atlas-policy exec client -- nslookup web",
+      "output": "atlas-web\nweb.atlas-policy.svc.cluster.local 解析到 ClusterIP\n（教学推演样例；需先按 lab 创建 web 与 client）",
+      "explain": "没有任何 NetworkPolicy 选中 Pod 时，ingress 与 egress 都非隔离，所有连接允许。这一步也验证 CNI 数据面基本连通。输出为教学推演样例。",
+      "focus": 0
+    },
+    {
+      "title": "对客户端应用空 egress 默认拒绝",
+      "why": "空 egress 规则是最小拒绝实验，能同时暴露业务与 DNS 的出站依赖。",
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-deny-egress\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress: []\nEOF\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/ ; echo rc=$?\nkubectl -n atlas-policy exec client -- nslookup web",
+      "output": "wget rc 非 0（超时）\nnslookup 超时或失败\n（教学推演样例）",
+      "explain": "策略选中 client 且 policyTypes 含 Egress，egress 为空列表表示拒绝全部出站。DNS 查询也是出站连接，同样被拒绝——集群 DNS 不豁免。这解释了『应用默认拒绝后连域名都解析不了』。输出为教学推演样例。",
+      "focus": 1,
+      "predict": {
+        "prompt": "给客户端应用 policyTypes=[Egress]、egress=[] 的策略后，先预测 DNS 查询会怎样？",
+        "choices": [
+          "同样被拒绝，DNS 也是出站连接",
+          "不受影响，DNS 属于系统服务自动放行",
+          "只有 TCP 被拒绝，UDP 查询仍可用",
+          "只有跨命名空间的查询被拒绝"
+        ],
+        "answer": 0,
+        "reason": "egress 空列表拒绝所有出站，DNS 的 UDP/TCP 53 不例外；官方文档明确提示默认拒绝 egress 会阻断 DNS，需要单独放行。如何区分其他选项：B 不存在系统服务豁免，放行必须显式写规则；C 协议区分只在规则里显式声明时存在，空规则不分协议；D 命名空间区分同样来自规则，空规则拒绝所有目的。验证方法是放行 DNS 前后各测一次 nslookup。"
+      }
+    },
+    {
+      "title": "单独放行 DNS 出站",
+      "why": "把 DNS 与业务分开放行，证明两者是独立的出站条件。",
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-dns\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels: {kubernetes.io/metadata.name: kube-system}\n      podSelector:\n        matchLabels: {k8s-app: kube-dns}\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\nEOF\nkubectl -n atlas-policy exec client -- nslookup web\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/ ; echo rc=$?",
+      "output": "nslookup 成功解析\nwget 仍超时\n（教学推演样例）",
+      "explain": "多条策略的允许规则取并集：DNS 放行后解析恢复，但到后端的出站仍未允许，业务请求继续失败。namespaceSelector 与 podSelector 写在同一个 to 项里是 AND（kube-system 命名空间里带 kube-dns 标签的 Pod），分开写在不同项则是 OR。输出为教学推演样例。",
+      "focus": 5
+    },
+    {
+      "title": "双向放行客户端到后端",
+      "why": "一条连接需要源端 egress 与目的端 ingress 同时允许。只放一边仍然不通。",
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-web\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - podSelector:\n        matchLabels: {app: web}\n    ports: [{protocol: TCP, port: 8080}]\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-allow-client\nspec:\n  podSelector:\n    matchLabels: {app: web}\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels: {app: client}\n    ports: [{protocol: TCP, port: 8080}]\nEOF\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/",
+      "output": "atlas-web\n（教学推演样例）",
+      "explain": "客户端 egress 允许到 app=web 的 8080，后端 ingress 允许来自 app=client 的 8080，连接恢复。应答流量由已允许连接隐含放行，不需要反向规则。注意目标是 Pod 端口 8080：经 Service 访问时策略作用于 Pod 端点，端口按 targetPort 理解。输出为教学推演样例。",
+      "focus": 3
+    },
+    {
+      "title": "确认 CNI 是否执行策略",
+      "why": "NetworkPolicy 是 API 对象，执行在 CNI 数据面。不支持的 CNI 上策略创建成功却不生效。",
+      "command": "kubectl -n kube-system get pods\nkubectl -n atlas-policy get networkpolicy",
+      "output": "（教学推演样例：Calico/Cilium 等支持策略的 CNI 组件可见；策略对象存在）",
+      "explain": "策略由 CNI 插件（如 Calico、Cilium）WATCH 并在数据面执行；仅创建对象不代表生效。验证方法就是本课的拒绝实验：空 egress 若没有阻断流量，说明当前 CNI 不执行 NetworkPolicy，应记录该分支不支持而不是继续归因到规则。hostNetwork Pod 与节点流量的策略语义也有实现差异。本步为教学推演。",
+      "focus": 4
+    }
+  ],
+  "deep": [
+    {
+      "title": "双向允许模型：隔离、并集与选择器组合",
+      "body": "NetworkPolicy 的默认状态是非隔离：没有任何策略选中 Pod 时，ingress 与 egress 全部允许。一旦某策略选中 Pod 且 policyTypes 含某方向，该方向变为隔离，只允许所有适用策略在该方向规则的并集；策略之间没有优先级，也没有显式 deny，拒绝来自『隔离后不在允许并集内』。\n\nfrom/to 的每个项可组合 podSelector、namespaceSelector 与 ipBlock：同一项内是 AND（如某命名空间里带某标签的 Pod），不同项之间是 OR；空 podSelector {} 选中本命名空间全部 Pod，ipBlock 可带 except 排除子网。连接成立需要源 Pod 的 egress 允许且目的 Pod 的 ingress 允许（任一方向非隔离时该方向视为允许），应答流量隐含放行。端口可写数字或命名端口。\n\n常见反例：以为 ingress 策略会限制出站；以为 deny 规则优先（实际是允许并集）；把 namespaceSelector 与 podSelector 拆成两项误以为 AND；经 Service 访问时按 Service port 而非 targetPort 写端口。本课实验逐步验证了 DNS 不豁免、并集生效与双向条件。"
+    },
+    {
+      "title": "CNI 执行边界与 DNS 出站依赖",
+      "body": "NetworkPolicy 对象由 API Server 存储，执行完全依赖 CNI 数据面：Calico、Cilium 等实现会 WATCH 策略并下发到节点 datapath；不支持 NetworkPolicy 的 CNI 上对象创建成功但流量不受影响，因此『策略存在』不等于『策略生效』，要用拒绝实验验证执行。\n\n默认拒绝 egress 会同时阻断 DNS，官方文档明确要求单独放行集群 DNS：典型规则是 namespaceSelector 匹配 kube-system 加 podSelector 匹配 k8s-app=kube-dns，端口 53 的 UDP 与 TCP 都放行。部署 NodeLocal DNS 时查询目的变成节点链路本地地址，放行规则要按实际 DNS 架构调整。\n\n排障顺序：先确认 CNI 支持并执行（拒绝实验），再核对 podSelector 是否真的选中目标 Pod（标签拼写），再核对 policyTypes 与方向，最后核对 from/to 与端口；用逐条放行而不是删除全部策略来定位，删除策略会扩大暴露面且丢失证据。hostNetwork Pod、节点自身流量与不同 CNI 的实现差异要单独确认，不能把某一 CNI 的行为推广为通用语义。"
+    }
+  ],
+  "quiz": {
+    "prompt": "客户端能解析域名，但 wget 后端超时。后端 ingress 策略写明允许 from app=client，客户端 egress 策略写明允许 to app=web。最有区分度的检查是什么？",
+    "choices": [
+      "重启 CoreDNS 刷新解析缓存与连接",
+      "修改后端 Service 的 targetPort",
+      "删除全部 NetworkPolicy 后重试",
+      "核对 selector 与标签及 CNI 执行"
+    ],
+    "answer": 3,
+    "reason": "解析正常说明 DNS 出站已放行，超时集中在业务连接；策略文本存在不代表生效，先核对 podSelector 与 Pod 实际标签是否一致（app=client/app=web 拼写）、policyTypes 方向是否齐全，再用拒绝实验确认 CNI 执行。其他选项何时再考虑：重启 CoreDNS 适用于解析失败，本题解析正常；改 targetPort 适用于端点端口映射错误，症状通常是连接拒绝而非策略超时，且要先有端点证据；删除全部策略会扩大暴露面并丢失现场，只有确认策略对象本身损坏且在维护窗口时才考虑。"
+  },
+  "lab": {
+    "requires": "可丢弃测试集群与 kubectl 权限，CNI 必须支持 NetworkPolicy（Calico/Cilium 等）；允许创建临时 Namespace atlas-policy 及其中 Pod/NetworkPolicy；节点缓存 busybox:1.36.1 或等价镜像。停止条件：Namespace 非本课所有、空 egress 未阻断流量（CNI 不执行策略，记录不支持分支）、镜像不可用或 65 秒未 Ready 时停止并清理。",
+    "commands": [
+      "kubectl create namespace atlas-policy",
+      "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: web\n  labels: {app: web}\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"printf '%s\\n' atlas-web > /work/index.html; exec httpd -f -p 8080 -h /work\"]\n    ports: [{containerPort: 8080}]\n    volumeMounts: [{name: work, mountPath: /work}]\n  volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]\n---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: client\n  labels: {app: client}\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 3600\"]\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\nspec:\n  selector: {app: web}\n  ports: [{port: 80, targetPort: 8080}]\nEOF",
+      "kubectl -n atlas-policy wait --for=condition=Ready pod/web pod/client --timeout=65s",
+      "kubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/",
+      "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-deny-egress\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress: []\nEOF",
+      "kubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/ ; echo rc=$?",
+      "kubectl -n atlas-policy exec client -- nslookup web",
+      "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-dns\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels: {kubernetes.io/metadata.name: kube-system}\n      podSelector:\n        matchLabels: {k8s-app: kube-dns}\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\nEOF",
+      "kubectl -n atlas-policy exec client -- nslookup web",
+      "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-web\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - podSelector:\n        matchLabels: {app: web}\n    ports: [{protocol: TCP, port: 8080}]\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-allow-client\nspec:\n  podSelector:\n    matchLabels: {app: web}\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels: {app: client}\n    ports: [{protocol: TCP, port: 8080}]\nEOF",
+      "kubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/"
+    ],
+    "expect": "基线连通；空 egress 后业务与 DNS 都失败；放行 DNS 后解析恢复而业务仍失败；双向放行后业务恢复。若空 egress 未阻断流量，说明 CNI 不执行策略，记录不支持分支并停止归因。",
+    "cleanup": "kubectl delete namespace atlas-policy --wait=true，再 kubectl get namespace atlas-policy --ignore-not-found 确认为空。只删除本课 Namespace；不修改 kube-system 的 DNS 组件或全局策略。"
+  },
+  "source": {
+    "kind": "教学推演",
+    "note": "本课命令输出（连通结果、解析结果）为教学推演样例，未在真实集群执行；默认非隔离、方向隔离、允许并集、DNS 不豁免与选择器组合语义依据官方 NetworkPolicy 文档。配套现场实验未覆盖 NetworkPolicy，完整验证依赖支持策略的 CNI，lab 已给出不支持分支的判定方法。",
+    "links": [
+      {
+        "title": "Kubernetes 文档：网络策略",
+        "url": "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
+      },
+      {
+        "title": "Kubernetes 文档：Service",
+        "url": "https://kubernetes.io/docs/concepts/services-networking/service/"
+      },
+      {
+        "title": "Kubernetes 文档：NodeLocal DNS 缓存",
+        "url": "https://kubernetes.io/docs/tasks/administer-cluster/nodelocaldns/"
+      }
+    ]
+  },
+  "related": [
+    "policy-deny",
+    "service-path",
+    "dns-path",
+    "cni-ipam",
+    "vxlan-mtu"
+  ],
+  "contrast": {
+    "question": "连接失败，只检查源端出站够吗？",
+    "fixed": "CNI 已确认执行策略，两端对应方向均已隔离。比较到健康 Pod IP 与监听端口的新 TCP 连接，无 DNS、Service 或节点流量差异。",
+    "axes": [
+      {
+        "label": "源端出站并集",
+        "choices": [
+          "包含此连接",
+          "不含此连接"
+        ]
+      },
+      {
+        "label": "目的端入站并集",
+        "choices": [
+          "包含此连接",
+          "不含此连接"
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "signal": "新连接建立并返回正文",
+        "why": "源端出站和目的端入站同时允许，符合双向允许条件。应答流量由该连接隐含放行。",
+        "check": "核对两端适用策略的标签、方向、端口与允许并集，再对照连接和正文记录。"
+      },
+      {
+        "signal": "源端允许，新连接仍失败",
+        "why": "目的端入站并集缺少允许，即使源端出站已放行也无法建立连接。",
+        "check": "读取目的 Pod 的标签及全部入站策略，确认源 Pod 与目的监听端口是否同时匹配。"
+      },
+      {
+        "signal": "目的端允许，新连接仍失败",
+        "why": "源端出站并集缺少允许，目的端放行不能代替源端出站权限。",
+        "check": "读取源 Pod 的全部出站策略，核对目的 Pod 标签、命名空间和目的监听端口。"
+      },
+      {
+        "signal": "两端均无允许，新连接失败",
+        "why": "两端都缺少允许，单次连接失败无法量出两个阻断各自的贡献。只补一端仍不满足条件。",
+        "check": "分别列出源端出站与目的端入站的适用规则，逐端核对此连接是否属于允许并集。"
+      }
+    ],
+    "cues": [
+      "连接的源和目标是什么",
+      "出站匹配哪些规则",
+      "声明何时同步到数据面",
+      "监听端口与标签是什么",
+      "入站匹配哪些规则",
+      "解析查询发往哪里"
+    ]
+  }
+}

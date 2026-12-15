@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f4f6fa">
+  <meta name="description" content="从 Linux 进程到 Kubernetes 请求路径。通过原理模型、自由取证和实测回放学习容器与集群排障。">
+  <title>Kube Atlas · Kubernetes 实验室</title>
+  <link rel="icon" href="./assets/atlas.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./models.css">
+  <link rel="stylesheet" href="./trace.css">
+  <link rel="stylesheet" href="./explore.css">
+  <link rel="stylesheet" href="./contrast.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到实验内容</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="#/case/service-selector" aria-label="Kube Atlas 首页"><img src="./assets/atlas.svg" width="31" height="35" alt=""><span>Kube Atlas</span></a>
+      <nav aria-label="主导航">
+        <a href="#/courses" data-nav="courses">课程地图</a>
+        <a href="#/cases" data-nav="cases">值班演练</a>
+        <a href="#/labs" data-nav="labs">复现实验</a>
+        <a href="#/records" data-nav="records">学习记录</a>
+      </nav>
+      <button id="search-open" class="search-open" type="button" aria-label="搜索课程与故障"><span>搜索课程与故障</span><kbd>⌘ K</kbd><span class="search-icon" aria-hidden="true">⌕</span></button>
+      <a class="github" href="https://github.com/hpliStartAgain/kube-atlas" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+    </div>
+  </header>
+  <div id="storage-warning" class="storage-warning" role="status" hidden></div>
+  <main id="main" tabindex="-1"><div class="loading"><span class="eyebrow">KUBE ATLAS</span><h1>正在打开实验室</h1><p>读取课程与本机学习记录……</p></div></main>
+  <footer class="site-footer"><span>Kube Atlas · 从原理到证据</span><span>hpliStartAgain 与贡献者 · 代码 MIT · 原创课程 CC BY 4.0</span><button id="privacy-open" class="text-button" type="button">本机存档说明</button></footer>
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="loading">互动实验需要启用 JavaScript。课文与源码可在 GitHub 仓库阅读。</p></noscript>
+</body>
+</html>

@@ -1,0 +1,254 @@
+{
+  "id": "route-nat",
+  "order": 8,
+  "revision": 1,
+  "group": "runtime",
+  "title": "DNAT 之后，回包去了哪里？",
+  "summary": "先计算路由，再把 NAT 前后元组和 conntrack 的回复方向逐项对上。",
+  "question": "请求能到后端，为什么客户端仍可能等不到回复？",
+  "minutes": 30,
+  "tags": [
+    "route",
+    "ip rule",
+    "DNAT",
+    "SNAT",
+    "conntrack",
+    "nftables"
+  ],
+  "scene": "network",
+  "nodes": [
+    "客户端",
+    "入站",
+    "路由",
+    "出站",
+    "后端"
+  ],
+  "steps": [
+    {
+      "title": "做一次路由查询",
+      "why": "用目的前缀与源地址计算路径，不把默认路由当万能答案。",
+      "command": "ip route show table main\nip route get 203.0.113.20 from 192.0.2.10 iif client0",
+      "output": "教学推演：main 中 203.0.113.0/24 dev backend0；default via 198.51.100.1 dev uplink0。目标选 backend0，不走默认路由。",
+      "explain": "同一张表中按最长前缀匹配，再考虑同前缀的路由属性。/24 比 /0 更具体。route get 返回的是给定输入的一次内核查找；转发报文与本地生成报文不同，需带实际源、入接口和 mark 等条件，不能拿默认输入替代。",
+      "focus": 2
+    },
+    {
+      "title": "检查策略规则",
+      "why": "找出到底查询了哪张表。",
+      "command": "ip rule show\nip route show table 100\nip route get 203.0.113.20 from 192.0.2.10 iif client0 mark 0x1",
+      "output": "教学推演：100: fwmark 0x1 lookup 100；32766: from all lookup main。table 100 含经 uplink1 的路由；相同目标可能选 uplink1。",
+      "explain": "规则按优先级数值从小到大检查；某次 lookup 没有可用路由时可继续下一规则，特殊路由类型另有语义。最长前缀匹配发生在选中的表中，不是跨全部表挑最长。路由政策与 NAT 政策是不同对象。",
+      "focus": 2,
+      "predict": {
+        "prompt": "main 有目标 /24，高优先级 mark 规则在 table 100 找到有效默认路由。带该 mark 的流量怎样选路？",
+        "choices": [
+          "按规则使用 table 100 的有效路由",
+          "跨全部表选择最长的目标前缀",
+          "先比较两张表里路由的 metric"
+        ],
+        "answer": 0,
+        "reason": "RPDB 先决定查表顺序，表内再做前缀匹配；已匹配的高优先级规则有有效路由时，不跨表重新竞选。lookup 无结果或特殊路由类型时，才按其语义继续。"
+      }
+    },
+    {
+      "title": "列出请求的四元组",
+      "why": "给每次地址转换一个明确的前后位置。",
+      "command": "nft list ruleset\n# 只读对照：DNAT 198.51.100.80:80 → 203.0.113.20:8080\n# POSTROUTING SNAT 源 → 203.0.113.1:51000",
+      "output": "教学推演，TCP：\n客户端发送 192.0.2.10:41000 → 198.51.100.80:80\nDNAT 后 192.0.2.10:41000 → 203.0.113.20:8080\nSNAT 后 203.0.113.1:51000 → 203.0.113.20:8080",
+      "explain": "对经节点转发的典型流量，PREROUTING 的 DNAT 在转发路由选择前改变目的；POSTROUTING 的 SNAT 在出方向改变源。本例源端口 51000 为明确选定的教学值，实际 NAT 分配由规则、冲突与实现决定。不是每条请求都需要同时做 DNAT 和 SNAT。",
+      "focus": 1
+    },
+    {
+      "title": "解释 conntrack 两个方向",
+      "why": "把 original/reply 表示与线上报文区分开。",
+      "command": "conntrack -L -p tcp\n# 仅比对本次实验流对应记录",
+      "output": "教学推演：\noriginal: src=192.0.2.10 dst=198.51.100.80 sport=41000 dport=80\nreply: src=203.0.113.20 dst=203.0.113.1 sport=8080 dport=51000",
+      "explain": "original 表示原始连接方向，reply 元组用于匹配经转换后的回复。不能简单把 original 源目的互换，就认为得到了节点后端一侧看到的包。conntrack 状态与 NAT 映射关联，后继包通常复用该连接转换，不是重新抽取一个全新的后端。",
+      "focus": 3
+    },
+    {
+      "title": "检查返回路径",
+      "why": "用同一条连接验证客户端最终看到的身份。",
+      "command": "ip route get 203.0.113.1\n# 在隔离复现的客户端、转发点、后端比较同一连接的双向四元组",
+      "output": "教学推演：\n后端回包 203.0.113.20:8080 → 203.0.113.1:51000\n节点反向应用映射后，客户端收到 198.51.100.80:80 → 192.0.2.10:41000。",
+      "explain": "回复先经 conntrack 匹配，再在对应 hook 还原地址与端口。若去程经过 NAT 节点而回程绕开它，客户端可能收到意外源或没有可匹配回复。还需看后端路由、节点转发与过滤、连接状态和实际 ACK；一条 DNAT 规则存在无法证明请求成功。",
+      "focus": 0
+    }
+  ],
+  "deep": [
+    {
+      "title": "查表顺序是输入的一部分",
+      "body": "Linux 的策略路由数据库按规则决定查哪个路由表。源、入接口、fwmark 等输入可能改变选表；同一 IP 在不同 netns 也有不同规则和表。路由项的 metric 不会让较短前缀在同一表里胜过较长前缀。排障先保存 ip rule 与相应表，再按实际包条件做 route get。存在 VRF、隧道或反向路径过滤时，还需要对应空间和方向的额外检查。"
+    },
+    {
+      "title": "NAT 不是请求代理",
+      "body": "Linux v5.14 的 nf_nat_setup_info 建立与 conntrack 关联的转换信息，nf_nat_packet 按连接方向和 hook 应用地址或端口修改。典型转发流的回复目的转换在路由前撤销请求 SNAT，回复源转换在出方向撤销请求 DNAT；图里的返回箭头表示这一逻辑路径。NAT 不负责为后端创建监听，也不等于七层代理。Kubernetes Service 可以由 iptables、IPVS、nftables 或其他数据面实现，本课元组练习不能用来断言现场一定有同名链。"
+    }
+  ],
+  "quiz": {
+    "prompt": "只配置了 DNAT，后端收到请求并发出响应，客户端仍然超时。要判断回复是否绕开了 NAT 节点，哪项检查最有区分度？",
+    "choices": [
+      "核对 VIP 邻居解析与链路状态",
+      "核对 DNAT 匹配计数与规则顺序",
+      "核对后端监听端口与进程状态",
+      "核对后端回程与客户端回复元组"
+    ],
+    "answer": 3,
+    "reason": "同时检查后端的返回路由和客户端实际收到的源地址、端口。如果回复直接走向客户端，源地址可能仍是后端地址，与客户端发起连接时使用的虚拟地址不符。DNAT 命中只说明请求方向匹配了规则。若客户端抓不到回包，还要检查回程各跳。"
+  },
+  "lab": {
+    "requires": "本课地址、端口、路由规则和 conntrack 输出均为教学推演，未做现场 NAT 实验。可以离线计算元组；如在独立网络实验中只读查询，须有明确接口和自有流身份。不得向实际节点添加规则、清表或删除 conntrack。",
+    "commands": [
+      "python3 - <<'PY'\nclient=('192.0.2.10',41000); vip=('198.51.100.80',80)\nbackend=('203.0.113.20',8080); snat=('203.0.113.1',51000)\nprint('original',client,'->',vip)\nprint('wire to backend',snat,'->',backend)\nprint('wire reply',backend,'->',snat)\nprint('client sees',vip,'->',client)\nPY",
+      "ip rule show\nip route show table main"
+    ],
+    "expect": "离线得到四个方向清楚的元组；能解释 DNAT 后为何查后端路由、回程为何需要经过能应用反向映射的路径。",
+    "cleanup": "离线计算与只读查询不创建网络对象。若另建隔离实验，应由其资源所有者按精确身份回收；不要 flush 路由、NAT 或 conntrack 表。"
+  },
+  "source": {
+    "kind": "教学推演",
+    "note": "本课为典型 Linux 转发与状态 NAT 的教学推演；输入、规则、端口分配与元组均为合成样例。固定版本源码支持转换机制，本轮 Linux 观察未覆盖 NAT、策略路由或 conntrack。",
+    "links": [
+      {
+        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-route.8.in",
+        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
+      },
+      {
+        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-rule.8",
+        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-rule.8"
+      },
+      {
+        "title": "torvalds/linux v5.14: net/netfilter/nf_nat_core.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/net/netfilter/nf_nat_core.c"
+      }
+    ]
+  },
+  "related": [
+    "bridge-fdb",
+    "service-path",
+    "policy-deny"
+  ],
+  "topology": {
+    "zones": [
+      {
+        "label": "请求侧",
+        "nodes": [
+          0
+        ]
+      },
+      {
+        "label": "转发节点",
+        "nodes": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "label": "服务侧",
+        "nodes": [
+          4
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "from": 0,
+        "to": 1,
+        "kind": "forward",
+        "label": "原始目的"
+      },
+      {
+        "from": 1,
+        "to": 2,
+        "kind": "forward",
+        "label": "DNAT 后查路由"
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "kind": "forward",
+        "label": "选定出接口"
+      },
+      {
+        "from": 3,
+        "to": 4,
+        "kind": "forward",
+        "label": "SNAT 后发出"
+      },
+      {
+        "from": 4,
+        "to": 3,
+        "kind": "return",
+        "label": "回复线上元组"
+      },
+      {
+        "from": 3,
+        "to": 2,
+        "kind": "return",
+        "label": "撤销源转换"
+      },
+      {
+        "from": 2,
+        "to": 1,
+        "kind": "return",
+        "label": "回复路由"
+      },
+      {
+        "from": 1,
+        "to": 0,
+        "kind": "return",
+        "label": "撤销目的转换"
+      }
+    ]
+  },
+  "contrast": {
+    "question": "后端回了包，客户端就能建立 VIP 连接吗？",
+    "fixed": "典型 Linux 状态 DNAT，无 SNAT。SYN 已到后端，过滤放行、连接映射有效。监听回 SYNACK，未监听回 RST，仅比较此流。",
+    "axes": [
+      {
+        "label": "后端端口",
+        "choices": [
+          "有监听",
+          "无监听"
+        ]
+      },
+      {
+        "label": "回包路径",
+        "choices": [
+          "经原 NAT 点",
+          "直达客户端"
+        ]
+      }
+    ],
+    "cells": [
+      {
+        "signal": "客户端收到 VIP 的 SYNACK",
+        "why": "回复经过原 NAT 点，反向映射恢复客户端所见的服务身份。还需最后 ACK 才完成握手。",
+        "check": "将客户端接收元组、后端回复元组及同一 conntrack 记录对应。"
+      },
+      {
+        "signal": "后端回 SYNACK，VIP 尚未建连",
+        "why": "直达回复保留后端源身份，不能匹配客户端面向 VIP 的原始元组。后端已响应不证明客户端接受。",
+        "check": "核对后端返回路由与客户端实际接收源地址、端口，不只看 DNAT 命中。"
+      },
+      {
+        "signal": "客户端收到 VIP 的 RST",
+        "why": "回包经过原映射，源身份恢复正确，但后端无监听造成拒绝。回程正确不等于服务已监听。",
+        "check": "同时核对客户端 RST 元组、后端端口状态与 NAT 回复方向。"
+      },
+      {
+        "signal": "后端回 RST，VIP 尚未建连",
+        "why": "无监听产生 RST，绕开映射又保留后端身份。仅看到连接未建立，不能区分这两条条件。",
+        "check": "对照后端监听、返回路由及两端同一连接元组，分别核实两处条件。"
+      }
+    ],
+    "cues": [
+      "原始连接元组是什么",
+      "目的地址在哪改变",
+      "按哪些输入选路",
+      "回复是否匹配原连接",
+      "监听与回程怎样核对"
+    ]
+  }
+}
