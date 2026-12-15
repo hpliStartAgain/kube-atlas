@@ -4,9 +4,9 @@ Kube Atlas 是面向 Linux 容器学习者和 Kubernetes 值班学习者的中�
 
 ## 当前阶段
 
-首版已实现 [40 节原理课和 17 起演练](curriculum/README.md)，提供[七条学习路线](learning-paths.md)与两套实验包。当前在核对交互、存档、来源和发布内容。
+首版已公开。[进入交互实验室](https://hplistartagain.github.io/kube-atlas/)或阅读[40 节原理课和 17 起演练](curriculum/README.md)。[七条学习路线](learning-paths.md)连接内核、运行时和集群故障。两套实验包附有 15 组实测回放，可在隔离环境复现。
 
-当前任务为 [0001：公开交互式学习实验室](../specs/0001-public-learning-lab.md)。该 SPEC 保存需求、验收与阶段计划；当前恢复入口为 [HANDOFF](../HANDOFF.md)。
+[SPEC 0001](../specs/0001-public-learning-lab.md) 记录首版设计和验收范围。维护时从[维护与恢复](../HANDOFF.md)查看构建、发布和复核步骤。
 
 ## 已确定目标
 
@@ -36,4 +36,4 @@ Kube Atlas 是面向 Linux 容器学习者和 Kubernetes 值班学习者的中�
 | 课程与案例契约 | [内容契约](standards/content-contract.md)与[构建校验](../scripts/build_validate.py) |
 | 来源与署名 | [写作与来源](standards/writing-and-sources.md)、[许可与署名](standards/licensing-and-attribution.md) |
 
-next_action 核对完整构建，对同版课程执行独立复核，再分别核对公开课程书和交互站点。
+next_action 修订课程时，先定位对应源文件，按[贡献说明](../CONTRIBUTING.md)同步生成课文、站点数据和下载包。

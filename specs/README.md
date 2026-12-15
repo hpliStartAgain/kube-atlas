@@ -6,4 +6,4 @@
 
 | 编号 | 标题 | 状态 |
 | --- | --- | --- |
-| [0001](0001-public-learning-lab.md) | 公开交互式学习实验室 | implementing |
+| [0001](0001-public-learning-lab.md) | 公开交互式学习实验室 | done |
