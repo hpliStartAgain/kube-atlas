@@ -1,0 +1,562 @@
+[
+  {
+    "boundary": "本轮验证 PID 与 procfs 的可见视图；没有测试 PID 1 信号处理、孤儿回收或退出后的 ENOMEM。Namespace inode 与真实宿主 PID 仅保留相等关系。",
+    "cleanup": "两组子进程结束，相关 cgroup 均已删除；宿主相关挂载为 0，唯一实验目录已回收。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。",
+    "group": "linux",
+    "id": "linux-pid-proc",
+    "question": "为什么进程已经是 PID 1，procfs 仍可能显示宿主视图？",
+    "related": [
+      "pid-proc",
+      "ns-handles",
+      "mount-propagation"
+    ],
+    "steps": [
+      {
+        "command": "unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-old --work \"$WORK\"",
+        "explain": "实际子进程位于新 PID Namespace，但继承的 procfs 仍属于原先的挂载视图。宿主 PID 已转换为相等关系。",
+        "output": "getpid=1\nproc1SamePidNamespace=false\nprocSelfEqualsGetpid=false\nnspidBeforeRemountDepth=2"
+      },
+      {
+        "command": "unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-new --work \"$WORK\"\n# 子进程在私有挂载空间内执行：mount -t proc proc /proc -o nosuid,nodev,noexec",
+        "explain": "在新 PID Namespace 内挂载 procfs 后，进程编号与 procfs 视图一致。",
+        "output": "getpid=1\nproc1SamePidNamespace=true\nprocSelfEqualsGetpid=true"
+      },
+      {
+        "command": "umount /proc\n# 父进程读回本次 cgroup.procs",
+        "explain": "重新挂载组在退出前卸载，两个受限子组均无残留进程。",
+        "output": "groupEmptyAfter=true（两组）\nhostOwnedMounts=0"
+      }
+    ],
+    "title": "PID 1 与 procfs 的两个视图"
+  },
+  {
+    "boundary": "单线程、每组 2 秒；未验证 cpu.weight 竞争、多线程尾延迟、OOM、PID 耗尽或 cgroup v1。计数不是固定的跨环境期望值。",
+    "cleanup": "每组计算结束后 cgroup.procs 为空；本次父子 cgroup 全部删除，实验目录已回收。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。",
+    "group": "linux",
+    "id": "linux-cpu-quota",
+    "question": "同一段有界计算在 1 核、0.2 核与恢复 1 核时，哪些计数会变化？",
+    "related": [
+      "cpu-quota",
+      "cpu-latency",
+      "pids-limit"
+    ],
+    "steps": [
+      {
+        "command": "# 脚本向独立子组写入，然后执行固定 2 秒 Python 循环\n(c / \"cpu.max\").write_text(\"100000 100000\")\nbefore = stat_map(c / \"cpu.stat\")",
+        "explain": "初始 1 核样本提供基线；用户态 CPU 时间包含解释器启动，循环墙钟从循环前开始。",
+        "output": "cpu.max=100000 100000\nwallSeconds≈2.000\nuserSeconds=2.016603\nΔnr_periods=21\nΔnr_throttled=0\nΔthrottled_usec=0"
+      },
+      {
+        "command": "(c / \"cpu.max\").write_text(\"20000 100000\")\n# 同一固定 2 秒计算；从组外再次读取 cpu.stat",
+        "explain": "0.2 核配额样本消耗的 CPU 时间减少，并出现实际节流计数。",
+        "output": "cpu.max=20000 100000\nwallSeconds≈2.000\nuserSeconds≈0.426671\nΔnr_periods=21\nΔnr_throttled=21\nΔthrottled_usec=1632851"
+      },
+      {
+        "command": "(c / \"cpu.max\").write_text(\"100000 100000\")\n# 再次执行同一固定 2 秒计算并读回",
+        "explain": "恢复 1 核后的计数与 CPU 时间支持配额变化的受控对照。三个样本使用独立叶组，父组持续限制总资源。",
+        "output": "cpu.max=100000 100000\nwallSeconds≈2.000\nΔnr_periods=20\nuserSeconds=2.018397\nΔnr_throttled=0\nΔthrottled_usec=0\nemptyAfter=true（全部样本）"
+      }
+    ],
+    "title": "2 秒计算中的 CPU 配额与节流"
+  },
+  {
+    "boundary": "本内核的 whiteout 为 0:0 字符设备；未测其他表示、元数据 copy-up、大文件性能或镜像导出。",
+    "cleanup": "私有 mount namespace 内卸载成功，宿主相关挂载为 0；本次进程、cgroup 与实验目录均已回收。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。",
+    "group": "linux",
+    "id": "linux-overlay-copy",
+    "question": "在 merged 中追加或删除文件，会改变 lower 的内容吗？",
+    "related": [
+      "overlay-copy",
+      "root-switch",
+      "mount-propagation"
+    ],
+    "steps": [
+      {
+        "command": "mount -t overlay overlay -o \"lowerdir=$A:$B,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"",
+        "explain": "同名文件先从 lower-a 命中，待改写文件尚不在 upper。",
+        "output": "upperWorkSameFilesystem=true\nsame.txt=A\nupper/base.txt exists=false"
+      },
+      {
+        "command": "# overlay_sample 中实际执行的文件操作\nwith (merged / \"base.txt\").open(\"a\") as f: f.write(\"changed\\n\")\n(merged / \"gone.txt\").unlink()",
+        "explain": "内容追加形成 upper 副本；删除使合并视图隐藏文件，lower 保持原状。",
+        "output": "lower/base.txt=\"base\\n\"\nupper/base.txt=merged/base.txt=\"base\\nchanged\\n\"\nmerged/gone.txt absent=true\nlower/gone.txt present=true\nwhiteout=character device 0:0"
+      },
+      {
+        "command": "(merged / \"gone.txt\").write_text((b / \"gone.txt\").read_text())\numount \"$MERGED\"\nmount -t overlay overlay -o \"lowerdir=$B:$A,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"\numount \"$MERGED\"",
+        "explain": "重建恢复可见内容；交换 lower 次序后同名文件来自 lower-b；最后显式卸载。",
+        "output": "restoredMergedContent=\"keep lower\\n\"\nsame.txt=B\nmountRemovedInsideNamespace=true"
+      }
+    ],
+    "title": "OverlayFS 层序、复制写与删除"
+  },
+  {
+    "boundary": "端点计数包含 ARP 等协议，不是逐包抓包。未测试跨节点路由、CNI、Service、DNS 或 NetworkPolicy。192.0.2.0/24 为隔离实验中的文档地址。",
+    "cleanup": "两个子 netns 进程已结束，外层 netns 退出，实验接口被回收；自有 cgroup 与目录已删除。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。",
+    "group": "linux",
+    "id": "linux-veth-bridge",
+    "question": "关闭一个桥端口后，同一请求在哪里中断，恢复哪个条件可以重新成功？",
+    "related": [
+      "veth-pair",
+      "bridge-fdb",
+      "route-nat",
+      "cni-ipam"
+    ],
+    "steps": [
+      {
+        "command": "ip link add br-lab type bridge\nip link add host-a type veth peer name peer-a\nip link set peer-a netns \"$LEFT_PID\"\nip link set host-a master br-lab\n# 右侧同样建立 host-b/peer-b；固定脚本配置文档地址和链路状态",
+        "explain": "上述接口全部位于隔离 netns；两对 veth 经同一网桥连接，左右使用文档网段。",
+        "output": "path=peer-a → host-a → br-lab → host-b → peer-b\nbridgePorts=[host-a,host-b], master=br-lab\nleft route dev=peer-a, gateway absent"
+      },
+      {
+        "command": "nsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2\n# 从各自 netns 用 ip -j -s link show 采样四端点",
+        "explain": "四端点都有双向计数，与桥成员关系和路由共同支持这条二层路径。",
+        "output": "正常：rc=0，1 发 1 收\npeer-a Δrx=2 Δtx=2\nhost-a Δrx=2 Δtx=2\nhost-b Δrx=2 Δtx=2\npeer-b Δrx=2 Δtx=2"
+      },
+      {
+        "command": "ip link set host-b down\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
+        "explain": "只关闭 host-b；同一有界请求随之失败。",
+        "output": "faultPortUp=false\n故障：rc=1，1 发 0 收"
+      },
+      {
+        "command": "ip link set host-b up\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
+        "explain": "只恢复同一桥端口，请求成功；退出自有 netns 后宿主网卡名称集合保持一致。",
+        "output": "恢复：rc=0，1 发 1 收\ngroupEmptyAfter=true\nhostLinksEqual=true"
+      }
+    ],
+    "title": "沿 veth 与网桥定位一次通信中断"
+  },
+  {
+    "boundary": "仅运行随附可信静态程序；未配置 seccomp 或 user namespace，未验收不可信负载的安全边界。程序打印 exitCode=0，未另采集 wait 退出码。",
+    "cleanup": "本次 runc 对象已 delete，独立 list 为空；容器与控制 CLI 的自有 cgroup、state、bundle 及唯一目录均已回收。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。 随附静态程序 Go 1.27.2；bundle ociVersion=1.2.0。",
+    "group": "linux",
+    "id": "linux-runc-life",
+    "question": "create、start、进程退出与 delete 分别留下什么可观察状态？",
+    "related": [
+      "oci-bundle",
+      "runc-life",
+      "capabilities",
+      "root-switch"
+    ],
+    "steps": [
+      {
+        "command": "runc --root \"$STATE\" create --bundle \"$BUNDLE\" \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"",
+        "explain": "全新 bundle、rootfs、state root、ID 与自有 cgroup；程序尚未进入执行阶段。",
+        "output": "status=created\ncontainer cpu.max=100000 100000\nmemory.max=134217728\npids.max=32"
+      },
+      {
+        "command": "runc --root \"$STATE\" start \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"",
+        "explain": "随附程序实际以 UID/GID 65534、空能力集、只读 rootfs 运行；独立 procfs 显示 PID 1。",
+        "output": "status=running\ninit pid=1 ppid=0\nCapEff=0000000000000000\nNoNewPrivs=1\nSeccomp=0"
+      },
+      {
+        "command": "# 程序等待 3 秒自行返回；脚本有界轮询\nrunc --root \"$STATE\" state \"$ID\"\nrunc --root \"$STATE\" delete \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\nrunc --root \"$STATE\" list --format json",
+        "explain": "进程退出和删除容器是两个阶段；最终独立 state root 中无对象。",
+        "output": "退出后 status=stopped\n程序打印 phase=exiting exitCode=0\ndelete 后 state rc=1\n独立 runtime list=[]"
+      }
+    ],
+    "title": "独立 OCI bundle 的 runc 生命周期"
+  },
+  {
+    "boundary": "未创建 containerd 任务或命名空间，未验证 CRI、kubelet 或应用生命周期。版本一致不等同业务链路验收。",
+    "cleanup": "版本查询没有创建运行时对象；本轮所有自有实验资源已回收，保护服务和有限健康字段与实验前一致。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6 / Linux 5.14.0-570.25.1.el9_6.x86_64 / x86_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。",
+    "group": "linux",
+    "id": "linux-runtime-versions",
+    "question": "二进制版本和服务端接口版本分别能说明哪一层可用？",
+    "related": [
+      "shim-task",
+      "cri-sandbox",
+      "runc-life",
+      "kubelet-sync"
+    ],
+    "steps": [
+      {
+        "command": "runc --version\ncontainerd --version",
+        "explain": "分别读取 runc 和 containerd 二进制版本。",
+        "output": "runc=1.3.3；OCI spec=1.2.1\ncontainerd=1.7.29"
+      },
+      {
+        "command": "ctr version",
+        "explain": "只读版本接口响应，客户端与服务端版本一致；公开摘录仅保留版本行。",
+        "output": "Client Version: v1.7.29\nServer Version: v1.7.29\nrc=0"
+      }
+    ],
+    "title": "运行时的 client/server 版本对照"
+  },
+  {
+    "boundary": "本例为 cgroup v2 的普通 domain 叶组，一个进程及 3 个等待线程。pids.current 具有子树语义，本例没有更深子组。没有制造耗尽、EAGAIN 或线程竞争；数值比较来自握手阶段的组外快照。",
+    "cleanup": "线程已 join，受测进程实际退出码为 0；组内计数归零，自有父子 cgroup 和唯一目录已删除。最终独立回读保护服务、节点 Ready 与既有 HTTP 状态一致。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。",
+    "group": "linux",
+    "id": "linux-pids-count",
+    "question": "cgroup.procs 始终只有一个进程时，为什么 pids.current 会升降？",
+    "related": [
+      "pids-limit",
+      "ns-handles"
+    ],
+    "steps": [
+      {
+        "command": "# 组外观察者调用 members(group)\n(group / \"pids.current\").read_text()\n(group / \"cgroup.procs\").read_text()\n(group / \"cgroup.threads\").read_text()",
+        "explain": "受测进程先发出就绪握手并等待。三个控制文件由组外父进程读取，采样者不进入受测组。",
+        "output": "阶段=单进程基线\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1"
+      },
+      {
+        "command": "# 受测进程只创建 3 个等待事件的线程\nfor event in ready:\n    task = threading.Thread(target=idle, args=(event,))\n    task.start()\n# 全部就绪后，组外再次读取三个控制文件",
+        "explain": "一个主线程加 3 个附加线程形成 4 个任务。进程集合不变，pids 与线程列表同时增加。",
+        "output": "阶段=3 个附加线程均已就绪\npids.current=4\ncgroup.procs 行数=1\ncgroup.threads 行数=4\n进程集合与基线相同=true"
+      },
+      {
+        "command": "stop.set()\nfor task in tasks:\n    task.join(timeout=2)\n# 组外等待最多 1 秒并读回",
+        "explain": "释放等待事件并 join 后，附加线程退出；同一个主进程仍在等待下一阶段。",
+        "output": "阶段=附加线程 join 完成\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1\n进程集合与基线相同=true"
+      },
+      {
+        "command": "# 向受测进程发送固定 exit 握手，wait 后从组外读回\nself.proc.wait(timeout=3)\nmembers(group)",
+        "explain": "进程退出后任务数和两个列表同时归零，本次没有触发任务数限额。",
+        "output": "阶段=进程退出\nworkerExitCode=0\npids.current=0\ncgroup.procs 行数=0\ncgroup.threads 行数=0\npids.events max 增量=0"
+      }
+    ],
+    "title": "一个进程的线程数怎样进入 pids 计数"
+  },
+  {
+    "boundary": "只申请 8 MiB 私有匿名映射和写入 8 MiB 自有普通文件；没有 OOM、耗尽、drop_caches、主动回收或压力测试。memory.stat.file 包含 tmpfs/shared memory，本例通过 ext4 与 shmem=0 限定解释；各字段非原子快照，不能用 anon+file 作为完整总内存。",
+    "cleanup": "匿名映射已关闭，独占文件已 unlink，受测进程退出，任务为 0；自有 cgroup 与唯一目录已删除，宿主相关挂载为 0，独立健康回读通过。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。",
+    "group": "linux",
+    "id": "linux-memory-kinds",
+    "question": "相同的 8 MiB 动作分别使 memory.stat 的 anon、file 和 shmem 怎样变化？",
+    "related": [
+      "page-cache",
+      "memory-oom",
+      "pids-limit"
+    ],
+    "steps": [
+      {
+        "command": "# 新受测进程就绪，组外读取 memory.stat 与 memory.current\nbaseline = memory(leaf)",
+        "explain": "基线包含 Python 解释器及其运行开销。各字段分别读取，并非一个原子快照。",
+        "output": "阶段=基线\nanon=6680576\nfile=0\nshmem=0\nmemory.current=8007680"
+      },
+      {
+        "command": "allocation = mmap.mmap(-1, 8 * 1024 * 1024, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, prot=mmap.PROT_READ | mmap.PROT_WRITE)\nfor offset in range(0, 8 * 1024 * 1024, mmap.PAGESIZE):\n    allocation[offset] = 1\n# 握手后由组外采样",
+        "explain": "匿名阶段主要表现为 anon 增长，file 和 shmem 保持 0。anon 增量大于申请的 8388608 字节；采样窗口与解释器活动未进一步分解，不能把整个差值视为映射的精确大小。",
+        "output": "阶段=匿名映射逐页轻触后\nanon=16080896\nfile=0\nshmem=0\nmemory.current=16396288\n相对基线：Δanon=9400320，Δfile=0，Δshmem=0"
+      },
+      {
+        "command": "allocation.close()\n# 组外在固定有限窗口内读取 memory.stat",
+        "explain": "关闭映射后，anon 和 memory.current 下降；该阶段作为接下来文件动作的基线。",
+        "output": "阶段=关闭匿名映射\nanon=7692288\nfile=0\nshmem=0\nmemory.current=8003584"
+      },
+      {
+        "command": "# 全新独有普通文件，固定 64 KiB 块写入共 8 MiB\nfd = os.open(str(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n# resource-lab.py 的固定块写入循环\nos.fsync(fd)\nos.close(fd)\n# 组外采样",
+        "explain": "本次 ext4 文件动作使 file 增长 8 MiB，shmem 未增长，anon 只出现较小变化。fsync 完成时 file 仍然记账，说明写回不等同于页缓存消失。",
+        "output": "阶段=8 MiB 文件写入并 fsync 后\nanon=7753728\nfile=8388608\nshmem=0\nmemory.current=16654336\n相对映射释放阶段：Δanon=61440，Δfile=8388608，Δshmem=0"
+      },
+      {
+        "command": "file.unlink()\n# 组外采样；受测进程退出后再次读取",
+        "explain": "本样本删除独占文件后 file 降为 0；进程退出后 anon 也降为 0。无任务后仍有少量内核记账，memory.current 不要求立即精确为 0。",
+        "output": "阶段=文件 unlink 后\nanon=7753728\nfile=0\nshmem=0\nmemory.current=7999488\n阶段=进程退出后\nanon=0，file=0，shmem=0\nmemory.current=57344\nworkerExitCode=0\n所有 memory.events 与 pids.events 增量=0"
+      }
+    ],
+    "title": "区分匿名映射和小文件的内存记账"
+  },
+  {
+    "boundary": "单样本、一个自建固定服务及固定客户端；三次有界请求都在已验证的私有 netns。仅桥端口 down/up 的单变量对照，没有跨节点、CNI、NAT 或真实业务。容器未启用 Seccomp 或 User Namespace；非 root、空能力、NNP、只读根与自有 cgroup 不代表已验收不可信负载的完整隔离。connected 表示本程序取得 HTTP 响应；httpStatus=0 表示未收到 HTTP 状态。未独立采集服务进程 wait 退出码。",
+    "cleanup": "服务 stopped、runc delete rc0、独立 runtime list 为空，私有网卡只剩 lo，overlay/lower 均卸载。另一次现场回读确认唯一目录和自有 cgroup 不存在、宿主相关挂载为 0，宿主网络/根挂载及保护健康字段一致。",
+    "date": "2026-12-15",
+    "environment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2，ext4；runc 1.3.3（OCI spec 1.2.1），bundle ociVersion=1.2.0；util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；固定程序 Go 1.27.2。",
+    "group": "linux",
+    "id": "linux-container-stack",
+    "question": "当一个桥端口关闭时，为什么容器进程仍运行而请求失败，恢复哪个条件能重新读到原文件？",
+    "related": [
+      "oci-bundle",
+      "runc-life",
+      "overlay-copy",
+      "bridge-fdb",
+      "veth-pair",
+      "capabilities"
+    ],
+    "steps": [
+      {
+        "command": "unshare --mount --net --propagation unchanged -- python3 container-lab.py --internal --run-id \"$RUN_ID\" --host-net \"$HOST_NET\" --host-mnt \"$HOST_MNT\"\n# 验证实际 net/mnt Namespace 后\nmount --make-rprivate /",
+        "explain": "先比较自身 net/mnt Namespace 与宿主句柄，并确认新网络只含 lo。只有检查通过才改变私有挂载传播或创建实验对象；父组限额先于工作负载生效。",
+        "output": "{\n  \"phase\": \"isolation\",\n  \"outerNetDifferentFromHost\": true,\n  \"outerMountDifferentFromHost\": true,\n  \"initialOnlyLoopback\": true,\n  \"mountPropagationPrivate\": true,\n  \"initialLinkNames\": [\n    \"lo\"\n  ],\n  \"aggregateLimits\": {\n    \"cpu.max\": \"100000 100000\",\n    \"memory.max\": \"268435456\",\n    \"memory.swap.max\": \"0\",\n    \"pids.max\": \"64\"\n  }\n}"
+      },
+      {
+        "command": "mount --bind \"$LOWER\" \"$LOWER\"\nmount -o remount,bind,ro \"$LOWER\"\nmount -t overlay overlay -o \"lowerdir=$LOWER,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"\n# 仅向合并视图写入固定 marker\n(merged / \"state/marker.txt\").write_text(\"copy-up-marker\\n\")",
+        "explain": "基础层只读绑定。修改 merged 触发 copy-up，lower 保持 base-marker，upper 和 merged 为 copy-up-marker。服务稍后只读取合并后的根。",
+        "output": "{\n  \"phase\": \"rootfs\",\n  \"lowerMarker\": \"base-marker\",\n  \"upperMarker\": \"copy-up-marker\",\n  \"mergedMarker\": \"copy-up-marker\",\n  \"lowerReadOnly\": true\n}"
+      },
+      {
+        "command": "runc --root \"$STATE\" create --bundle \"$BUNDLE\" \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\n# 读回新容器 Namespace 与其 cgroup 叶组限额",
+        "explain": "独立 OCI bundle 和 state root 创建新容器。Namespace 实际对照均不同，容器叶组的限额已读回；此时程序尚未 start。",
+        "output": "{\n  \"phase\": \"created\",\n  \"runtimeStatus\": \"created\",\n  \"containerNetDifferentFromOuter\": true,\n  \"containerNetDifferentFromHost\": true,\n  \"containerMountDifferentFromOuter\": true,\n  \"containerPidNamespaceDifferent\": true,\n  \"containerCgroupNamespaceDifferent\": true,\n  \"containerLimits\": {\n    \"cpu.max\": \"100000 100000\",\n    \"memory.max\": \"134217728\",\n    \"memory.swap.max\": \"0\",\n    \"pids.max\": \"32\"\n  }\n}"
+      },
+      {
+        "command": "ip link add br-lab type bridge\nip address add 192.0.2.1/24 dev br-lab\nip link set br-lab up\nip link add bridge-port type veth peer name container-port\nip link set container-port netns \"$CONTAINER_PID\"\nip link set bridge-port master br-lab\nip link set bridge-port up\nnsenter --target \"$CONTAINER_PID\" --net -- ip address add 192.0.2.2/24 dev container-port\nnsenter --target \"$CONTAINER_PID\" --net -- ip link set container-port up",
+        "explain": "客户端位于外层私有 netns，网桥只有一个自有 veth 桥端，对端进入容器 netns。两端均没有默认路由；拓扑字段来自实际桥成员和固定配置。",
+        "output": "{\n  \"phase\": \"network\",\n  \"path\": [\n    \"client\",\n    \"br-lab\",\n    \"bridge-port\",\n    \"container-port\",\n    \"server\"\n  ],\n  \"bridgePorts\": [\n    \"bridge-port\"\n  ],\n  \"outerHasDefaultRoute\": false,\n  \"containerHasDefaultRoute\": false,\n  \"clientNetworkDifferentFromHost\": true\n}"
+      },
+      {
+        "command": "runc --root \"$STATE\" start \"$ID\"\n# 服务就绪后，在已验证的私有 netns 中以 UID/GID 65534 运行固定 client\ncommand([\"/proc/self/fd/%d\" % fd, \"client\"], preexec_fn=bounded(group / \"client\", True), pass_fds=(fd,))",
+        "explain": "服务 start 后，非 root 固定客户端收到 HTTP 200 和同一 marker。响应同时读回 PID 1、UID/GID 65534、空有效能力、NNP、实际只读根和只读本容器 cgroup 文件。",
+        "output": "{\n  \"phase\": \"normal\",\n  \"runtimeStatus\": \"running\",\n  \"sameProcess\": true,\n  \"bridgePortUp\": true,\n  \"client\": {\n    \"exitCode\": 0,\n    \"clientCapEff\": \"0000000000000000\",\n    \"clientGid\": 65534,\n    \"clientNoNewPrivs\": \"1\",\n    \"clientUid\": 65534,\n    \"connected\": true,\n    \"httpStatus\": 200,\n    \"response\": {\n      \"capEff\": \"0000000000000000\",\n      \"cgroupLimits\": {\n        \"cpu.max\": \"100000 100000\",\n        \"memory.max\": \"134217728\",\n        \"memory.swap.max\": \"0\",\n        \"pids.max\": \"32\"\n      },\n      \"cgroupReadOnly\": true,\n      \"gid\": 65534,\n      \"go\": \"go1.27.2\",\n      \"marker\": \"copy-up-marker\",\n      \"noNewPrivs\": \"1\",\n      \"pid\": 1,\n      \"ppid\": 0,\n      \"rootReadOnly\": true,\n      \"seccomp\": \"0\",\n      \"uid\": 65534\n    }\n  }\n}"
+      },
+      {
+        "command": "ip link set bridge-port down\n# 同一固定 client 请求一次；请求前后读回同一 runc state",
+        "explain": "仅关闭自有桥端口。客户端退出码为 2，未收到 HTTP 响应（httpStatus=0），错误为连接超时；runc 仍 running，宿主视角 PID 与初始容器相同。",
+        "output": "{\n  \"phase\": \"fault\",\n  \"runtimeStatus\": \"running\",\n  \"sameProcess\": true,\n  \"bridgePortUp\": false,\n  \"client\": {\n    \"exitCode\": 2,\n    \"clientCapEff\": \"0000000000000000\",\n    \"clientGid\": 65534,\n    \"clientNoNewPrivs\": \"1\",\n    \"clientUid\": 65534,\n    \"connected\": false,\n    \"error\": \"Get \\\"http://192.0.2.2:8080/state\\\": dial tcp 192.0.2.2:8080: i/o timeout\",\n    \"httpStatus\": 0\n  }\n}"
+      },
+      {
+        "command": "ip link set bridge-port up\n# 同一固定 client 再请求一次；请求前后读回同一 runc state",
+        "explain": "只恢复同一桥端口，HTTP 200 与原 marker 恢复。sameProcess 对比宿主视角 PID，避免把不同容器都显示 PID 1 当作同一进程。",
+        "output": "{\n  \"phase\": \"recovered\",\n  \"runtimeStatus\": \"running\",\n  \"sameProcess\": true,\n  \"bridgePortUp\": true,\n  \"client\": {\n    \"exitCode\": 0,\n    \"clientCapEff\": \"0000000000000000\",\n    \"clientGid\": 65534,\n    \"clientNoNewPrivs\": \"1\",\n    \"clientUid\": 65534,\n    \"connected\": true,\n    \"httpStatus\": 200,\n    \"response\": {\n      \"capEff\": \"0000000000000000\",\n      \"cgroupLimits\": {\n        \"cpu.max\": \"100000 100000\",\n        \"memory.max\": \"134217728\",\n        \"memory.swap.max\": \"0\",\n        \"pids.max\": \"32\"\n      },\n      \"cgroupReadOnly\": true,\n      \"gid\": 65534,\n      \"go\": \"go1.27.2\",\n      \"marker\": \"copy-up-marker\",\n      \"noNewPrivs\": \"1\",\n      \"pid\": 1,\n      \"ppid\": 0,\n      \"rootReadOnly\": true,\n      \"seccomp\": \"0\",\n      \"uid\": 65534\n    }\n  }\n}"
+      },
+      {
+        "command": "runc --root \"$STATE\" kill \"$ID\" TERM\nrunc --root \"$STATE\" state \"$ID\"\nrunc --root \"$STATE\" delete --force \"$ID\"\nrunc --root \"$STATE\" list --format json\n# 删除私有链路，卸载自有 overlay 与 lower\numount \"$MERGED\"\numount \"$LOWER\"\n# 控制进程退出后另起会话独立回读",
+        "explain": "服务响应 TERM 后进入 stopped，delete 成功且独立 list 为空；私有链路、overlay 和 lower 都回收。最终目录与 cgroup 消失、宿主保护状态一致来自另一次独立现场回读。",
+        "output": "{\n  \"runtimeStatusBeforeStop\": \"running\",\n  \"stoppedBeforeDelete\": true,\n  \"deleteExitCode\": 0,\n  \"stateAbsent\": true,\n  \"runtimeListEmpty\": true,\n  \"containerCgroupAbsent\": true,\n  \"privateLinksOnlyLoopback\": true,\n  \"overlayUnmounted\": true,\n  \"lowerUnmounted\": true,\n  \"phase\": \"cleanup\",\n  \"aggregateCgroupAbsent\": true,\n  \"hostOwnedMounts\": 0,\n  \"directoryAbsent\": true,\n  \"noLimitEvents\": true,\n  \"memoryPeakBytes\": 36724736,\n  \"hostNetworkLinksSame\": true,\n  \"hostNetworkRoutesSame\": true,\n  \"hostRootMountSame\": true,\n  \"protectedServicesSame\": true,\n  \"nodeConditionsSame\": true,\n  \"protectedHttpSame\": true\n}"
+      }
+    ],
+    "title": "从 Linux 机制组装一个可访问的 runc 容器"
+  },
+  {
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "date": "2026-12-15",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "group": "kubernetes",
+    "id": "k8s-service-selector",
+    "question": "Pod 全部 Ready，Service 为什么仍然失败？",
+    "related": [
+      "service-selector",
+      "service-path",
+      "controllers"
+    ],
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "健康基线：app=web 匹配两个后端，targetPort=8080，请求返回正文。",
+        "output": "{\n  \"phase\": \"healthy\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"api\"}}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "仅 selector 改为 app=api。Pod 仍 Ready，直连返回各自正文；端点归零且 Service 请求失败，rc=1。",
+        "output": "{\n  \"phase\": \"selector_fault\",\n  \"selector\": {\n    \"app\": \"api\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": null,\n      \"endpoints\": []\n    }\n  ],\n  \"selected\": 0,\n  \"available\": 0,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "修回 app=web 后重新采证：两个 Ready 端点恢复，Service 再次返回正文。",
+        "output": "{\n  \"phase\": \"selector_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "lab.py: cleanup() → get namespace --ignore-not-found",
+        "explain": "核对 Namespace 与对象 UID 后精确清理；再次查询为空。",
+        "output": "{\n  \"namespaceRemaining\": 0,\n  \"podsRemaining\": 0,\n  \"servicesRemaining\": 0\n}"
+      }
+    ],
+    "title": "Service 选择条件改变时，端点和请求如何变化"
+  },
+  {
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "date": "2026-12-15",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "group": "kubernetes",
+    "id": "k8s-service-targetport",
+    "question": "EndpointSlice 中有两个 Ready 后端，能否据此排除端口错误？",
+    "related": [
+      "service-selector",
+      "service-path"
+    ],
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "端口故障前沿用已经恢复的健康状态。",
+        "output": "{\n  \"phase\": \"selector_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-a\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}]}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "只改 targetPort=80。EndpointSlice 端口相应为 80，两个端点仍 Ready；服务请求失败，而直连 Pod 8080 仍返回正文。",
+        "output": "{\n  \"phase\": \"targetport_fault\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 80,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 80,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":8080}]}}'\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "修回 8080 后从相同客户端重新请求，返回 atlas-web-b。",
+        "output": "{\n  \"phase\": \"targetport_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      }
+    ],
+    "title": "两个 Ready 端点为何仍无法提供请求"
+  },
+  {
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "date": "2026-12-15",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "group": "kubernetes",
+    "id": "k8s-readiness",
+    "question": "所有后端都不 Ready 时，Pod IP 直连是否必然失败？",
+    "related": [
+      "probes",
+      "probe-loop",
+      "service-path"
+    ],
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "健康基线中两个后端均 Ready。",
+        "output": "{\n  \"phase\": \"targetport_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-a -- rm /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "只移除第一个后端的就绪标记。EndpointSlice 仍记录两个目标，但只有一个 ready=true；Service 返回仍就绪的 web-b。",
+        "output": "{\n  \"phase\": \"readiness_one\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": false,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 1,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-b -- rm /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "再使第二个后端不就绪。可用端点为零，Service 请求失败；两个 Pod IP 8080 直连均成功，且 restartCount 仍为 0。",
+        "output": "{\n  \"phase\": \"readiness_zero\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": false,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": false,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 0,\n  \"request\": {\n    \"rc\": 1,\n    \"body\": \"\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" exec web-a -- touch /work/ready\nkubectl -n \"$NS\" exec web-b -- touch /work/ready\nkubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "恢复标记后先读取的 Pod 列表有 1/2 Ready，随后读取的 EndpointSlice 有 2/2 可用端点，Service 请求已成功。各项来自依次执行的 API 请求，并非同一时刻快照；本组不据此判定差异原因或精确延迟，继续复查 Pod、端点和请求。",
+        "output": "{\n  \"phase\": \"readiness_fixed\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "同一次试验后续 final_healthy 观察再次读取 Pod、EndpointSlice 和请求：两份 Pod 均 Ready，2/2 端点可用，Service 返回 atlas-web-b。这次只读复查显示各项均恢复；各 API 仍分别采样，不将它们视为事务快照。",
+        "output": "{\n  \"phase\": \"final_healthy\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      }
+    ],
+    "title": "就绪数变化会重启容器吗"
+  },
+  {
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。 调度字段使用重建对照，各阶段为不同 Pod UID；不是对已绑定 Pod 原地迁移。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "date": "2026-12-15",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "group": "kubernetes",
+    "id": "k8s-pending-selector",
+    "question": "Pending 表示容器已经启动后异常吗？",
+    "related": [
+      "pending-fit",
+      "scheduler",
+      "pod-journey"
+    ],
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pod schedule-check -o json",
+        "explain": "无额外调度限制的健康样本已绑定并 Running。",
+        "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true\n}"
+      },
+      {
+        "command": "lab.py: delete_pod(\"schedule-check\") → create(same_spec + unique_unmatched_nodeSelector)\nkubectl -n \"$NS\" get pod schedule-check -o json",
+        "explain": "重建时只增加一个不存在的节点标签值。实际条件为 Unschedulable，没有绑定节点；没有修改任何节点标签。",
+        "output": "{\n  \"phase\": \"Pending\",\n  \"bound\": false,\n  \"condition\": {\n    \"message\": \"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\",\n    \"reason\": \"Unschedulable\",\n    \"status\": \"False\",\n    \"type\": \"PodScheduled\"\n  }\n}"
+      },
+      {
+        "command": "kubectl -n \"$NS\" get pods -o json\nkubectl -n \"$NS\" get service atlas-web -o json\nkubectl -n \"$NS\" get endpointslices -l kubernetes.io/service-name=atlas-web -o json\nkubectl -n \"$NS\" exec client -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "单独的调度样本 Pending 时，两个 web 后端和 Service 仍正常。",
+        "output": "{\n  \"phase\": \"pending_unrelated_service\",\n  \"selector\": {\n    \"app\": \"web\"\n  },\n  \"targetPort\": 8080,\n  \"webPods\": [\n    {\n      \"name\": \"web-a\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    },\n    {\n      \"name\": \"web-b\",\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"restarts\": 0\n    }\n  ],\n  \"slices\": [\n    {\n      \"ports\": [\n        {\n          \"name\": \"\",\n          \"port\": 8080,\n          \"protocol\": \"TCP\"\n        }\n      ],\n      \"endpoints\": [\n        {\n          \"ready\": true,\n          \"target\": \"web-a\"\n        },\n        {\n          \"ready\": true,\n          \"target\": \"web-b\"\n        }\n      ]\n    }\n  ],\n  \"selected\": 2,\n  \"available\": 2,\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-web-b\"\n  },\n  \"direct\": {\n    \"web-a\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-a\"\n    },\n    \"web-b\": {\n      \"rc\": 0,\n      \"body\": \"atlas-web-b\"\n    }\n  }\n}"
+      },
+      {
+        "command": "lab.py: delete_pod(\"schedule-check\") → create(same_spec_without_nodeSelector)\nkubectl -n \"$NS\" exec schedule-check -- wget -T 2 -q -O - \"http://$SERVICE_IP:80/\"",
+        "explain": "去掉该调度条件后重建。新 Pod 已绑定并 Running，随后从该 Pod 请求 Service 返回正确正文。",
+        "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true,\n  \"rc\": 0,\n  \"body\": \"atlas-web-a\"\n}"
+      }
+    ],
+    "title": "没有节点能匹配的 Pod 如何恢复"
+  },
+  {
+    "boundary": "2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。 此项仅在实验所在节点获得授权后只读执行；普通集群实验不要求宿主权限。 containerd metadata 未单独采集，CRI 返回 status.id 的显式比较未单独归档；只展示已保存的关联关系。",
+    "cleanup": "本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。",
+    "date": "2026-12-15",
+    "environment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群",
+    "group": "kubernetes",
+    "id": "k8s-cri-task-cgroup",
+    "question": "一个 Pod 的 API 身份如何关联到节点上的进程与资源限制？",
+    "related": [
+      "cri-sandbox",
+      "shim-task",
+      "cpu-quota",
+      "kubelet-sync"
+    ],
+    "steps": [
+      {
+        "command": "kubectl -n \"$NS\" get pod web-a -o json\ncrictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"\ncrictl --timeout 5s inspectp \"$OWN_SANDBOX_ID\"",
+        "explain": "先从自建 Pod 得到容器 ID，再核对 CRI 标签中的 Pod UID。sandbox 和业务容器是不同对象。",
+        "output": "{\n  \"containerState\": \"CONTAINER_RUNNING\",\n  \"sandboxState\": \"SANDBOX_READY\",\n  \"podUIDMatchesContainerLabel\": true,\n  \"podUIDMatchesSandboxMetadata\": true,\n  \"containerIDEqualsSandboxID\": false\n}"
+      },
+      {
+        "command": "ctr -n k8s.io tasks ls\n读取本次容器 /proc/$OWN_PID/status 与父进程 cmdline",
+        "explain": "仅投影本次 task 行。本样本父 shim 使用 sandbox ID，task PID 与容器宿主 PID 一致；不据此推广所有运行时。",
+        "output": "{\n  \"taskStatus\": \"RUNNING\",\n  \"taskPIDEqualsContainerPID\": true,\n  \"shimBinary\": \"containerd-shim-runc-v2\",\n  \"shimArgumentMatchesSandboxID\": true,\n  \"shimArgumentMatchesContainerID\": false,\n  \"podContainerIDEqualsMatchedTaskID\": true\n}"
+      },
+      {
+        "command": "读取本次容器 /proc/$OWN_PID/cgroup 与对应 cgroup v2 文件",
+        "explain": "10000/100000 表示该容器 CPU 配额为 0.1 核，33554432 字节为 32 MiB。pids.max 为节点继承值；实验没有施加 64 PID 限额。",
+        "output": "{\n  \"hierarchy\": \"cgroup v2 / kubepods.slice / burstable Pod slice / container scope\",\n  \"cpu.max\": \"10000 100000\",\n  \"memory.max\": \"33554432\",\n  \"pids.max\": \"1644765\",\n  \"pids.current\": \"7\"\n}"
+      },
+      {
+        "command": "lab.py: cleanup() → recheck own task and cgroup",
+        "explain": "Namespace 精确清理后，本次 task、cgroup 和后续只读检查的 CRI 元数据均归零。",
+        "output": "{\n  \"ownTaskRemaining\": 0,\n  \"ownCgroupRemaining\": false,\n  \"allAttemptSandboxesRemaining\": 0,\n  \"allAttemptContainerMetadataRemaining\": 0\n}"
+      }
+    ],
+    "title": "Pod、sandbox、task 与 cgroup 怎样对应"
+  },
+  {
+    "boundary": "现场实测，单次 Deployment 探针引用对照。output 是实际 JSON 字段投影，省略随机名称、UID、节点与地址；original/candidate 由同一 Deployment 下真实 ownerReferences 相等关系映射。命令为完整脚本阶段的阅读缩写。保留 generation、observedGeneration、条件、数量、就绪、重启、owner 相等校验、EndpointSlice 目标相等校验、请求退出码与正文；未采集独立 HTTP 状态码。恢复原模板时复用了原 ReplicaSet。未验证新镜像发布、跨节点、第三方控制器或生产业务。首个准备 Namespace 在 Deployment server dry-run 拒绝后已回收，没有创建工作负载；正式对照仅一次。",
+    "cleanup": "本次两个独占 Namespace 均已回读不存在；自有 Pod、运行容器、task 和 Pod cgroup 均为 0。回收步骤保留最终 CRI 元数据和运行状态计数。脚本正常与可处理异常会核对所有权后删除精确 Namespace；强制中断时按 rollout.md 的回执入口恢复核对。",
+    "date": "2026-12-15",
+    "environment": "单节点 Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；BusyBox 1.36.1；maxSurge=1，maxUnavailable=0，progressDeadlineSeconds=30",
+    "group": "kubernetes",
+    "id": "k8s-rollout-stall",
+    "question": "为什么用户请求成功，仍不能认定最新 Deployment 发布完成？",
+    "related": [
+      "controllers",
+      "rollout",
+      "rollout-stuck"
+    ],
+    "steps": [
+      {
+        "command": "rollout-lab.py: create → observe healthy (Deployment / ReplicaSet / Pod / EndpointSlice / client wget)",
+        "explain": "generation 与 observedGeneration 均为 1；原 ReplicaSet 有一个 Ready Pod，Service 的一个 Ready 端点返回预期正文。",
+        "output": "{\n  \"phase\": \"healthy\",\n  \"deployment\": {\n    \"generation\": 1,\n    \"observedGeneration\": 1,\n    \"desired\": 1,\n    \"replicas\": 1,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"NewReplicaSetAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:08Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}"
+      },
+      {
+        "command": "rollout-lab.py: JSON Patch readiness /work/ready → /work/not-ready; observe candidate_not_ready",
+        "explain": "API 更新已经被控制器观测。两个 ReplicaSet 的父对象相同；新版 Running、未 Ready，旧版仍 Ready 并继续提供请求。",
+        "output": "{\n  \"phase\": \"candidate_not_ready\",\n  \"deployment\": {\n    \"generation\": 2,\n    \"observedGeneration\": 2,\n    \"desired\": 1,\n    \"replicas\": 2,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"ReplicaSetUpdated\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:14Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:08Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"candidate\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      },\n      {\n        \"podRole\": \"candidate\",\n        \"ready\": false,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}"
+      },
+      {
+        "command": "rollout-lab.py: wait for Progressing=False, reason=ProgressDeadlineExceeded; observe request",
+        "explain": "取得 Progressing=False / ProgressDeadlineExceeded，同时 Available=True。generation=2 仍指向故障条件；Service 的 Ready 端点属于原副本，请求正文保持正确。",
+        "output": "{\n  \"phase\": \"progress_deadline_exceeded\",\n  \"deployment\": {\n    \"generation\": 2,\n    \"observedGeneration\": 2,\n    \"desired\": 1,\n    \"replicas\": 2,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"False\",\n        \"reason\": \"ProgressDeadlineExceeded\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:45Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:45Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"candidate\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": false,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      },\n      {\n        \"podRole\": \"candidate\",\n        \"ready\": false,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}"
+      },
+      {
+        "command": "rollout-lab.py: JSON Patch readiness /work/not-ready → /work/ready; observe recovered",
+        "explain": "显式恢复原探针引用后 generation=observedGeneration=3，原 ReplicaSet 被复用，故障 ReplicaSet 的期望与实际副本均为 0。最终一个 Ready 服务端和一个端点，请求再次成功。",
+        "output": "{\n  \"phase\": \"recovered\",\n  \"deployment\": {\n    \"generation\": 3,\n    \"observedGeneration\": 3,\n    \"desired\": 1,\n    \"replicas\": 1,\n    \"updated\": 1,\n    \"ready\": 1,\n    \"available\": 1,\n    \"conditions\": [\n      {\n        \"type\": \"Available\",\n        \"status\": \"True\",\n        \"reason\": \"MinimumReplicasAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:10Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:10Z\"\n      },\n      {\n        \"type\": \"Progressing\",\n        \"status\": \"True\",\n        \"reason\": \"NewReplicaSetAvailable\",\n        \"lastUpdateTime\": \"2026-12-15T07:34:48Z\",\n        \"lastTransitionTime\": \"2026-12-15T07:34:48Z\"\n      }\n    ]\n  },\n  \"replicaSets\": [\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": true,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/ready\"\n      ],\n      \"desired\": 1,\n      \"replicas\": 1,\n      \"ready\": 1\n    },\n    {\n      \"ownerMatchesDeployment\": true,\n      \"original\": false,\n      \"probe\": [\n        \"test\",\n        \"-f\",\n        \"/work/not-ready\"\n      ],\n      \"desired\": 0,\n      \"replicas\": 0,\n      \"ready\": 0\n    }\n  ],\n  \"pods\": [\n    {\n      \"role\": \"original\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    },\n    {\n      \"role\": \"client\",\n      \"ownerMatches\": true,\n      \"phase\": \"Running\",\n      \"ready\": true,\n      \"terminating\": false,\n      \"restarts\": 0\n    }\n  ],\n  \"endpointSlices\": {\n    \"count\": 1,\n    \"ready\": 1,\n    \"ownerMatchesService\": true,\n    \"endpoints\": [\n      {\n        \"podRole\": \"original\",\n        \"ready\": true,\n        \"targetKnownPod\": true,\n        \"targetMatchesLivePod\": true\n      }\n    ]\n  },\n  \"request\": {\n    \"rc\": 0,\n    \"body\": \"atlas-rollout-ok\"\n  }\n}"
+      },
+      {
+        "command": "rollout-lab.py: verify ownership → inventory → delete exact Namespace → get --ignore-not-found; separate read-only runtime/health check",
+        "explain": "删除前发现并核对 74 类 Namespace 资源，未知对象为 0。同步等待 Namespace 删除并回读不存在；另用独立连接核对运行时与健康。sandbox 元数据和运行对象分别计数。",
+        "output": "{\n  \"namespaceRemaining\": 0,\n  \"ownedWorkloadsRemaining\": 0,\n  \"inventoryUnknownObjects\": 0,\n  \"independentReadback\": {\n    \"namespaceRemaining\": 0,\n    \"ownedPodsRemaining\": 0,\n    \"sandboxMetadataRemaining\": 0,\n    \"sandboxReadyRemaining\": 0,\n    \"sandboxStates\": [],\n    \"containerMetadataRemaining\": 0,\n    \"runningContainersRemaining\": 0,\n    \"tasksRemaining\": 0,\n    \"podCgroupsRemaining\": 0,\n    \"nodeConditions\": [\n      {\n        \"NetworkUnavailable\": \"False\",\n        \"MemoryPressure\": \"False\",\n        \"DiskPressure\": \"False\",\n        \"PIDPressure\": \"False\",\n        \"Ready\": \"True\"\n      }\n    ]\n  }\n}"
+      }
+    ],
+    "title": "服务仍回包，滚动发布却停住了"
+  }
+]

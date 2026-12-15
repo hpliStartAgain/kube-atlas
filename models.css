@@ -1,0 +1,954 @@
+/* Kube Atlas 场景模型样式。外框由网页负责；本文件只定义 .ka-model 内部。
+   语义色：蓝=配置/入口/控制，绿=真实状态/成功，橙=期望/阈值/待确认，红=失败/缺口，紫=协调/中间层。
+   宿主页面可覆盖 --ka-* 变量适配主题。 */
+
+.ka-model {
+  --ka-ink: #1c2533;
+  --ka-muted: #4f5b6b;
+  --ka-faint: #8a94a3;
+  --ka-line: #303642;
+  --ka-border: #dfe4ec;
+  --ka-surface: #ffffff;
+  --ka-soft: #f6f8fb;
+  --ka-accent: #245ce0;
+  --ka-accent-soft: #e8efff;
+  --ka-blue: #0b67b2;
+  --ka-blue-bg: #f2f8ff;
+  --ka-green: #0b7d35;
+  --ka-green-bg: #f3fbf5;
+  --ka-amber: #b26a00;
+  --ka-amber-bg: #fff9eb;
+  --ka-red: #c5221f;
+  --ka-red-bg: #fff5f5;
+  --ka-purple: #6a1b9a;
+  --ka-purple-bg: #faf5ff;
+  --ka-term: #101e34;
+  --ka-term-ink: #d2def0;
+  --ka-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  container-type: inline-size;
+  container-name: kam;
+  color: var(--ka-ink);
+  font-size: 14px;
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.ka-model *,
+.ka-model *::before,
+.ka-model *::after {
+  box-sizing: border-box;
+}
+
+/* ---------- 头部 ---------- */
+.ka-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+.ka-model-title {
+  font-weight: 650;
+  font-size: 15px;
+}
+.ka-model-frame {
+  margin: 4px 0 10px;
+  color: var(--ka-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.ka-model-read dd {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.ka-model-badge {
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  line-height: 1.5;
+}
+.ka-model-badge-blue {
+  color: var(--ka-blue);
+  background: var(--ka-blue-bg);
+}
+.ka-model-badge-amber {
+  color: var(--ka-amber);
+  background: var(--ka-amber-bg);
+}
+.ka-model-focus {
+  color: var(--ka-muted);
+  font-size: 13px;
+}
+.ka-model-sp {
+  flex: 1 1 auto;
+}
+
+.ka-model button {
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ka-model button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.ka-model button:focus-visible,
+.ka-model summary:focus-visible {
+  outline: 2px solid var(--ka-accent);
+  outline-offset: 2px;
+}
+.ka-model-reset {
+  border: 1px solid var(--ka-border);
+  background: var(--ka-surface);
+  color: var(--ka-ink);
+  border-radius: 8px;
+  padding: 4px 12px;
+  min-height: 36px;
+}
+.ka-model-reset:not(:disabled):hover {
+  border-color: var(--ka-accent);
+  color: var(--ka-accent);
+}
+
+.ka-model-warn {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--ka-amber);
+  background: var(--ka-amber-bg);
+  font-size: 13.5px;
+}
+
+/* ---------- 图 ---------- */
+.ka-model-fig {
+  margin: 0;
+}
+.ka-model-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  overflow: visible;
+}
+.ka-model-svg-n {
+  display: none;
+}
+@container kam (max-width: 560px) {
+  .ka-model-fig-dual .ka-model-svg-w {
+    display: none;
+  }
+  .ka-model-fig-dual .ka-model-svg-n {
+    display: block;
+    max-width: 420px;
+    margin: 0 auto;
+  }
+}
+.ka-model-fig figcaption {
+  margin-top: 8px;
+}
+
+.ka-model-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 13px;
+  color: var(--ka-muted);
+}
+.ka-model-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ka-model-sw {
+  width: 30px;
+  height: 12px;
+  flex: none;
+  overflow: visible;
+}
+.ka-model-legend .ka-model-box .ka-model-sw,
+.ka-model-sw.ka-model-box {
+  width: 18px;
+  height: 14px;
+}
+
+/* SVG 文字 */
+.ka-model-t {
+  fill: var(--ka-ink);
+  font-size: 14.5px;
+}
+.ka-model-t-title {
+  font-weight: 600;
+  font-size: 14.5px;
+}
+.ka-model-t-sub {
+  fill: var(--ka-muted);
+  font-size: 13.5px;
+}
+.ka-model-t-mono {
+  font-family: var(--ka-mono);
+  font-size: 13px;
+}
+.ka-model-t-zone {
+  fill: var(--ka-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+.ka-model-t-edge,
+.ka-model-t-note {
+  fill: var(--ka-muted);
+  font-size: 13px;
+  paint-order: stroke;
+  stroke: var(--ka-surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.ka-model-t-bad {
+  fill: var(--ka-red);
+  font-size: 13.5px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--ka-surface);
+  stroke-width: 4px;
+}
+.ka-model-t-good {
+  fill: var(--ka-green);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ka-model-t-req {
+  fill: var(--ka-amber);
+  font-size: 13px;
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--ka-surface);
+  stroke-width: 4px;
+}
+.ka-model-t-pill {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.ka-model-t-term {
+  fill: var(--ka-term-ink);
+  font-family: var(--ka-mono);
+  font-size: 12.5px;
+  white-space: pre;
+}
+.ka-model-hot-t {
+  fill: var(--ka-accent);
+}
+
+/* 卡片与分区 */
+.ka-model-box rect,
+.ka-model-zone rect {
+  stroke-width: 1.6;
+}
+.ka-model-dash {
+  stroke-dasharray: 6 4;
+}
+.ka-model-zone rect {
+  fill: none;
+  stroke-width: 1.2;
+}
+.ka-model-zone.ka-model-tone-blue rect {
+  fill: #f7faff;
+  stroke: #b9cfe6;
+}
+.ka-model-zone.ka-model-tone-gray rect {
+  fill: #fafbfc;
+  stroke: #d5dbe3;
+}
+.ka-model-zone.ka-model-tone-green rect {
+  fill: #f6fcf8;
+  stroke: #a8d4b6;
+}
+.ka-model-zone.ka-model-tone-purple rect {
+  fill: #fcf9ff;
+  stroke: #d2b8e3;
+}
+.ka-model-zone.ka-model-tone-unknown rect {
+  fill: none;
+  stroke: #c4cad3;
+}
+
+.ka-model-tone-blue rect,
+rect.ka-model-tone-blue {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+}
+.ka-model-tone-green rect {
+  fill: var(--ka-green-bg);
+  stroke: var(--ka-green);
+}
+.ka-model-tone-amber rect {
+  fill: var(--ka-amber-bg);
+  stroke: var(--ka-amber);
+}
+.ka-model-tone-red rect {
+  fill: var(--ka-red-bg);
+  stroke: var(--ka-red);
+}
+.ka-model-tone-purple rect {
+  fill: var(--ka-purple-bg);
+  stroke: var(--ka-purple);
+}
+.ka-model-tone-gray rect {
+  fill: var(--ka-surface);
+  stroke: #9aa4b2;
+}
+.ka-model-tone-unknown rect {
+  fill: #f6f7f9;
+  stroke: #a3acb8;
+  stroke-dasharray: 6 4;
+}
+.ka-model-tone-ink rect {
+  fill: var(--ka-term);
+  stroke: var(--ka-term);
+}
+.ka-model-tone-ink-soft rect {
+  fill: var(--ka-surface);
+  stroke: var(--ka-line);
+}
+.ka-model-box.ka-model-tone-unknown .ka-model-t {
+  fill: var(--ka-muted);
+}
+.ka-model-box.ka-model-tone-red .ka-model-t-title {
+  fill: var(--ka-red);
+}
+.ka-model-box.ka-model-tone-green .ka-model-t-title {
+  fill: #0a5f29;
+}
+.ka-model-box.ka-model-hit rect {
+  stroke-width: 2.6;
+}
+.ka-model-box.ka-model-hot rect:not(.ka-model-halo) {
+  stroke-width: 2.6;
+}
+.ka-model .ka-model-halo {
+  fill: none;
+  stroke: var(--ka-accent);
+  stroke-width: 2;
+  stroke-dasharray: none;
+  opacity: 0.55;
+}
+.ka-model-dim {
+  opacity: 0.5;
+}
+.ka-model-pickable {
+  cursor: pointer;
+}
+
+/* 图例方块沿用色调 */
+.ka-model-sw.ka-model-tone-blue rect {
+  fill: var(--ka-blue-bg);
+  stroke: var(--ka-blue);
+}
+
+/* 连线 */
+.ka-model-edge-line {
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ka-model-edge-forward .ka-model-edge-line {
+  stroke: var(--ka-line);
+}
+.ka-model-edge-return .ka-model-edge-line {
+  stroke: var(--ka-green);
+  stroke-dasharray: 2 5;
+  stroke-width: 2.4;
+}
+.ka-model-edge-control .ka-model-edge-line {
+  stroke: var(--ka-blue);
+  stroke-dasharray: 7 5;
+}
+.ka-model-edge-fail .ka-model-edge-line {
+  stroke: var(--ka-red);
+  stroke-dasharray: 8 6;
+  stroke-width: 2.4;
+}
+.ka-model-edge-view .ka-model-edge-line {
+  stroke: var(--ka-purple);
+}
+.ka-model-edge-muted .ka-model-edge-line {
+  stroke: #c3cad4;
+  stroke-dasharray: 3 4;
+}
+.ka-model-edge-flood .ka-model-edge-line {
+  stroke: var(--ka-amber);
+  stroke-dasharray: 9 4;
+}
+.ka-model-edge.ka-model-hot .ka-model-edge-line {
+  stroke-width: 3.6;
+}
+.ka-model-mk-forward {
+  fill: var(--ka-line);
+}
+.ka-model-mk-return {
+  fill: var(--ka-green);
+}
+.ka-model-mk-control {
+  fill: var(--ka-blue);
+}
+.ka-model-mk-fail {
+  fill: var(--ka-red);
+}
+.ka-model-mk-view {
+  fill: var(--ka-purple);
+}
+.ka-model-mk-muted {
+  fill: #c3cad4;
+}
+.ka-model-mk-flood {
+  fill: var(--ka-amber);
+}
+.ka-model-cable .ka-model-edge-line {
+  stroke: #7b8696;
+  stroke-width: 5;
+  stroke-dasharray: none;
+}
+.ka-model-cable-hot .ka-model-edge-line {
+  stroke: var(--ka-accent);
+  stroke-width: 6;
+  stroke-dasharray: none;
+}
+
+/* 标记 */
+.ka-model-cross circle {
+  fill: var(--ka-red-bg);
+  stroke: var(--ka-red);
+  stroke-width: 1.5;
+}
+.ka-model-cross path {
+  stroke: var(--ka-red);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  fill: none;
+}
+.ka-model-tick circle {
+  fill: var(--ka-green-bg);
+  stroke: var(--ka-green);
+  stroke-width: 1.5;
+}
+.ka-model-tick path {
+  stroke: var(--ka-green);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.ka-model-pill rect {
+  stroke-width: 1.2;
+}
+.ka-model-cube {
+  fill: none;
+  stroke: var(--ka-green);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+.ka-model-cyl path,
+.ka-model-cyl ellipse {
+  stroke-width: 1.6;
+}
+.ka-model-cyl.ka-model-tone-green path,
+.ka-model-cyl.ka-model-tone-green ellipse {
+  fill: var(--ka-green-bg);
+  stroke: var(--ka-green);
+}
+.ka-model-cyl.ka-model-tone-red path,
+.ka-model-cyl.ka-model-tone-red ellipse {
+  fill: var(--ka-red-bg);
+  stroke: var(--ka-red);
+}
+
+/* CPU 周期图 */
+.ka-model-run {
+  fill: #cfe9d7;
+  stroke: var(--ka-green);
+  stroke-width: 1.2;
+}
+.ka-model-run.ka-model-hot {
+  stroke: var(--ka-accent);
+  stroke-width: 2;
+}
+.ka-model-throttle {
+  stroke: var(--ka-red);
+  stroke-width: 1.2;
+}
+.ka-model-hatch-bg {
+  fill: var(--ka-red-bg);
+}
+.ka-model-hatch-line {
+  stroke: #e4a3a1;
+  stroke-width: 2;
+}
+.ka-model-budget {
+  stroke: var(--ka-blue);
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+}
+.ka-model-budget.ka-model-hot {
+  stroke-width: 3.6;
+}
+.ka-model-exhaust {
+  stroke: var(--ka-red);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+}
+.ka-model-axis-tick {
+  stroke: #d5dbe3;
+  stroke-width: 1;
+}
+.ka-model-axis-faint {
+  stroke: #e6eaf0;
+  stroke-width: 1;
+}
+.ka-model-req-line {
+  stroke: var(--ka-amber);
+  stroke-width: 3;
+  fill: none;
+  stroke-linecap: round;
+}
+
+/* 条形与折线 */
+.ka-model-bar-bg {
+  fill: #eef1f5;
+}
+.ka-model-bar-used {
+  fill: #a9b3c1;
+}
+.ka-model-bar-req {
+  fill: var(--ka-blue);
+}
+.ka-model-bar-over {
+  fill: var(--ka-red);
+}
+.ka-model-bar-cap {
+  stroke: var(--ka-ink);
+  stroke-width: 1.6;
+}
+.ka-model-bar-score {
+  fill: var(--ka-green);
+}
+.ka-model-line-desired {
+  stroke: var(--ka-amber);
+  stroke-width: 2.4;
+  stroke-dasharray: 7 4;
+}
+.ka-model-line-actual {
+  stroke: var(--ka-green);
+  stroke-width: 2.8;
+}
+.ka-model-limit {
+  stroke: var(--ka-red);
+  stroke-width: 1.4;
+  stroke-dasharray: 3 3;
+}
+
+/* 图例色块与线条对应 */
+.ka-model-legend .ka-model-tone-amber rect {
+  fill: var(--ka-amber-bg);
+  stroke: var(--ka-amber);
+}
+
+/* ---------- 控件 ---------- */
+.ka-model-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ka-border);
+}
+.ka-model-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ka-model-field-label {
+  font-size: 13px;
+  color: var(--ka-muted);
+  font-weight: 600;
+}
+.ka-model-field-hint {
+  font-size: 12.5px;
+  color: var(--ka-muted);
+}
+.ka-model-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  border: 1px solid var(--ka-border);
+  border-radius: 9px;
+  background: var(--ka-soft);
+  padding: 2px;
+  gap: 2px;
+}
+.ka-model-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ka-ink);
+  border-radius: 7px;
+  padding: 5px 11px;
+  min-height: 34px;
+  min-width: 40px;
+  font-size: 13.5px;
+  white-space: nowrap;
+}
+.ka-model-seg-btn:not(:disabled):hover {
+  background: var(--ka-accent-soft);
+}
+.ka-model-seg-btn[aria-checked='true'] {
+  background: var(--ka-surface);
+  color: var(--ka-accent);
+  font-weight: 650;
+  box-shadow:
+    0 0 0 1px var(--ka-accent) inset,
+    0 1px 2px rgba(20, 40, 80, 0.12);
+}
+.ka-model-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.ka-model-act {
+  border: 1px solid var(--ka-border);
+  background: var(--ka-surface);
+  color: var(--ka-ink);
+  border-radius: 8px;
+  padding: 5px 12px;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+.ka-model-act:not(:disabled):hover {
+  border-color: var(--ka-accent);
+  color: var(--ka-accent);
+}
+.ka-model-act-primary {
+  background: var(--ka-accent);
+  border-color: var(--ka-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.ka-model-act-primary:not(:disabled):hover {
+  background: #1d4fc4;
+  color: #fff;
+}
+.ka-model-stepno {
+  font-family: var(--ka-mono);
+  font-size: 13px;
+  color: var(--ka-muted);
+  padding: 0 4px;
+}
+.ka-model-note {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ka-muted);
+  flex-basis: 100%;
+}
+
+/* ---------- 读数 ---------- */
+.ka-model-read {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.ka-model-read-item {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 3px solid #b4bdc9;
+  background: var(--ka-soft);
+  border-radius: 0 6px 6px 0;
+  min-width: 0;
+}
+.ka-model-read-item dt {
+  font-size: 12.5px;
+  color: var(--ka-muted);
+}
+.ka-model-read-item dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.ka-model-read-item.ka-model-tone-green {
+  border-left-color: var(--ka-green);
+}
+.ka-model-read-item.ka-model-tone-green dd {
+  color: #0a5f29;
+}
+.ka-model-read-item.ka-model-tone-red {
+  border-left-color: var(--ka-red);
+}
+.ka-model-read-item.ka-model-tone-red dd {
+  color: var(--ka-red);
+}
+.ka-model-read-item.ka-model-tone-amber {
+  border-left-color: var(--ka-amber);
+}
+.ka-model-read-item.ka-model-tone-amber dd {
+  color: #8a5200;
+}
+.ka-model-read-item.ka-model-tone-blue {
+  border-left-color: var(--ka-blue);
+}
+.ka-model-read-item.ka-model-tone-unknown {
+  border-left-style: dashed;
+}
+.ka-model-read-item.ka-model-tone-unknown dd {
+  color: var(--ka-muted);
+  font-weight: 500;
+}
+.ka-model-changed {
+  animation: ka-model-flash 1.2s ease-out 1;
+}
+@keyframes ka-model-flash {
+  0% {
+    background: #fff1c7;
+  }
+  100% {
+    background: var(--ka-soft);
+  }
+}
+
+.ka-model-status {
+  min-height: 1.6em;
+  margin: 10px 0 0;
+  font-size: 13.5px;
+  color: var(--ka-accent);
+  font-weight: 600;
+}
+.ka-model-status:empty {
+  min-height: 0;
+  margin: 0;
+}
+.ka-model-bound {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--ka-muted);
+  line-height: 1.6;
+}
+.ka-model-bound b {
+  color: var(--ka-ink);
+  font-weight: 600;
+  margin-right: 2px;
+}
+.ka-model-anchor {
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--ka-green);
+  background: var(--ka-green-bg);
+  font-size: 13.5px;
+}
+
+/* 记录、表格与代码 */
+.ka-model-log,
+.ka-model-steps {
+  margin: 10px 0 0;
+  padding-left: 1.6em;
+  font-size: 13.5px;
+  color: var(--ka-muted);
+}
+.ka-model-log li,
+.ka-model-steps li {
+  margin: 1px 0;
+}
+.ka-model-steps li.ka-model-step-done {
+  color: var(--ka-ink);
+}
+.ka-model-steps li.ka-model-step-on,
+.ka-model-edges li.ka-model-step-on {
+  color: var(--ka-accent);
+  font-weight: 650;
+}
+.ka-model-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.ka-model-table caption {
+  text-align: left;
+  font-family: var(--ka-mono);
+  font-size: 12.5px;
+  color: var(--ka-muted);
+  padding-bottom: 4px;
+}
+.ka-model-table th,
+.ka-model-table td {
+  text-align: left;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ka-border);
+  overflow-wrap: anywhere;
+}
+.ka-model-table th {
+  font-weight: 600;
+  color: var(--ka-muted);
+  font-size: 12.5px;
+}
+.ka-model-row-new td {
+  background: var(--ka-amber-bg);
+}
+.ka-model-mono {
+  font-family: var(--ka-mono);
+  font-size: 12.5px;
+}
+.ka-model-more {
+  margin-top: 10px;
+  font-size: 13.5px;
+}
+.ka-model-more summary {
+  cursor: pointer;
+  color: var(--ka-accent);
+  font-weight: 600;
+}
+.ka-model-code {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--ka-term);
+  color: var(--ka-term-ink);
+  border-radius: 8px;
+  font-family: var(--ka-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ka-model-detail {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--ka-border);
+  border-radius: 8px;
+  font-size: 13.5px;
+}
+.ka-model-detail ul {
+  margin: 4px 0 0;
+  padding-left: 1.4em;
+}
+
+/* 窄容器：触控目标加大 */
+@container kam (max-width: 560px) {
+  .ka-model-controls {
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ka-model-seg-btn {
+    min-height: 40px;
+    padding: 6px 10px;
+  }
+  .ka-model-act {
+    min-height: 40px;
+  }
+  .ka-model-read {
+    grid-template-columns: 1fr 1fr;
+  }
+  .ka-model-seg {
+    display: flex;
+  }
+  .ka-model-seg-btn {
+    flex: 1 1 auto;
+  }
+}
+@container kam (max-width: 270px) {
+  .ka-model-read {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ka-model-changed {
+    animation: none;
+  }
+}
+
+/* 读图索引的对勾只来自当前状态下执行过的步骤。 */
+.ka-index-row {
+  fill: #f7f9fc;
+  stroke: #e0e6ef;
+}
+.ka-index-line:hover .ka-index-row,
+.ka-index-line.current .ka-index-row {
+  fill: #edf4ff;
+  stroke: #7d9fe8;
+}
+.ka-index-line.current .ka-model-t-title,
+.ka-index-current {
+  fill: #1e53bd;
+  font-weight: 650;
+}
+.ka-index-idle {
+  fill: #61738c;
+}
+.ka-index-empty {
+  fill: #cbd6e5;
+}
+.ka-index-point circle {
+  stroke: #5d88de;
+  stroke-width: 1.7;
+  fill: white;
+}
+.ka-index-point circle.ka-index-core {
+  stroke: none;
+  fill: #396ad1;
+}
+.ka-index-point.visited circle {
+  fill: #257659;
+  stroke: #257659;
+}
+.ka-index-point path {
+  fill: none;
+  stroke: white;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ka-index-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ka-muted);
+}
+.ka-index-legend span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ka-index-icon {
+  display: inline-grid;
+  place-content: center;
+  color: white;
+  border: 1.6px solid #5d88de;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: white;
+  font-size: 11px;
+  line-height: 1;
+}
+.ka-index-icon.visited {
+  background: #257659;
+  border-color: #257659;
+}
+@container kam (max-width:560px) {
+  .ka-model-k-generic .ka-model-fig figcaption {
+    display: none;
+  }
+  .ka-model-k-generic .ka-model-fig::after {
+    content: '右侧为本轮已操作数和关联总数。背景对象用于理解上下文。';
+    color: var(--ka-muted);
+    display: block;
+    font-size: 13px;
+    padding-top: 6px;
+  }
+}
