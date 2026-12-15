@@ -1,56 +1,36 @@
 # Kube Atlas 项目卡
 
-Kube Atlas 是面向 Linux 容器学习者和 Kubernetes 值班学习者的中文交互式实验室。目标是从故障现象或底层问题出发，操作对象与教学模型、核对输出并验证恢复；同时提供 74 页可读课程书与可在隔离环境复现的两套实验包。
+Kube Atlas 是一套中文互动课程。你可以[从 Linux 进程开始](https://hplistartagain.github.io/kube-atlas/#/learn/ns-handles)，一路学到 Kubernetes 控制面，也可以先接手一场 [Service 故障](https://hplistartagain.github.io/kube-atlas/#/case/service-selector)。两个 Pod 都是 Ready，客户端为什么还连不上？
 
-## 当前阶段
+## 当前交付
 
-### 首版公开状态
+2026 年 12 月 16 日，[新版课程](../specs/0002-interactive-workbench.md)在 [GitHub Pages](https://hplistartagain.github.io/kube-atlas/) 和独立静态站同步上线。[开源仓库](https://github.com/hpliStartAgain/kube-atlas)提供全部源码和课程书。
 
-[SPEC 0001](../specs/0001-public-learning-lab.md) 交付的首版已公开。当前公开入口（[GitHub 仓库](https://github.com/hpliStartAgain/kube-atlas)、[GitHub Pages](https://hplistartagain.github.io/kube-atlas/) 与既有独立静态入口）仍提供首版（`main` 基线提交 `280998dbb94281d3b3a0233c5ea94ad6f7d59fac`）。
+- **故障演练**默认使用夜间外观，可切换到亮色。17 个案例各有 5 个可检查的对象。选中对象后点「运行检查」才会显示证据。修复后要逐项复查，确认服务恢复。
+- **原理课**共 40 节，按 [7 条路线](learning-paths.md)组织。19 节课为图中的 104 个对象逐一解释了职责。在手机上可以来回切换命令和原理图，保留当前步骤。
+- **实验与读本**包括 74 页[课程书](curriculum/README.md)、15 组共 60 步[实测回放](curriculum/coverage.md)，以及 [Linux](../labs/linux/README.md) 和 [Kubernetes](../labs/kubernetes/README.md) 两套实验包。实测采集于 2026 年 12 月 15 日。每组都注明环境和版本，方便在隔离环境里复现。
+- **学习记录**保存在当前浏览器中。换设备或入口前，先[导出 JSON](guide.md#json-导出预检导入合并与替换)，再到新入口导入进度和笔记。
 
-### 本次迭代进展（SPEC 0002）
+本次重写了课程、演练和实验说明。九项检查在修复后改查新的对象或时间段，另更正了启动探针案例中的命令参数。旧版记录仍可用，完成条件、实测原始数据和实验程序未变。
 
-当前迭代为 [SPEC 0002：设备现场与全站交互体验升级](../specs/0002-interactive-workbench.md)。本机工作区已完成以下成果，**尚未提交、推送或上线**：
+上线源码为 [03da13f](https://github.com/hpliStartAgain/kube-atlas/commit/03da13f434f19dcb3e6865f1448e942ded4477a6)，页面为 [5c9bec1](https://github.com/hpliStartAgain/kube-atlas/commit/5c9bec1f62c29180453171d94ce5d068367d3fee)。页面根树与源码 `web/` 子树一致。版本、重跑检查、原站保护和恢复步骤见 [维护与恢复](../HANDOFF.md)。
 
-- **内容与产物集成**：完成 40 节原理课、17 起值班演练、15 组 60 步实测解释与 5 份实验指南的中文改写，并从 `content/` 与 `labs/` 统一生成 `web/data/`、74 页 [Markdown 课程书](curriculum/README.md) 及两套实验 ZIP（22 个成员中 7 份说明与观察文本更新，15 份脚本、原始测量与许可文件逐字保持）。内容版本摘要为 `03fe0fe4ae19a404b35ceac822bf6921346f8b86f4cecb3123b3ce8caba9a68b`，实测版本摘要为 `2cb42f8802354e4ed74c9bdb1d2f5d74bf9d1149ceb402fac7ed7813da315372`。
-- **交互与视觉实现**：实现默认夜间、可切亮色的双主题外观（独立于学习档案）、17 案五对象设备现场、19 课 104 条对象职责与已运行标记、手机课堂「看原理图 ↓ / 回到步骤 ↑」往返、9 项修后补充查询（`afterCommand`）与 1 项教学修复参数更正（`probe-loop` 采用 `--type=strategic`），以及 `web/index.html` 的 `?v=3` 缓存标识与 `importmap`。
-- **本地验证现状**：已完成构建一致性核对、非浏览器单测与状态校验；在最后四项排版与连线文件调整（`web/style.css`、`web/scene.css`、`web/explore.css`、`web/explore.js`）之前完成了 Chromium 22 个测试入口及 Chromium / WebKit 双引擎 57 项全量通关与跨路径恢复；调整之后完成了 34 组首查位置（0 px 纵向位移）、51 张案例现场图、24 组双主题交互、56 格七路线与 344 个标题采样（最低对比度 5.070:1）、1021 个可靠像素文字样本、4 类旧档 × 两路径 8 组恢复、16 张读者原图与五项本地检查。
-- **公开文档与主图**：已更新面向读者与维护者的公开文档及 `docs/assets/workbench.png`（1440×900，展示首案仅执行 Pod 检查后的真实画面），并完成静态结构、构建一致性、链接与引用核对。
-- **尚未完成项**：最终冻结候选上的独立代码评审、同版双引擎全量浏览器复测、提交与推送，以及两处公开入口的切换、线上匿名回读与回退验证。
+## 验证与里程碑
+
+| 里程碑 | 已取得的结果 |
+| --- | --- |
+| 首次练习 | PID 课与 Service 演练支持中途退出、导入记录和继续操作 |
+| 内容与实验 | 40 课、17 案、15 组实测、课程书和两套 ZIP 同源生成；原始观察与程序逐项核对 |
+| 发布前检查 | 独立代码审查和 Chromium 的 22 项综合检查通过。Chromium 与 WebKit 分别完成全部 57 项练习，并在不同访问路径间恢复记录 |
+| 公开交付 | 两站内容一致，无需登录就能读源码、下载实验包。原来的练习和笔记可以接着使用，换站后也能导入。保留了上一版的完整文件和恢复点，实际未回退 |
+
+独立线上抽验已在两个站点分别完成 Service 案全流程，并双向迁移 PID 笔记后继续第二步。线上抽验使用无头 Chromium，窄屏视口为 390 × 844 和 360 × 800；发布前的双引擎全量检查在本地站点副本完成。未覆盖实体手机、系统级输入法或屏幕阅读器。各项测试与限制见 [SPEC 0002](../specs/0002-interactive-workbench.md#验证与证据)。首版历史保留在 [SPEC 0001](../specs/0001-public-learning-lab.md)。
 
 ## 阅读与维护入口
 
-- 读者入口：[仓库首页](../README.md)、[使用与运维指南](guide.md)、[七条学习路线](learning-paths.md)、[Markdown 课程书](curriculum/README.md)、[课程与实测覆盖表](curriculum/coverage.md)。
-- 维护入口：[贡献说明](../CONTRIBUTING.md)、[维护与恢复](../HANDOFF.md)、[规范索引](standards/index.md)、[SPEC 索引](../specs/README.md)。
+- 学习：[仓库首页](../README.md)、[使用指南](guide.md)、[七条路线](learning-paths.md)、[课程书](curriculum/README.md)。
+- 贡献：[贡献说明](../CONTRIBUTING.md)、[规范索引](standards/index.md)、[SPEC 索引](../specs/README.md)。
+- 数据与恢复：[内容契约](standards/content-contract.md)、[构建校验](../scripts/build_validate.py)、[维护与恢复](../HANDOFF.md)。
+- 来源与复用：[写作与来源](standards/writing-and-sources.md)、[许可与署名](standards/licensing-and-attribution.md)。代码及工程说明采用 [MIT](../LICENSE)，原创课程采用 [CC BY 4.0](../LICENSE-CONTENT)。
 
-## 已确定目标
-
-- 公开中文课程，覆盖 Namespace、cgroup、文件系统、OCI、容器运行时、控制面、网络、存储和运维判断。
-- 浏览器回放实测观察并提供可修改的教学模型，附 Linux 和 Kubernetes 两套隔离实验包。
-- 学习记录保存在浏览器并支持导出、合并与替换恢复；以实际操作和复查决定进度。
-- 提供可读课程书、使用与自托管说明、来源与双许可署名入口。
-- 代码与工程说明使用 [MIT](../LICENSE)，原创课程使用 [CC BY 4.0](../LICENSE-CONTENT)，适用范围见 [许可与署名](standards/licensing-and-attribution.md)。
-
-## 里程碑
-
-| 里程碑 | 退出条件 | 当前状态 |
-| --- | --- | --- |
-| M0 规范准备 | 入口、许可、SPEC、恢复记录可读且结构检查通过 | 首版与 SPEC 0002 均已通过 |
-| M1 首个纵向切片 | PID 视角课和 Service 故障可操作，能验证与恢复本地存档 | 首版与 SPEC 0002 均已实现并本地验证 |
-| M2 内容与实验 | 课程、演练、专用互动、全书中文改写、统一生成与两套实验包达到逐项要求 | 本机已完成并经定向复测与本地检查 |
-| M3 冻结与复核 | 同一最终候选通过独立代码评审、双引擎全套浏览器验证、来源与公开内容核对 | 待在最终冻结候选上执行 |
-| M4 公开交付 | GitHub 源码与课程书可匿名阅读，两处静态入口同版可访问且验证可回退 | 未开始；公开入口仍提供首版 |
-
-首版 M0 至 M4 的历史证据保留在 [SPEC 0001](../specs/0001-public-learning-lab.md)。本次体验与中文升级按 [SPEC 0002](../specs/0002-interactive-workbench.md) 的 `UX-01` 至 `UX-28` 验收。
-
-## 资产入口
-
-| 事实 | 唯一维护入口 |
-| --- | --- |
-| 跨任务约定 | [规范索引](standards/index.md) |
-| 需求、设计、计划与验收 | [SPEC 索引](../specs/README.md) |
-| 当前工作区与下一动作 | [HANDOFF](../HANDOFF.md) |
-| 课程、阶段查询与存档契约 | [内容契约](standards/content-contract.md) 与 [构建校验](../scripts/build_validate.py) |
-| 来源与署名 | [写作与来源](standards/writing-and-sources.md)、[许可与署名](standards/licensing-and-attribution.md) |
-
-next_action：冻结当前包含文档与主图更新的最终本地候选，完成同版独立代码评审与双引擎全套浏览器复测；确认无阻断且取得发布授权后，再执行提交、推送、两处公开静态入口切换、线上回读与回退验证，并回写 SPEC 0002 与本页的发布状态。恢复步骤见 [HANDOFF](../HANDOFF.md)。
+next_action：按[维护与恢复](../HANDOFF.md)推进后续修订，先确定课程或交互问题，更新对应 SPEC，再重建并验证受影响的内容和读者路径。

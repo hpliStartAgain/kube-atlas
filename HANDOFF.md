@@ -1,39 +1,57 @@
 # 维护与恢复
 
-本页记录 Kube Atlas 当前工作区状态、已验证边界、未完成事项与接手恢复步骤。接手前先依次阅读 [项目入口](AGENTS.md)、[项目卡](docs/PROJECT.md)、[规范索引](docs/standards/index.md)、[SPEC 索引](specs/README.md) 与 [SPEC 0002](specs/0002-interactive-workbench.md)，再核对 `git status --short --untracked-files=all`、当前分支、HEAD 与远端状态。
+[新版课程](specs/0002-interactive-workbench.md)于 2026 年 12 月 16 日上线，包含可直接取证的故障现场、夜间与亮色两种外观、课程书和实验包。接手前依次阅读 [项目入口](AGENTS.md)、[项目卡](docs/PROJECT.md)、[规范索引](docs/standards/index.md) 和 [SPEC 索引](specs/README.md)，再核对分支、HEAD、跟踪引用与未提交文件，保留已有改动。
 
-## 公开基线与线上状态
+## 上线版本与入口
 
-- 公开仓库基线：`main` 分支提交 `280998dbb94281d3b3a0233c5ea94ad6f7d59fac`（首版 [SPEC 0001](specs/0001-public-learning-lab.md) 交付）。
-- 线上发布状态：当前 [GitHub Pages](https://hplistartagain.github.io/kube-atlas/) 与既有独立静态入口仍运行首版静态树。本轮 SPEC 0002 升级**尚未提交、推送、部署或进行线上验收**。
-
-## 当前本地未提交工作
-
-当前本地工作区基于 `main` 基线保留完整的 SPEC 0002 候选改动（共 260 项公开候选输入，含基线 245 项与新增 15 项），均未提交：
-
-| 文件范围 | 当前内容与状态 |
+| 对象 | 当前版本与用途 |
 | --- | --- |
-| `web/`（58 项） | 双主题页壳与 `?v=3` 缓存标识及 `importmap`、17 案五对象设备现场、19 课 104 对象职责图例（`web/models/lesson-scenes.js`）、手机课堂去图/返回、阶段命令解析 `probeCommand`、检索词补充、原创静态封面 `web/assets/kube-atlas.png` 及四项排版连线修订（`web/style.css`、`web/scene.css`、`web/explore.css`、`web/explore.js`） |
-| `content/`、`labs/` 与生成产物（154 项） | 40 课、17 案、15 组 60 步实测解释与 5 份实验指南完成改写并统一重建；新增 9 项可选 `afterCommand`（均为补充检查）与 1 项 `probe-loop` 教学修复参数更正（`--type=strategic`）；74 页 `docs/curriculum/` 与两套 `web/downloads/*.zip`（22 成员中 7 项说明/观察更新，15 项脚本、测量与许可逐字保持）一致。内容版本 `03fe0fe4ae19a404b35ceac822bf6921346f8b86f4cecb3123b3ce8caba9a68b`，实测版本 `2cb42f8802354e4ed74c9bdb1d2f5d74bf9d1149ceb402fac7ed7813da315372` |
-| `scripts/` 与 `tests/` | `scripts/build_validate.py` 新增 `afterCommand` 与跨阶段/处置命令归一冲突校验，`scripts/build_render.py` 同步读本渲染；测试新增 `tests/lesson_scenes.test.mjs`、`tests/ui_experience.py`、`tests/ui_phase_commands.py`、`tests/ui_workbench.py` |
-| 公开文档与主图（11 项） | 更新 `README.md`、`docs/guide.md`、`docs/learning-paths.md`、`CONTRIBUTING.md`、`docs/standards/content-contract.md`、`docs/standards/licensing-and-attribution.md`、`docs/PROJECT.md`、`HANDOFF.md`、`specs/README.md`、`specs/0002-interactive-workbench.md` 与 `docs/assets/workbench.png`（1440×900，仅查 Pod 实机原图） |
+| [公开源码](https://github.com/hpliStartAgain/kube-atlas) | `main` 的上线提交为 [03da13f](https://github.com/hpliStartAgain/kube-atlas/commit/03da13f434f19dcb3e6865f1448e942ded4477a6)，包含 260 项源码、课程和配套文件 |
+| [GitHub Pages](https://hplistartagain.github.io/kube-atlas/) | 页面提交为 [5c9bec1](https://github.com/hpliStartAgain/kube-atlas/commit/5c9bec1f62c29180453171d94ce5d068367d3fee)，根树与上线源码的 `web/` 子树相同，共 58 项 |
+| 独立静态站 `/kube-atlas/` | 与 GitHub Pages 提供相同内容。原站首页、监听端口、配置和其他服务均未改动 |
+| [课程书](docs/curriculum/README.md)与[实测覆盖](docs/curriculum/coverage.md) | 40 课、17 案、74 页课程书；15 组 60 步实测保留 2026 年 12 月 15 日的原始日期、环境与来源 |
+| 实验包 | [Linux](https://hplistartagain.github.io/kube-atlas/downloads/linux.zip)与[Kubernetes](https://hplistartagain.github.io/kube-atlas/downloads/kubernetes.zip)；运行前阅读各自指南的预检、资源预算和清理要求 |
 
-## 已验证范围与待补项
+学习进度与笔记保存在浏览器，外观偏好单独保存。换入口前先[导出 JSON 并预检导入](docs/guide.md#json-导出预检导入合并与替换)。如果两个入口都改过同一次练习，合并时会提示冲突。先分别导出备份，再决定是否替换。替换会覆盖当前入口的全部记录。
 
-| 类别 | 已完成验证与结论 | 适用边界与待补项 |
-| --- | --- | --- |
-| 构建、内容与公开文档静态检查 | `python3 -B scripts/build.py --check` 通过；`project_spec_tool.py check` 通过；27 项构建测试、122 项 Node 单测、2 组状态/档案校验通过；74 页课程书、1,608 个旧标题锚点、230 处来源投影、两 ZIP 22 成员及十份公开文档的相对链接、锚点与 89 处引用核对通过 | 静态与单测不能替代最终冻结候选的完整浏览器回归与线上访问检查 |
-| 四项视觉修订前的双引擎全套 | Chromium 148.0.7778.96 全量 22 个入口通过，Chromium 与 WebKit 26.4 各完成 57/57 全量通关与相反方向根/子路径恢复；40 课手机读图往返与 19 课 976 + 9 拓扑 144 组件状态通过 | 发生在 `web/style.css`、`web/scene.css`、`web/explore.css`、`web/explore.js` 修订之前；仅作未受影响逻辑的前序继承，**不可冒充修后全套通关** |
-| 四项视觉修订后的针对性复测 | 17 案 × 1440/390 共 34 组首查位置纵向位移均为 0 px；51 张案例现场图与首查输出核对通过；24 组双主题交互与禁存切换通过；56 格七路线折线零碰撞、344 个标题采样最低对比度 5.070:1；1021 个可靠像素样本通过（20 排除、33 不可可靠测量）；4 类旧档 × 根/子路径 8 组预检/恢复/刷新/续练/再导出通过；16 张读者原图验收通过 | 系统输入法候选窗、系统级辅助技术、正常动效全过程与未采样背景未测；不含最终冻结版双引擎完整复跑 |
-| 独立门与公开发行 | 尚未执行 | 待在冻结最终候选上完成独立代码评审、同版双引擎全套浏览器独立验收、提交推送、两处公开静态入口切换、线上匿名回读与回退验证 |
+## 已验证范围
 
-## 下一动作
+- 发布前，在同版本地站点副本上，独立代码审查和 Chromium 148.0.7778.96 的 22 项综合检查通过。Chromium 与 WebKit 26.4 各完成 40 节课和 17 个案例。将记录从根路径导入子路径或反向导入后，两份档案各自的 57 次练习、1,005 个事件和笔记均与导出时一致。
+- 发布后，匿名核对了源码、两个站点的静态文件和两套 ZIP。随后在浏览器中使用旧版记录继续练习，切到亮色后刷新，笔记和外观都还在。另用同一份记录验证了跨站导入、冲突提示和备份后替换。
+- 独立线上抽验在两个站点分别完成 Service 案的取证、判断、处置和复查，并在模拟手机宽度下双向迁移 PID 笔记、继续课程第二步。范围为无头 Chromium 与两种模拟窄屏，详细边界见下述验证记录。
+- 本次更新了实测说明和读图方式，沿用原始测量结果。检查范围见 [SPEC 0002 验证记录](specs/0002-interactive-workbench.md#验证与证据)。
 
-next_action：保持现有 260 项候选内容与生成物一致，锁定最终冻结候选清单与摘要；在最终冻结候选上执行独立代码评审与双引擎全套浏览器独立验收；确认全部阻断清零且获得发布授权后，按发布流程更新 `main`、`gh-pages` 与既有独立静态入口，完成双侧匿名回读与回退核验，最后回写 `docs/PROJECT.md`、`HANDOFF.md`、`specs/README.md` 与 `specs/0002-interactive-workbench.md` 的完成状态。
+## 重跑检查与日常维护
 
-## 维护与发布后核对约定
+课程和案例只编辑 `content/`，实测解释及实验源码只编辑 `labs/`。按[贡献说明](CONTRIBUTING.md)统一生成数据、课程书与 ZIP，核对[阶段查询、修订号和档案兼容](docs/standards/content-contract.md)。
 
-- 日常课程或实测修改只在 `content/` 与 `labs/` 进行，按 [贡献说明](CONTRIBUTING.md) 重建与校验，不要手改生成目录。涉及阶段查询、命令归一、修订号或档案兼容的规则以 [内容与数据契约](docs/standards/content-contract.md) 为准。
-- 提交、推送、部署均须按对应授权分别执行，不沿用历史发布授权代替本轮审批。发布前先留存上一份完整静态树作为回退点。
-- 发布后执行 `git fetch origin`，比较 `git rev-parse origin/main:web` 与 `git rev-parse 'origin/gh-pages^{tree}'` 确认两者一致；再在两处公开入口验证默认页面、缓存切换、深链、[两个 Pod 都是 Ready，为什么首页还打不开？](https://hplistartagain.github.io/kube-atlas/#/case/service-selector) 排查与复查流程、两套 ZIP 下载以及 [JSON 导出、预检导入、合并与替换](docs/guide.md#json-导出预检导入合并与替换)。
-- 若实验环境与前提不符、无法确认对象归属或无法保证清理，立即停止相应隔离实验。学习记录与本地环境信息由学习者自行保管，不得进入公开仓库。
+在仓库根目录运行以下命令。浏览器检查需已安装 Node.js、Python Playwright 和对应浏览器；结果目录放在仓库外。
+
+```bash
+python3 -B scripts/build.py --check
+python3 -B scripts/check.py
+OUT="$(mktemp -d)"
+python3 -B scripts/check.py --browser --artifacts "$OUT/browser"
+python3 -B tests/journeys.py --engine webkit --full-at root --artifacts "$OUT/webkit"
+```
+
+发布后先更新跟踪引用，再比较源码与页面树。
+
+```bash
+git fetch origin
+git rev-parse origin/main:web
+git rev-parse 'origin/gh-pages^{tree}'
+```
+
+两值应相同。随后在两处站点分别核对默认页、深链、双主题、[Service 演练](https://hplistartagain.github.io/kube-atlas/#/case/service-selector)的修复与复查、两套下载包，以及旧档续练与跨入口恢复。检查 `web/index.html` 的样式、入口和 `importmap` 是否使用同一缓存标识（本版为 `?v=3`）。
+
+## 恢复点与恢复步骤
+
+上一版源码 [280998d](https://github.com/hpliStartAgain/kube-atlas/commit/280998dbb94281d3b3a0233c5ea94ad6f7d59fac)及页面 [57ce214](https://github.com/hpliStartAgain/kube-atlas/commit/57ce214da9134aa96ca558cabcb86cebb6016294)均保留在 Git 历史中。独立静态站保留上一完整目录与本次切换的恢复点。本版发布未触发实际回退。
+
+1. 出现可复现的页面、HTTP 或关键交互回归时，先记录当前源码提交、页面提交、静态目录指向与异常范围。
+2. 核对恢复点仍完整，且当前引用、目录和保护对象与发布记录相符。出现后续独立变更时先评估影响，停止覆盖受影响对象。
+3. Git 使用保留历史的恢复提交，成对恢复源码与页面；独立静态站按部署记录恢复旧目录指向。
+4. 回读源码与页面树、默认入口、MIME、压缩、深链、ZIP 和关键练习，再核对原站、监听和其他服务。学习档案由浏览器保留。
+
+next_action：后续课程或交互修订从对应 SPEC 开始，按贡献说明完成生成与受影响验证，再更新版本和维护记录。隔离实验的环境、对象归属或清理条件不满足时停止执行。
