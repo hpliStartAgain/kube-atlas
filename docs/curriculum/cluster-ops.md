@@ -1,29 +1,20 @@
-# 集群运维检查
+<a id="集群运维检查"></a>
 
-建立升级与维护前的检查顺序：版本偏差、证书有效期、控制面健康、PDB 与节点维护流程，理解 kubeadm 升级次序与恢复演练的边界，避免把维护变成故障。
+# 维护前，逐项查版本、健康和预算
 
-从 API 对象到请求成功 · 第 17 项 · 预计 25 分钟 · 内容修订 1
-
-[在线练习](https://hplistartagain.github.io/kube-atlas/#/learn/cluster-ops) · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
-## 系统对象与关系
-
-| 对象 | 观察线索 |
-| --- | --- |
-| 版本偏差 | 组件版本差多少 |
-| 证书 | 公开证书何时到期 |
-| 控制面组件 | 就绪检查覆盖哪些依赖 |
-| 节点维护 | 禁调度与驱逐分别看哪里 |
-| PDB 与工作负载 | 预算对应哪些健康副本 |
-| 备份与恢复 | 恢复还需验证哪些行为 |
+按组件版本、证书、控制面和维护对象逐项读取基线，再看 drain 预演覆盖了什么。区分禁调度、Eviction 与实际恢复，把升级顺序和回退材料提前核对。
 
 ## 本课问题
 
-集群升级与节点维护前，按什么顺序检查才不会把维护变成故障？
+准备维护一个节点，哪些读数能支持继续，哪些结果需要先停下来核对？
 
-## 步骤 1：核对版本偏差
+[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/cluster-ops) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-升级前必须知道当前各组件版本与支持的偏差范围，否则升级本身会制造不支持状态。
+<a id="步骤-1核对版本偏差"></a>
+
+## 步骤 1：先列出各组件实际版本
+
+将客户端、API Server 和节点版本放在一起，再与目标版本的支持范围比较，检查升级中间状态是否也满足条件。
 
 ### 操作
 
@@ -33,7 +24,7 @@ kubectl get nodes -o wide
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 Client Version: v1.34.x
@@ -41,13 +32,17 @@ Server Version: v1.34.x
 nodes: VERSION v1.34.x（教学推演样例）
 ```
 
-版本偏差策略：kubelet 不得新于 kube-apiserver，最多旧 3 个 minor（1.25 之前最多旧 2 个）；kube-controller-manager/scheduler 不得新于 apiserver，最多旧 1 个；HA 集群各 apiserver 相差最多 1 个 minor；kubectl 与 apiserver 相差最多 1 个 minor。升级一次跨一个 minor。输出为教学推演样例。
+教学样例的客户端、服务端和节点都是 v1.34.x。节点表给出的主要是 kubelet 版本，不能据此推断所有控制面组件或运行时版本一致。
+
+本课版本范围中，kubelet 不得新于 kube-apiserver，可最多旧 3 个 minor，kubelet 1.25 之前最多旧 2 个。controller-manager、scheduler 不得新于 API Server，可最多旧 1 个。高可用（HA）部署中的 API Server 最多相差 1 个 minor，kubectl 则可相差正负 1 个。具体升级工具还有自己的约束，一次按一个 minor 规划。
 
 </details>
 
-## 步骤 2：核对证书有效期
+<a id="步骤-2核对证书有效期"></a>
 
-证书过期会让控制面或节点突然失联。升级前检查有效期是低成本高价值动作。
+## 步骤 2：只读查看证书剩余时间
+
+在获准的控制面节点读取 check-expiration，确认当前证书由谁签发、何时到期，暂不执行续期。
 
 ### 操作
 
@@ -57,20 +52,24 @@ kubeadm certs check-expiration
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 CERTIFICATE AUTHORITY 各证书剩余有效期（教学推演样例）
 kubeadm 默认证书有效期 1 年，CA 10 年
 ```
 
-kubeadm 生成的客户端证书默认有效期 1 年，CA 默认 10 年（可由 certificateValidityPeriod/caCertificateValidityPeriod 配置）。check-expiration 只读列出剩余时间；renew 续期控制面证书，kubelet 客户端证书经 rotateCertificates 自动轮换（serving 证书需审批 CSR）。续期后要验证组件重新加载与信任链。本步为教学推演，节点侧命令需授权。
+kubeadm 参考默认证书有效期为 1 年，CA 为 10 年，可由 certificateValidityPeriod、caCertificateValidityPeriod 等配置调整。check-expiration 展示剩余时间，仍应区分外部管理的证书和实际部署。
+
+控制面 renew、kubelet 客户端 rotateCertificates 与 serving 证书的签名请求（CSR）是不同流程，不能仅凭文件已续期认定运行组件已加载。续期完成后还需核对信任链与实际使用证书。本步只有教学摘要，节点读取需要授权。
 
 </details>
 
-## 步骤 3：核对控制面健康
+<a id="步骤-3核对控制面健康"></a>
 
-升级与维护要在健康基线上进行。先确认 API、etcd 与控制器都正常。
+## 步骤 3：分别读 API 就绪和组件状态
+
+检查目标 API Server 的 readyz、livez 与 kube-system 组件状态，确认当前是否适合继续规划，再按需要单独查 etcd。
 
 ### 操作
 
@@ -81,7 +80,7 @@ kubectl get --raw '/livez?verbose'
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 readyz check passed
@@ -89,22 +88,26 @@ kube-system: apiserver/etcd/controller-manager/scheduler Pod Running
 （教学推演样例）
 ```
 
-readyz 汇总 API Server 就绪检查（含 etcd 连通），livez 反映存活；kube-system 组件 Pod 状态提供组件级视图。etcd 健康可另用 endpoint health/status 只读核对（见 etcd-watch 课）。不健康时先修复再升级。输出为教学推演样例。
+readyz 检查所访问 API Server 的就绪，包括它所配置的依赖检查，livez 关注存活。kube-system 的 Running 只是一层进程状态，不能独立证明组件调谐、所有 etcd 成员与业务都健康。
+
+如需成员健康，另在授权范围内读 endpoint health/status，见 etcd-watch。API 健康、成员状态与业务请求分别记录。不健康时先定位，再决定是否继续升级，教学输出本身不是维护准入证据。
 
 </details>
 
-## 步骤 4：走节点维护流程（dry-run）
+<a id="步骤-4走节点维护流程dry-run"></a>
 
-维护的标准动作是 cordon → drain → 维护 → uncordon。用服务端 dry-run 安全演练 drain。
+## 步骤 4：读取预算，再看 drain 预演
+
+这一步使用服务端 dry-run，不执行真实维护。先读 PDB、目标 Pod 与节点原状态，再对照预演输出，区分它与实际驱逐。
 
 ### 先预测
 
-drain 遇到一个 disruptionsAllowed=0 的 PDB 保护的 Pod，先预测默认行为？
+考虑正常实际执行的 drain：一个健康 Pod 受已更新到最新状态的 PDB 保护，disruptionsAllowed=0，未使用绕过 Eviction 的选项。默认会怎样？
 
-1. 强制删除该 Pod 后继续驱逐
-2. 跳过该 Pod 并标记维护完成
-3. 等待并重试，直到 PDB 允许
-4. 把节点标记为 NotReady 状态
+1. 强行删除这个 Pod，再继续驱逐
+2. 跳过这个 Pod，并宣布维护完成
+3. 等待并重试，直到预算允许
+4. 把节点 Ready 改为 NotReady
 
 ### 操作
 
@@ -115,23 +118,31 @@ kubectl get node <node-name> -o jsonpath='{.spec.unschedulable}'
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 （教学推演样例：dry-run 列出将被驱逐的 Pod，不真正驱逐；PDB 不允许时报告等待）
 ```
 
-cordon 标记 unschedulable（NoSchedule），阻止新绑定；drain 经 Eviction API 逐个驱逐，受 PDB 约束，disruptionsAllowed 为 0 时等待；DaemonSet Pod 默认不驱逐（--ignore-daemonsets），本地 emptyDir 数据需 --delete-emptydir-data 才会清除（有数据风险，要确认）。维护完成后 uncordon 恢复调度。本步用 --dry-run=server 模拟，不真正驱逐。输出为教学推演样例。
+维护通常先 cordon，设置 spec.unschedulable，再通过 drain 处理符合条件的 Pod，维护与验证完成后 uncordon。禁调度不会直接删除现有 Pod，也不等同于设置 NodeReady。
+
+真实 drain 默认使用 Eviction API，需结合 PDB、就绪和其他阻塞判断。--ignore-daemonsets 允许保留 DaemonSet Pod，emptyDir 清除涉及数据风险，--delete-emptydir-data 需按实际数据归属决定。
+
+本步仅预演，输出不证明真实驱逐已经发生，也不能替代实际 Eviction 的全部准入、等待和并发条件。PDB 为零时的实际等待与重试要和当前 dry-run 分开理解，节点 unschedulable 应保留原值并回读。
 
 答案：第 3 项。
 
-drain 默认经 Eviction API 驱逐并尊重 PDB，disruptionsAllowed 为 0 时等待副本恢复健康后重试，不会强删或静默跳过。如何区分其他选项：强制删除需要显式 --force 或 --disable-eviction（改用 delete），绕过 PDB 保护，属高风险动作而非默认；跳过并标记完成不符合 drain 语义，未驱逐的 Pod 仍在节点上；NotReady 是节点健康状态，与维护动作无关。验证方法是读 PDB 状态与 drain 输出。
+这个真实驱逐请求经 Eviction API 检查预算，额度为 0 时通常等待并重试，不能静默跳过受保护 Pod 后宣布完成。
+
+--force 允许 drain 处理部分没有控制器管理的 Pod，不等于绕过 PDB。--disable-eviction 会改用 delete，预算保护范围因而不同，不能把两者混称强制驱逐。NotReady 来自健康状态，不是 drain 的默认结果。这里判断实际行为，不以 dry-run 片段证明实际等待时长。
 
 </details>
 
-## 步骤 5：明确升级与恢复演练的边界
+<a id="步骤-5明确升级与恢复演练的边界"></a>
 
-升级与恢复都是集群级变更，顺序与回退点要在动手前确定。
+## 步骤 5：先写清升级顺序与可恢复材料
+
+只读取 upgrade plan，将版本路径、备份和验证目标列清楚。升级、续期与恢复都需要另外的执行范围，本课不运行它们。
 
 ### 操作
 
@@ -142,53 +153,86 @@ kubectl get nodes -o wide
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 （教学推演样例：upgrade plan 列出可用版本与组件升级建议，不改变集群）
 ```
 
-kubeadm 升级顺序：先升级 kube-apiserver（upgrade apply），再升级 controller-manager/scheduler，然后逐节点升级 kubelet/kube-proxy（upgrade node），一次一个 minor。升级前备份 etcd 快照与关键配置；恢复演练用快照在维护窗口重建，验证 API 健康与工作负载恢复后再宣布完成。升级与恢复都不在本课实验中执行。输出为教学推演样例。
+kubeadm upgrade plan 提供规划信息。一般先处理控制面，使 API Server 版本能够容纳后续 controller-manager、scheduler 与节点组件，再按工具流程逐节点处理 kubelet、kube-proxy 等。
+
+upgrade apply 用于首个控制面节点的升级步骤，upgrade node 处理其余节点相应配置，kubelet 等软件包更新还需按工具文档执行，不能把一个命令名称当作全部软件包升级。一次跨一个 minor，保持所有中间状态受支持。
+
+事前核对 etcd 快照、预写日志（WAL）等实际保存材料和关键配置，恢复位置取决于备份与方法。恢复需验证 API、组件与工作负载请求，不能只看成员列表。这里为教学规划，不构成升级或恢复已完成的证据。
 
 </details>
 
 ## 原理深读
 
-### 版本偏差策略与升级次序
+<details>
+<summary>沿着观察继续读</summary>
 
-版本偏差策略规定组件间的支持范围：kubelet 不得新于 kube-apiserver，最多旧 3 个 minor（kubelet 1.25 之前最多旧 2 个）；kube-controller-manager、kube-scheduler、cloud-controller-manager 不得新于 apiserver，最多旧 1 个；
+<a id="版本偏差策略与升级次序"></a>
 
-HA 集群最新与最旧 apiserver 相差最多 1 个 minor；kubectl 与 apiserver 相差最多 1 个 minor（新旧均可）。这决定了升级次序：先升 kube-apiserver，再升 controller-manager/scheduler，最后逐节点升 kubelet/kube-proxy，保证过程中任何组件都不新于 apiserver。
+### 升级次序由支持范围决定
 
-kubeadm upgrade plan 只读规划，upgrade apply 升级首个控制面节点，upgrade node 升级其余控制面与 worker 节点；一次跨一个 minor，不跳版本。
+kubelet 不得新于 kube-apiserver，参考策略允许最多旧 3 个 minor，kubelet 1.25 之前最多旧 2 个。kube-controller-manager、kube-scheduler、cloud-controller-manager 不得新于所连接 API Server，最多旧 1 个 minor。
 
-升级期间短暂偏差是预期的，长期超出偏差才是不支持状态。反例：先升 kubelet 再升 apiserver（kubelet 新于 apiserver 不支持）；跨多个 minor 升级；HA 集群 apiserver 版本差超过 1；升级前不备份 etcd。具体部署工具可能有额外限制，以工具文档为准。
+HA 最新与最旧 API Server 最多相差 1 个 minor。kubectl 与 API Server 可相差正负 1 个 minor。多版本 API Server 并存时，还应核对客户端连接到哪一个版本，不能只比较一个节点。
 
-### 证书、维护流程与恢复演练的检查顺序
+因此先规划控制面，再逐节点处理相关组件，避免先升 kubelet 使其新于 API Server。kubeadm upgrade plan 负责规划，upgrade apply、upgrade node 分别属于首个控制面与后续节点步骤，软件包与配置的完整操作以工具文档为准，一次跨一个 minor。
 
-证书：kubeadm 客户端证书默认 1 年、CA 默认 10 年，check-expiration 只读核对，renew 续期控制面证书，kubelet 客户端证书经 rotateCertificates 自动轮换、serving 证书 CSR 需审批；续期后验证组件加载与信任链，避免续期了但组件仍用旧证书。
+升级中的版本偏差也必须处于支持范围，不是等长期存在才算不支持。跨多个 minor、API Server 版本差过大或没有可恢复材料，都需要在执行前解决。
 
-维护流程：cordon（NoSchedule 阻止新绑定）→ drain（Eviction API 驱逐，尊重 PDB，DaemonSet 默认保留，emptyDir 数据清除需显式标志且有数据风险）→ 维护 → uncordon。drain 卡住先读 PDB 的 disruptionsAllowed 与 Pod 就绪数，而不是 --force 强推。
+<a id="证书维护流程与恢复演练的检查顺序"></a>
 
-恢复演练：etcd 快照加 WAL 是时间点恢复的基础，restore 需停成员、重建数据目录、校验集群健康，属维护窗口内的集群级变更；演练要验证 API 健康、组件版本与工作负载端到端恢复，而不是只看成员列表。
+### 证书、节点维护与备份，按对象分别验收
 
-检查顺序建议：版本偏差 → 证书有效期 → 控制面健康 → PDB 与 workload 分布 → 备份 → 变更 → 验证。反例：不查 PDB 就 drain；续期不验证；无快照就升级；把恢复演练当日常排障手段。
+证书先查剩余有效期与管理方式。kubeadm 参考默认客户端证书 1 年、CA 10 年。renew、客户端 rotateCertificates、serving CSR 审批各自有条件，续期后还要确认运行组件加载了相应证书和信任链。
+
+节点维护先禁调度，再通过 Eviction 处理工作负载，维护和验证完成后再恢复调度。PDB、DaemonSet、emptyDir 与无控制器 Pod 都有各自检查点。--force 不代表绕过 PDB，直接 delete 或禁用 Eviction 才改变预算检查路径，不能用选项名称代替语义。
+
+备份需记录快照、WAL、关键配置及其时间。能恢复到哪个状态取决于实际材料和恢复方法，不存在只看这些文件名就能承诺的任意时点保证。restore 涉及停成员、重建数据目录与健康校验，应在授权维护窗口执行，并验证业务。
+
+可按版本偏差、证书、控制面、PDB 与工作负载分布、备份材料、变更、验证的顺序准备。预演、受理、组件可用与业务恢复各自需要证据，不能相互代替。
+
+</details>
+
+<details>
+<summary>看系统对象与关系</summary>
+
+## 系统对象与关系
+
+| 对象 | 观察线索 |
+| --- | --- |
+| 版本偏差 | 实际组件版本相差多少 |
+| 证书 | 当前证书何时到期 |
+| 控制面组件 | readyz 检查了哪些依赖 |
+| 节点维护 | 禁调度和驱逐各看哪个字段 |
+| PDB 与工作负载 | 预算选择了哪些健康 Pod |
+| 备份与恢复 | 恢复后还需验证哪些请求 |
+
+</details>
 
 ## 迁移练习
 
-计划把集群从 1.34 升级到 1.35，下列哪个顺序符合版本偏差策略？
+换一个场景，再用刚才的机制判断一次。
+
+计划从 1.34 升到 1.35，以下哪种顺序符合本课版本偏差约束？
 
 1. 先升 apiserver，再升控制器，最后升 kubelet
-2. 先升所有节点的 kubelet，再升控制面组件
-3. 先把 etcd 升到最新主版本，再升 Kubernetes 组件
-4. 先把 kubectl 升到 1.36，再升其余组件
+2. 先把所有 kubelet 升级，再处理控制面
+3. 先将 etcd 升到最新主版本，再处理 Kubernetes
+4. 先把 kubectl 升到 1.36，再升级其他组件
 
 <details>
-<summary>展开迁移题答案</summary>
+<summary>看答案与理由</summary>
 
 答案：第 1 项。
 
-升级中其他组件不得新于 apiserver，因此先升 apiserver，再升控制器与调度器，最后逐节点升 kubelet/kube-proxy，全程保持支持偏差。其他选项何时再考虑：先升 kubelet 会让 kubelet 新于 apiserver，违反策略，任何情况都不采用；etcd 主版本升级是独立变更，与 Kubernetes minor 升级无绑定关系，需单独评估；kubectl 1.36 相对 apiserver 1.34 差 2 个 minor，超出 ±1 支持范围，升级期间应使用与 apiserver 相差 1 以内的 kubectl。
+先使 API Server 的版本能够支持后续组件，再处理控制器与节点 kubelet，逐步保持支持范围。具体工具的完整步骤还需单独核对。
+
+先升 kubelet 会使其新于 1.34 API Server。etcd 主版本不是 Kubernetes minor 的固定前置步骤，需要独立兼容性评估。kubectl 1.36 相对 1.34 API Server 跨 2 个 minor，也超出正负 1 的参考范围。
 
 </details>
 
@@ -197,22 +241,22 @@ kubeadm upgrade plan 只读规划，upgrade apply 升级首个控制面节点，
 <details>
 <summary>展开四种组合与验证方法（教学推演）</summary>
 
-禁止新调度就代表可以驱逐已有 Pod 吗？
+新调度资格与健康 Pod 驱逐，分别受什么约束？
 
-只比较新普通 Pod 的节点候选资格与一次健康 Pod 的驱逐。无直接绑定、特殊容忍或其他阻塞，PDB 状态新鲜且无并发驱逐。
+本模型比较普通新 Pod 的节点候选资格，以及一次健康 Pod 的 Eviction。固定无直接绑定、特殊容忍或其他阻塞，PDB 状态已更新到最新且无并发驱逐。
 
-| 组别 | 节点调度开关 | PDB 允许中断数 | 预期现象 | 为什么 | 怎样核对 |
+| 组别 | 节点是否禁调度 | PDB 可用中断数 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 允许新调度 | 1 | 可作调度候选，允许一次驱逐 | 节点未禁调度，PDB 还有一次中断额度。新副本仍可能进入该节点，尚未建立维护隔离。 | 分别读取节点 unschedulable 与 PDB 的 disruptionsAllowed，核对被保护 Pod 的选择器。 |
-| B | 允许新调度 | 0 | 可作调度候选，驱逐受阻 | 节点仍可承接新调度，但健康 Pod 的驱逐受零额度约束。调度资格与中断预算互不替代。 | 对照节点调度字段，以及 PDB 的 currentHealthy、desiredHealthy 与允许中断数。 |
-| C | 禁止新调度 | 1 | 不作调度候选，允许一次驱逐 | 禁调度只排除新的普通调度，不直接删除已有 Pod。预算允许时一次驱逐可继续。 | 核对节点禁调度字段、已有 Pod 的绑定和 PDB 额度，区分候选排除与实际驱逐事件。 |
-| D | 禁止新调度 | 0 | 不作调度候选，驱逐受阻 | 节点已经禁调度，但零预算仍会挡住健康 Pod 的驱逐。不能以禁调度成功推断 drain 已完成。 | 分别检查节点禁调度状态和 PDB 健康数缺口，再对照仍在节点上的受保护 Pod。 |
+| A | 允许新调度 | 1 | 可作调度候选，可执行一次驱逐 | 节点尚未禁调度，健康 Pod 的预算还有 1，新副本也仍可能选入该节点。 | 分别读 unschedulable 与 disruptionsAllowed，核对 PDB selector 和目标 Pod。 |
+| B | 允许新调度 | 0 | 可作调度候选，驱逐等待 | 新调度资格仍在，但健康 Pod 没有本次可用中断额度。 | 比较节点字段与 PDB currentHealthy、desiredHealthy、disruptionsAllowed。 |
+| C | 禁止新调度 | 1 | 排除新调度候选，可执行一次驱逐 | 禁调度本身不删除原 Pod，预算允许时相应 Eviction 可继续。 | 分别核对节点字段、已有 Pod 绑定与预算，再读实际驱逐记录。 |
+| D | 禁止新调度 | 0 | 排除新调度候选，驱逐等待 | 节点已禁调度，健康 Pod 的零预算仍是另一项限制，不能由 cordon 推出 drain 完成。 | 读节点禁调度与 PDB 缺口，再对照仍留在节点上的目标 Pod。 |
 
 </details>
 
 ## 独立复现与预检
 
-可丢弃测试集群与 kubectl 权限；本实验以只读检查与 dry-run 为主，不执行真实升级、续期或驱逐。节点侧 kubeadm 命令为可选且需授权。停止条件：无可用集群、权限不足或 readyz 失败时记录并停止。
+在可丢弃测试集群用获授权 kubectl 身份读取状态与服务端 dry-run，不执行真实升级、续期或驱逐。先选定节点并记录其 spec.unschedulable 原值。节点侧 kubeadm 为可选项，需要单独授权。无可用集群、权限不足或 readyz 失败时记录并停止。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -226,11 +270,12 @@ kubectl drain <node-name> --ignore-daemonsets --dry-run=server
 kubectl get node <node-name> -o jsonpath='{.spec.unschedulable}'
 ```
 
-预期与验证：读到客户端/服务端/节点版本并对照偏差策略；readyz 通过；PDB 清单可读；drain dry-run 列出将驱逐的 Pod 而不真正驱逐，节点 unschedulable 字段未被修改。可选节点侧 kubeadm certs check-expiration 与 upgrade plan 只读输出。
+预期与验证：读取客户端、服务端与节点版本，按实际组件版本核对偏差。记录 readyz、PDB 和 drain 预演。预演不等于真实驱逐验证，不以其输出断言实际等待过程。执行后节点 unschedulable 应仍为原值。可选 kubeadm certs check-expiration、upgrade plan 只用于读取规划，未执行升级或续期。
+
 
 ## 清理
 
-本实验不创建对象、不修改节点状态（drain 为 dry-run），无需清理；确认节点 spec.unschedulable 仍为原值。
+本实验不创建对象，drain 使用 dry-run。回读节点 spec.unschedulable 与原值一致，确认未改变节点或驱逐 Pod，无需删除资源。
 
 ## 关联实测
 
@@ -238,7 +283,14 @@ kubectl get node <node-name> -o jsonpath='{.spec.unschedulable}'
 
 ## 来源
 
-教学推演：本课命令输出（版本、证书、readyz、drain 模拟）为教学推演样例，未在真实集群执行；版本偏差范围、kubeadm 证书默认有效期与续期机制、升级次序、cordon/drain/uncordon 语义与 PDB 交互均依据所引官方文档。配套现场实验未覆盖升级与维护，真实升级、续期与恢复须按各自授权与维护窗口执行，本课不提供其执行命令。
+<details>
+<summary>看来源、版本与改编范围</summary>
+
+教学推演：版本、证书、API 健康与 drain 预演均为教学推演，未在真实集群执行。版本范围、证书默认值、kubeadm 流程和 PDB 语义依据所列文档，具体版本、工具限制和 dry-run 覆盖需结合环境核对。
+
+配套现场实验未覆盖升级维护。实际升级、续期、恢复与驱逐不属于本实验。快照与 WAL 保留技术脉络，不作为任意时间点恢复承诺，预演也不作为实际 Eviction 成功的证明。
+
+内容修订：1。
 
 - [Kubernetes 文档：版本偏差策略](<https://kubernetes.io/releases/version-skew-policy/>)
 - [Kubernetes 文档：kubeadm 证书管理](<https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-certs/>)
@@ -246,13 +298,17 @@ kubectl get node <node-name> -o jsonpath='{.spec.unschedulable}'
 - [Kubernetes 文档：中断与 PDB](<https://kubernetes.io/docs/concepts/workloads/pods/disruptions/>)
 - [etcd v3.5 文档：灾难恢复](<https://etcd.io/docs/v3.5/op-guide/recovery/>)
 
+</details>
+
 ## 关联课程与演练
 
-- [etcd-watch](etcd-watch.md)
-- [node-pressure](node-pressure.md)
-- [hpa-pdb](hpa-pdb.md)
-- [management-plane](management-plane.md)
-- [api-admission](api-admission.md)
+- [WATCH 断了，旧版本还能接着用吗？](etcd-watch.md)
+- [节点有压力，先读条件和时间](node-pressure.md)
+- [HPA 在算什么，PDB 又在等什么](hpa-pdb.md)
+- [管理界面的状态，去下游再核对](management-plane.md)
+- [换个身份创建 Pod](api-admission.md)
+
+上一篇：[HPA 在算什么，PDB 又在等什么](hpa-pdb.md) · 下一篇：[管理界面的状态，去下游再核对](management-plane.md)
 
 ---
 

@@ -1,6 +1,10 @@
-# 服务仍回包，滚动发布却停住了
+<a id="服务仍回包滚动发布却停住了"></a>
 
-为什么用户请求成功，仍不能认定最新 Deployment 发布完成？
+# 请求成功了，最新发布完成了吗
+
+单副本 Deployment 更新探针引用后，哪些字段分别证明控制器看到了更新、候选已就绪和用户请求成功？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/k8s-rollout-stall/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：单节点 Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；BusyBox 1.36.1；maxSurge=1，maxUnavailable=0，progressDeadlineSeconds=30
 
@@ -11,7 +15,7 @@ rollout-lab.py: create → observe healthy (Deployment / ReplicaSet / Pod / Endp
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -93,7 +97,7 @@ rollout-lab.py: create → observe healthy (Deployment / ReplicaSet / Pod / Endp
 }
 ```
 
-generation 与 observedGeneration 均为 1；原 ReplicaSet 有一个 Ready Pod，Service 的一个 Ready 端点返回预期正文。
+先确认 generation 和 observedGeneration 都为 1，再看 desired、replicas、updated、ready、available 均为 1。原 ReplicaSet 拥有一个 Ready Pod，EndpointSlice 的目标也核对到该 Pod。request 的 rc=0 和 atlas-rollout-ok 是单独的请求证据，不是从就绪状态推算出来的。
 
 </details>
 
@@ -104,7 +108,7 @@ rollout-lab.py: JSON Patch readiness /work/ready → /work/not-ready; observe ca
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -212,7 +216,7 @@ rollout-lab.py: JSON Patch readiness /work/ready → /work/not-ready; observe ca
 }
 ```
 
-API 更新已经被控制器观测。两个 ReplicaSet 的父对象相同；新版 Running、未 Ready，旧版仍 Ready 并继续提供请求。
+探针引用改变后，generation 与 observedGeneration 均为 2，控制器已经看到了更新。replicas=2 中只有一个 updated，两个 ReplicaSet 的 owner 都匹配本次 Deployment。候选 Running 但未 Ready，原副本仍 Ready，EndpointSlice 的可用目标属于原副本，所以请求仍返回正确正文。控制器观测到更新不表示候选已可用。
 
 </details>
 
@@ -223,7 +227,7 @@ rollout-lab.py: wait for Progressing=False, reason=ProgressDeadlineExceeded; obs
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -331,7 +335,7 @@ rollout-lab.py: wait for Progressing=False, reason=ProgressDeadlineExceeded; obs
 }
 ```
 
-取得 Progressing=False / ProgressDeadlineExceeded，同时 Available=True。generation=2 仍指向故障条件；Service 的 Ready 端点属于原副本，请求正文保持正确。
+本次确实采到 Progressing=False、reason=ProgressDeadlineExceeded，同时 Available=True。generation 仍为 2，候选仍未 Ready，原副本继续提供可用端点并返回正文。这几个字段回答发布进度与最低可用性两个问题，单次请求成功不能证明最新发布完成，也不能把进度超限当作自动恢复。
 
 </details>
 
@@ -342,7 +346,7 @@ rollout-lab.py: JSON Patch readiness /work/not-ready → /work/ready; observe re
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -436,7 +440,7 @@ rollout-lab.py: JSON Patch readiness /work/not-ready → /work/ready; observe re
 }
 ```
 
-显式恢复原探针引用后 generation=observedGeneration=3，原 ReplicaSet 被复用，故障 ReplicaSet 的期望与实际副本均为 0。最终一个 Ready 服务端和一个端点，请求再次成功。
+脚本显式恢复原探针引用后，generation=observedGeneration=3，期望、总副本、updated、ready、available 都为 1。原 ReplicaSet 被复用，故障 ReplicaSet 的期望与实际副本均降为 0。最终一个 Ready 服务端对应一个 Ready 端点，请求再次返回预期正文，发布状态和请求结果分别得到验证。
 
 </details>
 
@@ -447,7 +451,7 @@ rollout-lab.py: verify ownership → inventory → delete exact Namespace → ge
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -477,25 +481,25 @@ rollout-lab.py: verify ownership → inventory → delete exact Namespace → ge
 }
 ```
 
-删除前发现并核对 74 类 Namespace 资源，未知对象为 0。同步等待 Namespace 删除并回读不存在；另用独立连接核对运行时与健康。sandbox 元数据和运行对象分别计数。
+删除前的独立清单共检查了 74 类命名空间级资源。这里节选了检查结果，inventoryUnknownObjects=0 表示没有发现归属不明的对象。脚本随后只删除本次实验创建的 Namespace，并等到查询确认它已不存在。independentReadback 来自另一条独立连接，另查 sandbox 元数据、运行容器、task、Pod cgroup 与节点健康。sandboxMetadataRemaining 和 sandboxReadyRemaining 分开计数，不能把仅无运行对象当作元数据已清空。
 
 </details>
 
 ## 适用边界
 
-现场实测，单次 Deployment 探针引用对照。output 是实际 JSON 字段投影，省略随机名称、UID、节点与地址；original/candidate 由同一 Deployment 下真实 ownerReferences 相等关系映射。命令为完整脚本阶段的阅读缩写。保留 generation、observedGeneration、条件、数量、就绪、重启、owner 相等校验、EndpointSlice 目标相等校验、请求退出码与正文；未采集独立 HTTP 状态码。恢复原模板时复用了原 ReplicaSet。未验证新镜像发布、跨节点、第三方控制器或生产业务。首个准备 Namespace 在 Deployment server dry-run 拒绝后已回收，没有创建工作负载；正式对照仅一次。
+这是一次 Deployment 探针引用的现场对照。output 保留实际 JSON 的 generation、observedGeneration、条件、数量、就绪、重启、owner 相等校验、EndpointSlice 目标相等校验、请求退出码与正文，省略随机名称、UID、节点和地址。original/candidate 按同一 Deployment 下真实 ownerReferences 的相等关系映射，命令只是完整脚本阶段的阅读缩写。请求未独立采集 HTTP 状态码。恢复原模板时复用了原 ReplicaSet，未验证新镜像发布、跨节点、第三方控制器或生产业务。首个准备 Namespace 在 Deployment server dry-run 被拒绝后已回收，未创建工作负载，正式对照只有一次。
 
 ## 清理回读
 
-本次两个独占 Namespace 均已回读不存在；自有 Pod、运行容器、task 和 Pod cgroup 均为 0。回收步骤保留最终 CRI 元数据和运行状态计数。脚本正常与可处理异常会核对所有权后删除精确 Namespace；强制中断时按 rollout.md 的回执入口恢复核对。
+本次两个独占 Namespace 均已回读不存在，自有 Pod、运行容器、task 和 Pod cgroup 均为 0。最终 CRI 元数据与运行状态分别计数。脚本正常结束或遇可处理异常时，核对所有权后删除精确 Namespace。强制中断后须按 rollout.md 的回执入口恢复核对。
 
 [复现包的前提、预检、执行与清理](../../labs/kubernetes/README.md)
 
 ## 关联阅读
 
-- [controllers](controllers.md)
-- [rollout](rollout.md)
-- [rollout-stuck](rollout-stuck.md)
+- [ReplicaSet 怎样处理副本变化](controllers.md)
+- [发布进度和业务响应，分别看](rollout.md)
+- [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 ---
 

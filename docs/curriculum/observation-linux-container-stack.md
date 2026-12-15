@@ -1,6 +1,10 @@
-# 从 Linux 机制组装一个可访问的 runc 容器
+<a id="从-linux-机制组装一个可访问的-runc-容器"></a>
 
-当一个桥端口关闭时，为什么容器进程仍运行而请求失败，恢复哪个条件能重新读到原文件？
+# 把文件层、进程和私有网络接起来
+
+同一个固定服务从正常到请求失败再恢复，怎样分别确认根文件、进程身份和桥端口状态？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/linux-container-stack/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64，x86\_64；cgroup v2，ext4；runc 1.3.3（OCI spec 1.2.1），bundle ociVersion=1.2.0；util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；固定程序 Go 1.27.2。
 
@@ -13,7 +17,7 @@ mount --make-rprivate /
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -34,7 +38,7 @@ mount --make-rprivate /
 }
 ```
 
-先比较自身 net/mnt Namespace 与宿主句柄，并确认新网络只含 lo。只有检查通过才改变私有挂载传播或创建实验对象；父组限额先于工作负载生效。
+先读 outerNetDifferentFromHost 与 outerMountDifferentFromHost，确认控制进程的 net/mnt Namespace 确实与宿主不同。initialLinkNames 只有 lo，随后 mountPropagationPrivate=true。只有隔离检查通过，才改变私有挂载传播或创建实验对象。aggregateLimits 记录父组已生效的总限额，先于工作负载约束资源。
 
 </details>
 
@@ -49,7 +53,7 @@ mount -t overlay overlay -o "lowerdir=$LOWER,upperdir=$UPPER,workdir=$SCRATCH" "
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -61,7 +65,7 @@ mount -t overlay overlay -o "lowerdir=$LOWER,upperdir=$UPPER,workdir=$SCRATCH" "
 }
 ```
 
-基础层只读绑定。修改 merged 触发 copy-up，lower 保持 base-marker，upper 和 merged 为 copy-up-marker。服务稍后只读取合并后的根。
+lower 先在私有空间只读绑定，再挂载 OverlayFS。只向 merged 写 marker 后，lowerMarker 仍为 base-marker，upperMarker 与 mergedMarker 都为 copy-up-marker。把三项并排看，才能确认变化进入 upper。服务稍后读取的是 merged 作为只读根的内容。
 
 </details>
 
@@ -74,7 +78,7 @@ runc --root "$STATE" state "$ID"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -94,7 +98,7 @@ runc --root "$STATE" state "$ID"
 }
 ```
 
-独立 OCI bundle 和 state root 创建新容器。Namespace 实际对照均不同，容器叶组的限额已读回；此时程序尚未 start。
+runtimeStatus=created 表示容器已创建、程序尚未 start。下面几个 Namespace 比较结果来自实际句柄对照，容器 net/mnt 与外层不同，PID/cgroup Namespace 也不同。containerLimits 是从容器叶组读回的限额，需要与父组总约束一起理解。
 
 </details>
 
@@ -113,7 +117,7 @@ nsenter --target "$CONTAINER_PID" --net -- ip link set container-port up
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -134,7 +138,7 @@ nsenter --target "$CONTAINER_PID" --net -- ip link set container-port up
 }
 ```
 
-客户端位于外层私有 netns，网桥只有一个自有 veth 桥端，对端进入容器 netns。两端均没有默认路由；拓扑字段来自实际桥成员和固定配置。
+沿 path 读客户端、br-lab、bridge-port、container-port 和服务。客户端位于外层私有 netns，bridgePorts 只含本次桥端，对端进入容器 netns。两端默认路由字段均为 false。拓扑来自固定配置和实际桥成员，后续请求另行验证通信。
 
 </details>
 
@@ -147,7 +151,7 @@ command(["/proc/self/fd/%d" % fd, "client"], preexec_fn=bounded(group / "client"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -186,7 +190,7 @@ command(["/proc/self/fd/%d" % fd, "client"], preexec_fn=bounded(group / "client"
 }
 ```
 
-服务 start 后，非 root 固定客户端收到 HTTP 200 和同一 marker。响应同时读回 PID 1、UID/GID 65534、空有效能力、NNP、实际只读根和只读本容器 cgroup 文件。
+start 后先等服务就绪，再由私有 netns 中 UID/GID 65534 的固定客户端请求。exitCode=0、httpStatus=200 和 marker=copy-up-marker 分别给出客户端结果、HTTP 状态和文件内容。响应还读回 PID 1、空有效能力、noNewPrivs=1、只读根、只读本容器 cgroup 及实际限额。sameProcess 的依据是宿主视角 PID 对照。
 
 </details>
 
@@ -198,7 +202,7 @@ ip link set bridge-port down
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -219,7 +223,7 @@ ip link set bridge-port down
 }
 ```
 
-仅关闭自有桥端口。客户端退出码为 2，未收到 HTTP 响应（httpStatus=0），错误为连接超时；runc 仍 running，宿主视角 PID 与初始容器相同。
+只把自有 bridge-port 置 down。客户端 exitCode=2，connected=false，错误为连接超时，httpStatus=0 表示没有收到 HTTP 状态。与此同时 runtimeStatus 仍为 running，sameProcess=true 表明宿主视角 PID 未变。这次请求失败，不能据此认定容器进程已退出。
 
 </details>
 
@@ -231,7 +235,7 @@ ip link set bridge-port up
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -270,7 +274,7 @@ ip link set bridge-port up
 }
 ```
 
-只恢复同一桥端口，HTTP 200 与原 marker 恢复。sameProcess 对比宿主视角 PID，避免把不同容器都显示 PID 1 当作同一进程。
+只恢复同一桥端口，再发送相同固定请求，客户端重新拿到 HTTP 200 和 copy-up-marker。sameProcess 继续比较宿主视角 PID，支持服务仍是原进程。容器内 pid=1 本身无法区分不同容器或不同进程，不能用它替代这项比较。
 
 </details>
 
@@ -288,7 +292,7 @@ umount "$LOWER"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -316,28 +320,28 @@ umount "$LOWER"
 }
 ```
 
-服务响应 TERM 后进入 stopped，delete 成功且独立 list 为空；私有链路、overlay 和 lower 都回收。最终目录与 cgroup 消失、宿主保护状态一致来自另一次独立现场回读。
+服务响应 TERM 后进入 stopped，deleteExitCode=0 且 runtimeListEmpty=true，随后私有链路只剩 lo，overlay 与 lower 均卸载。最终目录、父 cgroup 消失，宿主网络、根挂载和保护健康字段一致，来自控制进程退出后的另一次独立现场回读。回收成功要逐项核对，不能只看 delete 返回码。
 
 </details>
 
 ## 适用边界
 
-单样本、一个自建固定服务及固定客户端；三次有界请求都在已验证的私有 netns。仅桥端口 down/up 的单变量对照，没有跨节点、CNI、NAT 或真实业务。容器未启用 Seccomp 或 User Namespace；非 root、空能力、NNP、只读根与自有 cgroup 不代表已验收不可信负载的完整隔离。connected 表示本程序取得 HTTP 响应；httpStatus=0 表示未收到 HTTP 状态。未独立采集服务进程 wait 退出码。
+单样本使用一个自建固定服务和固定客户端，三次有界请求均在已验证的私有 netns 内，只对照桥端口 down/up。未测试跨节点、CNI、NAT 或真实业务。容器未启用 Seccomp 或 User Namespace，非 root、空能力、NoNewPrivs=1、只读根和自有 cgroup 不能证明不可信负载的完整隔离已验收。connected 表示本程序取得 HTTP 响应，httpStatus=0 表示未收到 HTTP 状态。服务进程的 wait 退出码未独立采集。
 
 ## 清理回读
 
-服务 stopped、runc delete rc0、独立 runtime list 为空，私有网卡只剩 lo，overlay/lower 均卸载。另一次现场回读确认唯一目录和自有 cgroup 不存在、宿主相关挂载为 0，宿主网络/根挂载及保护健康字段一致。
+服务状态变为 stopped。runc delete 的退出码是 0，再查独立运行目录，容器列表为空。私有网卡只剩 lo，overlay/lower 已卸载。另一次现场回读确认唯一目录、自有 cgroup 均不存在，宿主相关挂载数为 0，宿主网络、根挂载及保护健康字段与实验前一致。
 
 [复现包的前提、预检、执行与清理](../../labs/linux/README.md)
 
 ## 关联阅读
 
-- [oci-bundle](oci-bundle.md)
-- [runc-life](runc-life.md)
-- [overlay-copy](overlay-copy.md)
-- [bridge-fdb](bridge-fdb.md)
-- [veth-pair](veth-pair.md)
-- [capabilities](capabilities.md)
+- [从一个程序装出 OCI Bundle](oci-bundle.md)
+- [create 之后，程序启动了吗？](runc-life.md)
+- [从 merged 改文件，upper 里留下了什么](overlay-copy.md)
+- [第一次通信时，网桥知道多少？](bridge-fdb.md)
+- [沿一对 veth 查收发方向](veth-pair.md)
+- [能力集和 Seccomp，分别怎样核对？](capabilities.md)
 
 ---
 

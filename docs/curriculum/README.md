@@ -1,99 +1,104 @@
 # Kube Atlas 课程书
 
-从 Linux 容器到 Kubernetes 排障的中文实验课程。先预测、操作和观察，再展开解答。
+从 Linux 进程、文件系统和容器网络，读到 Kubernetes 对象与值班排障。每课先提问题，预测后再看命令与输出。演练从影响开始，自选检查，再判断和复验。
 
-内容版本：`01be1a913ee2df365e25b25d2792d9f3fcd23cf2a619122ad923ea2daff19525`。
-
-[从 PID 视角开始](pid-proc.md) · [调查 Service 故障](service-selector.md) · [覆盖与实测](coverage.md)
+[PID 是 1，进程列表却像在宿主机](pid-proc.md) · [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md) · [覆盖与实测](coverage.md)
 
 完整脚本包：[Linux](../../labs/linux/README.md)、[Kubernetes](../../labs/kubernetes/README.md)。课文预检、执行与清理按各课说明。
 
 ## 从进程到文件系统
 
-1. [两个进程究竟共享什么？](ns-handles.md) · 25 分钟 · 笔记实测
-2. [已经是 PID 1，ps 为什么还能看见别人？](pid-proc.md) · 35 分钟 · 现场实测
-3. [谁收到停止信号，谁回收子进程？](signals.md) · 30 分钟 · 笔记实测
-4. [新挂载会在哪些空间出现？](mount-propagation.md) · 30 分钟 · 笔记实测
-5. [空闲机器为什么也会 CPU 节流？](cpu-quota.md) · 35 分钟 · 现场实测
-6. [137 能证明内存 OOM 吗？](memory-oom.md) · 35 分钟 · 现场实测
-7. [50 MiB 上限为什么能写完 80 MiB？](page-cache.md) · 30 分钟 · 现场实测
-8. [只有一个进程，为什么还创建不了线程？](pids-limit.md) · 30 分钟 · 现场实测
-9. [改写与删除最终落在哪一层？](overlay-copy.md) · 35 分钟 · 现场实测
-10. [换了根目录，内核也会变吗？](root-switch.md) · 30 分钟 · 笔记实测
-11. [UID 0、能力集和 Seccomp 各管什么？](capabilities.md) · 35 分钟 · 现场实测
+1. [先查两个进程共享哪些 Namespace](ns-handles.md) · 25 分钟
+2. [PID 是 1，进程列表却像在宿主机](pid-proc.md) · 35 分钟
+3. [TERM 发出之后，进程为什么还在？](signals.md) · 30 分钟
+4. [挂载隔离之后，还要查传播方向](mount-propagation.md) · 30 分钟
+5. [机器有空闲 CPU，任务却在等配额](cpu-quota.md) · 35 分钟
+6. [进程以 137 结束，从哪里查原因](memory-oom.md) · 35 分钟
+7. [文件写了 80 MiB，内存只限 50 MiB](page-cache.md) · 30 分钟
+8. [一个进程，占了几个任务名额](pids-limit.md) · 30 分钟
+9. [从 merged 改文件，upper 里留下了什么](overlay-copy.md) · 35 分钟
+10. [换了根目录，程序靠什么运行？](root-switch.md) · 30 分钟
+11. [能力集和 Seccomp，分别怎样核对？](capabilities.md) · 35 分钟
 
 ## 从手工容器到容器网络
 
-1. [怎样组装一个 OCI Bundle？](oci-bundle.md) · 28 分钟 · 现场实测
-2. [runc create 和 start 各做了什么？](runc-life.md) · 23 分钟 · 现场实测
-3. [containerd 的 shim 在等谁退出？](shim-task.md) · 25 分钟 · 现场实测
-4. [镜像层如何变成可挂载的快照？](image-snapshot.md) · 26 分钟 · 教学推演
-5. [CRI 如何为 Pod 建立 sandbox？](cri-sandbox.md) · 26 分钟 · 现场实测
-6. [veth 发出去的帧，谁会收到？](veth-pair.md) · 25 分钟 · 现场实测
-7. [网桥还没有 FDB 表项，第一帧怎么走？](bridge-fdb.md) · 25 分钟 · 现场实测
-8. [DNAT 之后，回包去了哪里？](route-nat.md) · 30 分钟 · 教学推演
-9. [CNI 创建失败，IP 地址会归还吗？](cni-ipam.md) · 27 分钟 · 教学推演
-10. [VXLAN 小包能通，大包为何卡住？](vxlan-mtu.md) · 29 分钟 · 教学推演
-11. [容器重启后，哪些文件能留下？](volume-mount.md) · 27 分钟 · 教学推演
+1. [从一个程序装出 OCI Bundle](oci-bundle.md) · 28 分钟
+2. [create 之后，程序启动了吗？](runc-life.md) · 23 分钟
+3. [沿 Task PID 找到父 shim](shim-task.md) · 25 分钟
+4. [镜像下载完了，根目录在哪？](image-snapshot.md) · 26 分钟
+5. [先有 sandbox，再启动业务容器](cri-sandbox.md) · 26 分钟
+6. [沿一对 veth 查收发方向](veth-pair.md) · 25 分钟
+7. [第一次通信时，网桥知道多少？](bridge-fdb.md) · 25 分钟
+8. [后端回包了，客户端为什么还在等？](route-nat.md) · 30 分钟
+9. [ADD 失败后，地址还占着吗？](cni-ipam.md) · 27 分钟
+10. [小包能过，大请求卡在哪？](vxlan-mtu.md) · 29 分钟
+11. [容器换了，文件该到哪里找？](volume-mount.md) · 27 分钟
 
 ## 从 API 对象到请求成功
 
-1. [Pod 创建之旅](pod-journey.md) · 25 分钟 · 教学推演
-2. [API 准入链路](api-admission.md) · 25 分钟 · 教学推演
-3. [etcd 与 WATCH](etcd-watch.md) · 25 分钟 · 教学推演
-4. [控制器调谐](controllers.md) · 25 分钟 · 教学推演
-5. [调度与绑定](scheduler.md) · 25 分钟 · 现场实测
-6. [kubelet 调谐](kubelet-sync.md) · 30 分钟 · 现场实测
-7. [三种探针](probes.md) · 25 分钟 · 现场实测
-8. [Service 请求路径](service-path.md) · 25 分钟 · 现场实测
-9. [DNS 请求路径](dns-path.md) · 25 分钟 · 教学推演
-10. [Ingress 与 TLS](ingress-tls.md) · 25 分钟 · 教学推演
-11. [网络策略](network-policy.md) · 25 分钟 · 教学推演
-12. [PVC 与 CSI](pvc-csi.md) · 30 分钟 · 教学推演
-13. [滚动发布](rollout.md) · 30 分钟 · 教学推演
-14. [节点压力与驱逐](node-pressure.md) · 25 分钟 · 教学推演
-15. [可观测性与 SLO](observe-slo.md) · 30 分钟 · 教学推演
-16. [HPA 与 PDB](hpa-pdb.md) · 25 分钟 · 教学推演
-17. [集群运维检查](cluster-ops.md) · 25 分钟 · 教学推演
-18. [管理面与下游](management-plane.md) · 25 分钟 · 教学推演
+1. [apply 成功后，Pod 还在等谁？](pod-journey.md) · 25 分钟
+2. [换个身份创建 Pod](api-admission.md) · 25 分钟
+3. [WATCH 断了，旧版本还能接着用吗？](etcd-watch.md) · 25 分钟
+4. [ReplicaSet 怎样处理副本变化](controllers.md) · 25 分钟
+5. [给 Pod 换一个选节点条件](scheduler.md) · 25 分钟
+6. [沿着 Pod UID 找到节点上的进程](kubelet-sync.md) · 30 分钟
+7. [一个 ready 文件，三处状态](probes.md) · 25 分钟
+8. [沿 Service 查一次连接失败](service-path.md) · 25 分钟
+9. [查一次 DNS，先从 resolv.conf 看起](dns-path.md) · 25 分钟
+10. [HTTPS 没通，先把入口分段看](ingress-tls.md) · 25 分钟
+11. [给 client 加一条出站策略](network-policy.md) · 25 分钟
+12. [从 PVC 追到容器里的 /data](pvc-csi.md) · 30 分钟
+13. [发布进度和业务响应，分别看](rollout.md) · 30 分钟
+14. [节点有压力，先读条件和时间](node-pressure.md) · 25 分钟
+15. [把错误预算和尾延迟算一遍](observe-slo.md) · 30 分钟
+16. [HPA 在算什么，PDB 又在等什么](hpa-pdb.md) · 25 分钟
+17. [维护前，逐项查版本、健康和预算](cluster-ops.md) · 25 分钟
+18. [管理界面的状态，去下游再核对](management-plane.md) · 25 分钟
 
 ## 值班演练
 
-1. [多个服务同时报错，kubectl 也超时](api-storm.md) · 35 分钟 · 公开复盘
-2. [清晨一批节点陆续失联](missing-rule.md) · 35 分钟 · 公开复盘
-3. [偶发请求正好慢 5 秒](dns-delay.md) · 30 分钟 · 公开复盘
-4. [CPU 用量不高，尾延迟却很高](cpu-latency.md) · 30 分钟 · 公开复盘
-5. [新租户上线后，写入链路成片失败](priority-chain.md) · 25 分钟 · 公开复盘
-6. [两个副本都 Running，首页却连不上](service-selector.md) · 15 分钟 · 教学推演
-7. [监控显示内存充足，新副本却排不上](pending-fit.md) · 20 分钟 · 教学推演
-8. [发布后新版本反复重启](probe-loop.md) · 20 分钟 · 教学推演
-9. [图片任务每隔几十分钟中断一次](oom-restart.md) · 25 分钟 · 教学推演
-10. [扩容后一半副本起不来](pull-fail.md) · 20 分钟 · 教学推演
-11. [新 Pod 在一个节点上卡在创建](cni-fail.md) · 30 分钟 · 教学推演
-12. [卷已绑定，Pod 却无处可去](pvc-pending.md) · 25 分钟 · 教学推演
-13. [渲染节点轮流亮起磁盘告警](disk-pressure.md) · 25 分钟 · 教学推演
-14. [发布卡在第一个新副本](rollout-stuck.md) · 15 分钟 · 教学推演
-15. [加购物车开始报错，redis 却在线](policy-deny.md) · 20 分钟 · 教学推演
-16. [知识库升级卡在挂载](mount-fail.md) · 20 分钟 · 教学推演
-17. [超时之后，名字已被占用](cri-timeout.md) · 35 分钟 · 公开复盘
+1. [多个服务同时报错，值班的 kubectl 也开始超时](api-storm.md) · 35 分钟
+2. [清晨一批节点接连失联，新补的节点却没事](missing-rule.md) · 35 分钟
+3. [偶尔有请求正好多等 5 秒](dns-delay.md) · 30 分钟
+4. [CPU 只用了三成，p99 为什么快到 2 秒？](cpu-latency.md) · 30 分钟
+5. [新租户刚上线，生产写入就开始大面积 503](priority-chain.md) · 25 分钟
+6. [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md) · 15 分钟
+7. [内存还空着一大半，扩出来的副本却排不上](pending-fit.md) · 20 分钟
+8. [发布 3.8.0 后，订单服务一直在重启](probe-loop.md) · 20 分钟
+9. [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md) · 25 分钟
+10. [同一个镜像标签，为什么只有一半副本拉得下来？](pull-fail.md) · 20 分钟
+11. [扩容后，只有 node-b 上的新 Pod 一直起不来](cni-fail.md) · 30 分钟
+12. [卷已经绑好了，报表缓存还是排不上节点](pvc-pending.md) · 25 分钟
+13. [DiskPressure 在三台渲染节点之间来回跳](disk-pressure.md) · 25 分钟
+14. [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md) · 15 分钟
+15. [redis 好好的，加购物车却一直报 500](policy-deny.md) · 20 分钟
+16. [wiki 升级了 22 分钟，新 Pod 还没建起来](mount-fail.md) · 20 分钟
+17. [刚报完创建超时，容器名又说被占了](cri-timeout.md) · 35 分钟
 
 ## 实测回放
 
-- [PID 1 与 procfs 的两个视图](observation-linux-pid-proc.md) · 2026-12-15
-- [2 秒计算中的 CPU 配额与节流](observation-linux-cpu-quota.md) · 2026-12-15
-- [OverlayFS 层序、复制写与删除](observation-linux-overlay-copy.md) · 2026-12-15
-- [沿 veth 与网桥定位一次通信中断](observation-linux-veth-bridge.md) · 2026-12-15
-- [独立 OCI bundle 的 runc 生命周期](observation-linux-runc-life.md) · 2026-12-15
-- [运行时的 client/server 版本对照](observation-linux-runtime-versions.md) · 2026-12-15
-- [一个进程的线程数怎样进入 pids 计数](observation-linux-pids-count.md) · 2026-12-15
-- [区分匿名映射和小文件的内存记账](observation-linux-memory-kinds.md) · 2026-12-15
-- [从 Linux 机制组装一个可访问的 runc 容器](observation-linux-container-stack.md) · 2026-12-15
-- [Service 选择条件改变时，端点和请求如何变化](observation-k8s-service-selector.md) · 2026-12-15
-- [两个 Ready 端点为何仍无法提供请求](observation-k8s-service-targetport.md) · 2026-12-15
-- [就绪数变化会重启容器吗](observation-k8s-readiness.md) · 2026-12-15
-- [没有节点能匹配的 Pod 如何恢复](observation-k8s-pending-selector.md) · 2026-12-15
-- [Pod、sandbox、task 与 cgroup 怎样对应](observation-k8s-cri-task-cgroup.md) · 2026-12-15
-- [服务仍回包，滚动发布却停住了](observation-k8s-rollout-stall.md) · 2026-12-15
+- [进程成了 PID 1，/proc 变了吗](observation-linux-pid-proc.md) · 2026-12-15
+- [同样计算 2 秒，CPU 时间去了哪里](observation-linux-cpu-quota.md) · 2026-12-15
+- [改了 merged，lower 里还剩什么](observation-linux-overlay-copy.md) · 2026-12-15
+- [关闭桥端口后，再发同一个 ping](observation-linux-veth-bridge.md) · 2026-12-15
+- [进程退出以后，runc 还保留什么](observation-linux-runc-life.md) · 2026-12-15
+- [版本命令分别问到了谁](observation-linux-runtime-versions.md) · 2026-12-15
+- [只有一个进程，pids.current 在数什么](observation-linux-pids-count.md) · 2026-12-15
+- [同样 8 MiB，anon 和 file 怎么记账](observation-linux-memory-kinds.md) · 2026-12-15
+- [把文件层、进程和私有网络接起来](observation-linux-container-stack.md) · 2026-12-15
+- [两个 Pod 都 Ready，再看 Service 选中了谁](observation-k8s-service-selector.md) · 2026-12-15
+- [端点 Ready，还要对照目标端口](observation-k8s-service-targetport.md) · 2026-12-15
+- [不 Ready 的 Pod，直连还能回包吗](observation-k8s-readiness.md) · 2026-12-15
+- [Pending 时，先确认 Pod 绑定了吗](observation-k8s-pending-selector.md) · 2026-12-15
+- [从 Pod UID 追到节点进程与限额](observation-k8s-cri-task-cgroup.md) · 2026-12-15
+- [请求成功了，最新发布完成了吗](observation-k8s-rollout-stall.md) · 2026-12-15
+
+<details>
+<summary>查看内容标识</summary>
+
+内容版本：`03fe0fe4ae19a404b35ceac822bf6921346f8b86f4cecb3123b3ce8caba9a68b`。
+
+</details>
 
 ---
 

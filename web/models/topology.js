@@ -1,6 +1,7 @@
 // 通用图形：有 topology 的条目画分区与有向边（控制、转发、回包分开），可沿边前进、回溯、聚焦和还原；
 // 其余条目用步骤与对象的对应关系标示读图线索和本轮观察。
 import { h, s, intIn, legend, measure } from './core.js';
+import { lessonScene, lessonSceneState, lessonObservation } from './lesson-scenes.js';
 
 const KINDS = { control: 'control', forward: 'forward', return: 'return' };
 
@@ -47,6 +48,15 @@ function checkedNodes(R) {
   return out;
 }
 
+// Incident edge labels are historical explanations, independent of inspected endpoints.
+// The host's model mode also sets revealed, so it must not open the debrief gate.
+function edgeExplanation(R, edge) {
+  if (!edge.label) return '';
+  if (!R.incident) return edge.label;
+  if (!R.ctx.revealed || R.ctx.mode === 'model') return '';
+  return `${edge.label.includes('修复后') ? '复盘中的修复后对照' : '故障时'}：${edge.label}`;
+}
+
 // 按估算像素宽度截断
 function fit(label, px) {
   if (measure(label, 14.5) <= px) return label;
@@ -58,9 +68,41 @@ function fit(label, px) {
   return `${out}…`;
 }
 
-function trim(label, max = 14) {
-  const chars = [...label];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : label;
+function nodeLines(label, width) {
+  const qualifier = label.indexOf('（');
+  if (qualifier > 0 && measure(label, 14.5) > width) {
+    return [...nodeLines(label.slice(0, qualifier), width), ...nodeLines(label.slice(qualifier), width)];
+  }
+  const lines = [];
+  let line = '';
+  for (const ch of label) {
+    if (line && measure(line + ch, 14.5) > width) {
+      lines.push(line);
+      line = '';
+    }
+    line += ch;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+// A numbered badge masks crossing lines. Nearby labels move along the canvas,
+// with a short leader retaining their association with the original arc.
+function arcBadges(arcs, wide) {
+  const placed = [];
+  return arcs.map((a) => {
+    const x = Math.max(15, Math.min(wide ? 845 : 294, a.lx));
+    let y = a.ly;
+    let offset = 0;
+    while (placed.some((p) => Math.abs(p.x - x) < 26 && Math.abs(p.y - y) < 25)) {
+      offset += 1;
+      y = a.ly + (offset % 2 ? -1 : 1) * Math.ceil(offset / 2) * 26;
+    }
+    y = Math.max(15, y);
+    const p = { x, y };
+    placed.push(p);
+    return p;
+  });
 }
 
 // 节点按分区顺序排成一行（窄屏为一列），分区内按转发边的层次排序；
@@ -141,18 +183,18 @@ function layoutTopo(topo, wide) {
     const total = n * w + (n - 1) * gap + (zones - 1) * zgap;
     const arcH = (e, i) => 30 + lv[i] * 24 + (Math.abs(col[e.from] - col[e.to]) - 1) * 6;
     const maxH = Math.max(0, ...topo.edges.map(arcH));
-    const top = 18 + maxH * 0.78;
+    const top = 54 + maxH * 0.78;
     let x = (860 - total) / 2;
     order.forEach((o, k) => {
       if (k > 0 && order[k - 1].zi !== o.zi) x += zgap;
-      pos[o.ni] = { x, y: top, w, h: 54 };
+      pos[o.ni] = { x, y: top, w, h: 90 };
       x += w + gap;
     });
     topo.zones.forEach((z) => {
       const xs = z.nodes.map((ni) => pos[ni]);
       const x0 = Math.min(...xs.map((p) => p.x)) - 10;
       const x1 = Math.max(...xs.map((p) => p.x + p.w)) + 10;
-      zoneRects.push({ x: x0, y: top - 12, w: x1 - x0, h: 54 + 50, label: z.label, labelAt: 'bottom' });
+      zoneRects.push({ x: x0, y: top - 12, w: x1 - x0, h: 90 + 50, label: z.label, labelAt: 'bottom' });
     });
     const arcs = topo.edges.map((e, i) => {
       const a = pos[e.from];
@@ -167,23 +209,23 @@ function layoutTopo(topo, wide) {
         ly: y - hh * 0.75 - 5,
       };
     });
-    return { W: 860, H: top + 54 + 46, pos, zoneRects, arcs, wide };
+    return { W: 860, H: top + 90 + 46, pos, zoneRects, arcs, wide };
   }
-  const bx = 14;
+  const bx = 8;
   const bw = 196;
   const arcW = (e, i) => 24 + lv[i] * 18 + (Math.abs(col[e.from] - col[e.to]) - 1) * 4;
   let y = 8;
   order.forEach((o, k) => {
     const first = k === 0 || order[k - 1].zi !== o.zi;
     if (first) y += (k === 0 ? 0 : 12) + (topo.zones[o.zi].label ? 24 : 8);
-    pos[o.ni] = { x: bx, y, w: bw, h: 46 };
-    y += 46 + 14;
+    pos[o.ni] = { x: bx, y, w: bw, h: 78 };
+    y += 78 + 14;
   });
   topo.zones.forEach((z) => {
     const ys = z.nodes.map((ni) => pos[ni]);
     const y0 = Math.min(...ys.map((p) => p.y)) - (z.label ? 26 : 8);
     const y1 = Math.max(...ys.map((p) => p.y + p.h)) + 8;
-    zoneRects.push({ x: 6, y: y0, w: bw + 16, h: y1 - y0, label: z.label, labelAt: 'top' });
+    zoneRects.push({ x: 6, y: y0, w: bw + 12, h: y1 - y0, label: z.label, labelAt: 'top' });
   });
   const arcs = topo.edges.map((e, i) => {
     const a = pos[e.from];
@@ -198,7 +240,7 @@ function layoutTopo(topo, wide) {
       ly: (y1 + y2) / 2,
     };
   });
-  return { W: 330, H: y - 6, pos, zoneRects, arcs, wide };
+  return { W: 310, H: y - 6, pos, zoneRects, arcs, wide };
 }
 
 function drawTopo(R, variant, topo, st) {
@@ -213,38 +255,41 @@ function drawTopo(R, variant, topo, st) {
     if (z.labelAt === 'bottom' && z.label)
       kids.push(g.text(z.x + 12, z.y + z.h - 12, z.label, { cls: 'ka-model-t-zone' }));
   });
+  const badges = arcBadges(L.arcs, L.wide);
   topo.edges.forEach((e, i) => {
-    const visible = checked.has(e.from) && checked.has(e.to);
+    const explanation = edgeExplanation(R, e);
     const inPath = st.hop > 0 && i < st.hop;
     const current = st.hop > 0 && i === st.hop - 1;
     const a = L.arcs[i];
-    const text = L.wide
-      ? visible && e.label
-        ? `${i + 1} ${trim(e.label, 12)}`
-        : String(i + 1)
-      : String(i + 1);
-    kids.push(
-      g.arrow(a.d, e.kind, {
-        hot: current,
-        dim: st.hop > 0 && !inPath,
-        label: text,
-        lx: a.lx,
-        ly: a.ly + (L.wide ? 0 : 5),
-        anchor: L.wide ? 'middle' : 'start',
-      })
+    const badge = badges[i];
+    const arrow = g.arrow(a.d, e.kind, {
+      hot: current,
+      dim: st.hop > 0 && !inPath,
+    });
+    arrow.append(
+      s('path', { d: `M${a.lx} ${a.ly + 5}L${badge.x} ${badge.y}`, class: 'ka-topology-badge-leader' })
     );
+    arrow.append(s('circle', { cx: badge.x, cy: badge.y, r: 11, class: 'ka-topology-badge-bg' }));
+    arrow.append(
+      g.text(badge.x, badge.y + 5, String(i + 1), { anchor: 'middle', cls: 'ka-topology-badge-text' })
+    );
+    if (explanation) arrow.append(s('title', {}, `${i + 1} · ${explanation}`));
+    kids.push(arrow);
   });
   topo.nodes.forEach((name, i) => {
     const p = L.pos[i];
     const known = checked.has(i);
     const curNode = st.hop > 0 && topo.edges[st.hop - 1].to === i;
+    const lines = nodeLines(name, p.w - 18);
     const box = g.box(p.x, p.y, p.w, p.h, {
       tone: !known ? 'unknown' : curNode ? 'green' : 'blue',
-      title: fit(name, p.w - 16),
-      sub: !known ? ['未查'] : [],
+      title: lines[0],
+      sub: [...lines.slice(1), ...(!known ? ['未查'] : [])],
       hot: R.ctx.focus === i || st.pick === i,
       lh: 18,
     });
+    box.append(s('title', {}, name));
+    box.setAttribute('aria-label', name);
     box.setAttribute('data-ka-pick', `pick=${i}`);
     box.classList.add('ka-model-pickable');
     kids.push(box);
@@ -270,7 +315,7 @@ function drawGeneric(R, variant, nodes, st) {
   if (wide) {
     kids.push(
       g.text(23, 23, '观察对象', { cls: 'ka-model-t-zone' }),
-      g.text(250, 23, '读图线索', { cls: 'ka-model-t-zone' })
+      g.text(250, 23, '看什么', { cls: 'ka-model-t-zone' })
     );
     rows.forEach((_, i) => {
       kids.push(
@@ -331,7 +376,7 @@ function drawGeneric(R, variant, nodes, st) {
   return g.root(
     W,
     header + nodes.length * stride + 3,
-    `${heading}与对象的关系。已执行数与本组总数为 ${describe.join('。')}。`,
+    `${heading}与对象的关系。各对象的已执行数 / 关联总数：${describe.join('。')}。`,
     kids
   );
 }
@@ -353,7 +398,7 @@ function related(R, i) {
 }
 
 function pickControls(R, nodes) {
-  return R.seg('pick', '聚焦对象', [{ v: -1, t: '全部' }, ...nodes.map((n, i) => ({ v: i, t: trim(n, 10) }))]);
+  return R.seg('pick', '选一个对象', [{ v: -1, t: '全部' }, ...nodes.map((n, i) => ({ v: i, t: n }))]);
 }
 
 function pickDetail(R, nodes) {
@@ -371,7 +416,7 @@ function pickDetail(R, nodes) {
           null,
           lines.map((t) => h('li', null, t))
         )
-      : h('p', { class: 'ka-model-note', text: '本条目没有步骤或检查直接聚焦这个对象。' })
+      : h('p', { class: 'ka-model-note', text: '这个对象用于说明关系，没有直接对应的操作。' })
   );
 }
 
@@ -381,11 +426,11 @@ function edgeList(R, topo, checked, st) {
     'ol',
     { class: 'ka-model-log ka-model-edges', 'aria-label': '连线' },
     topo.edges.map((e, i) => {
-      const vis = checked.has(e.from) && checked.has(e.to);
+      const explanation = edgeExplanation(R, e);
       return h('li', {
         class: st.hop === i + 1 ? 'ka-model-step-on' : null,
         'aria-current': st.hop === i + 1 ? 'step' : null,
-        text: `${topo.nodes[e.from]} → ${topo.nodes[e.to]}（${kindText[e.kind]}）${vis && e.label ? `：${e.label}` : ''}`,
+        text: `${topo.nodes[e.from]} → ${topo.nodes[e.to]}（${kindText[e.kind]}）${explanation ? ` · ${explanation}` : ''}`,
       });
     })
   );
@@ -399,7 +444,7 @@ const LINE_LEGEND = [
 
 export default {
   kind: 'topology',
-  title: '拓扑与路径',
+  title: '对象与连线',
   ids: [],
   schema(item) {
     const n = nodesOf(item).length;
@@ -427,7 +472,7 @@ export default {
       if (params.hop <= 0) return { error: '已回到起点' };
       return {
         params: { ...params, hop: params.hop - 1 },
-        text: params.hop - 1 ? `回溯到第 ${params.hop - 1} 段` : '回到起点',
+        text: params.hop - 1 ? `回到第 ${params.hop - 1} 段` : '回到起点',
       };
     }
     return null;
@@ -439,24 +484,24 @@ export default {
     const cur = st.hop > 0 ? topo.edges[st.hop - 1] : null;
     const kinds = [...new Set(topo.edges.map((e) => e.kind))];
     const curText = cur
-      ? `${topo.nodes[cur.from]} → ${topo.nodes[cur.to]}（${{ control: '控制', forward: '转发', return: '回包' }[cur.kind]}）${checked.has(cur.from) && checked.has(cur.to) && cur.label ? `：${cur.label}` : ''}`
-      : '未开始';
+      ? `${topo.nodes[cur.from]} → ${topo.nodes[cur.to]}（${{ control: '控制', forward: '转发', return: '回包' }[cur.kind]}）${edgeExplanation(R, cur) ? ` · ${edgeExplanation(R, cur)}` : ''}`
+      : '还未前进';
     return {
-      title: '拓扑与路径',
+      title: '对象与连线',
       wide: drawTopo(R, 'w', topo, st),
       narrow: drawTopo(R, 'n', topo, st),
       legend: legend([
         ...LINE_LEGEND.filter((l) => kinds.includes(l.line)),
-        { tone: 'green', text: '路径当前到达' },
+        { tone: 'green', text: '当前读到的节点' },
         ...(R.incident ? [{ tone: 'unknown', dash: true, text: '未查对象' }] : []),
       ]),
       controls: [
         h(
           'div',
           { class: 'ka-model-acts' },
-          R.act('back', '← 回溯', { disabled: st.hop <= 0 }),
+          R.act('back', '← 上一段', { disabled: st.hop <= 0 }),
           h('span', { class: 'ka-model-stepno', text: `${st.hop} / ${topo.edges.length} 段` }),
-          R.act('fwd', '沿路径前进 →', { primary: true, disabled: st.hop >= topo.edges.length })
+          R.act('fwd', '下一段 →', { primary: true, disabled: st.hop >= topo.edges.length })
         ),
         pickControls(R, topo.nodes),
       ],
@@ -464,10 +509,12 @@ export default {
         { k: 'hop', label: '当前段', value: curText, tone: cur ? 'green' : 'gray' },
         R.incident
           ? { k: 'checked', label: '已查对象', value: `${checked.size} / ${topo.nodes.length}`, tone: 'gray' }
-          : { k: 'checked', label: '路径对象', value: String(topo.nodes.length), tone: 'gray' },
+          : { k: 'checked', label: '图中对象', value: String(topo.nodes.length), tone: 'gray' },
       ],
       extra: [edgeList(R, topo, checked, st), pickDetail(R, topo.nodes)],
-      boundary: '沿箭头读路径，点对象可定位相关操作。演练中的连线说明在两端都有证据后显示。',
+      boundary: R.incident
+        ? '沿连线看对象关系。前进、回看只改变读图位置，检查结果仍看当前输出。故障时的关系说明在复盘中显示。'
+        : '顺着箭头看对象关系，点对象可找到对应步骤。',
     };
   },
 };
@@ -491,28 +538,53 @@ export const generic = {
       return {
         wide: null,
         legend: null,
-        controls: [h('p', { class: 'ka-model-note', text: '本条目没有可绘制的对象。' })],
+        controls: [h('p', { class: 'ka-model-note', text: '这项练习没有对象图。' })],
         readouts: [],
       };
     }
     const checked = checkedNodes(R);
+    const scene = !R.incident && lessonSceneState(R.item, R.ctx, R.state.pick);
     return {
-      title: R.incident ? '检查与证据' : '步骤与对象',
-      wide: drawGeneric(R, 'w', nodes, R.state),
-      narrow: drawGeneric(R, 'n', nodes, R.state),
-      legend: h(
-        'div',
-        { class: 'ka-index-legend' },
-        h('span', {}, h('b', { class: 'ka-index-icon' }), R.incident ? '待取证' : '待观察'),
-        h('span', {}, h('b', { class: 'ka-index-icon visited' }, '✓'), R.incident ? '本轮已查' : '已操作'),
-        h('span', {}, R.incident ? '列号对应检查清单' : '列号对应课堂步骤')
-      ),
+      badge: scene ? { t: '机制示意', tone: 'blue' } : undefined,
+      title: scene ? scene.title : R.incident ? '检查与对象' : '步骤与对象',
+      wide: scene ? lessonScene(R, 'w') : drawGeneric(R, 'w', nodes, R.state),
+      narrow: scene ? lessonScene(R, 'n') : drawGeneric(R, 'n', nodes, R.state),
+      legend: scene
+        ? h(
+            'div',
+            { class: 'ka-lesson-legend' },
+            h('span', { text: '点对象定位步骤' }),
+            h('span', { text: '圆点记录已运行步骤' })
+          )
+        : h(
+            'div',
+            { class: 'ka-index-legend' },
+            h('span', {}, h('b', { class: 'ka-index-icon' }), R.incident ? '还未检查' : '待观察'),
+            h('span', {}, h('b', { class: 'ka-index-icon visited' }, '✓'), R.incident ? '本轮已查' : '已运行'),
+            h('span', {}, R.incident ? '列号对应检查清单' : '列号对应课堂步骤')
+          ),
       controls: [pickControls(R, nodes)],
       readouts: R.incident
         ? [{ k: 'checked', label: '已查对象', value: `${checked.size} / ${nodes.length}`, tone: 'gray' }]
         : [],
-      extra: pickDetail(R, nodes),
-      boundary: '点选一行可查看关联操作。每项检查按主要观察对象归类，结果以观察终端为准。',
+      extra: scene
+        ? [
+            lessonObservation(R),
+            h(
+              'details',
+              { class: 'ka-lesson-index' },
+              h('summary', { text: '展开步骤与对象索引' }),
+              h(
+                'div',
+                { class: 'ka-lesson-index-fig ka-model-fig ka-model-fig-dual' },
+                drawGeneric(R, 'w', nodes, R.state),
+                drawGeneric(R, 'n', nodes, R.state)
+              )
+            ),
+            pickDetail(R, nodes),
+          ]
+        : pickDetail(R, nodes),
+      boundary: '点一行，查看对应检查或步骤。检查按主要观察对象归类，结果以本次输出为准。',
     };
   },
 };

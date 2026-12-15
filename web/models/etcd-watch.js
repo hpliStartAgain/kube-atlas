@@ -17,7 +17,7 @@ export function watchModel(input = {}) {
   let bad = -1,
     writes = 0,
     skipped = 0,
-    last = '先 LIST，建立本地对象快照和集合 resourceVersion';
+    last = '先 LIST，取得本地对象快照和集合 resourceVersion';
   const events = [],
     received = [],
     history = [];
@@ -37,7 +37,7 @@ export function watchModel(input = {}) {
       cursor = index;
       listed = true;
       status = 'listed';
-      last = `LIST 替换本地缓存，获得集合版本 ${token(index)}；中间事件不会逐条重放`;
+      last = `LIST 替换本地缓存，获得集合版本 ${token(index)}，中间事件不会逐条重放`;
     } else if (op === 'watch') {
       if (!listed || status === 'watching' || status === 'gone') {
         bad = i;
@@ -45,7 +45,7 @@ export function watchModel(input = {}) {
       }
       if (cursor < floor) {
         status = 'gone';
-        last = '410 Gone：所请求的事件历史已不可用，需重新 LIST';
+        last = '收到 410 Gone，所需的事件历史已不可用，要重新 LIST';
       } else {
         const replay = events.filter((e) => e.index > cursor);
         replay.forEach((e) => {
@@ -55,7 +55,7 @@ export function watchModel(input = {}) {
         cursor = index;
         status = 'watching';
         last = replay.length
-          ? `重连重放 ${replay.length} 个事件；缓存追上源状态`
+          ? `重连重放 ${replay.length} 个事件后，缓存追上了源状态`
           : `从 ${token(cursor)} 发起 WATCH，等待新事件`;
       }
     } else if (op === 'disconnect') {
@@ -64,14 +64,14 @@ export function watchModel(input = {}) {
         return;
       }
       status = 'disconnected';
-      last = '连接断开：源端仍可写入，本地缓存暂停更新';
+      last = '连接已断开，源端仍可写入，本地缓存暂不更新';
     } else if (op === 'expire') {
       if (status !== 'disconnected' || cursor === index) {
         bad = i;
         return;
       }
       floor = index;
-      last = '模拟服务端不再保留断线期间所需的事件历史；下次连接检查版本';
+      last = '已设为服务端不再保留断线期间所需的事件历史，下次连接时会检查版本';
     } else {
       if (op === 'delete' && source === null) {
         bad = i;
@@ -121,7 +121,7 @@ export function watchLessonFrame(index, item) {
     {
       values: { ops: ['write'] },
       caption:
-        '教学样例：本步只读写 ConfigMap demo，选取 patch 后 k=v2；12345 与 12389 只作为不透明版本标记，不推断 informer 已建立缓存。',
+        '这份教学样例只读写 ConfigMap demo，图中显示 patch 后的 k=v2。12345 和 12389 都是不透明版本标记，不能据此判断 informer 已建立缓存。',
       readouts: [
         r('source', 'ConfigMap demo', 'k=v → k=v2'),
         r('versions', '对象 resourceVersion', '12345 → 12389（示意）'),
@@ -131,7 +131,7 @@ export function watchLessonFrame(index, item) {
     {
       values: { ops: ['list', 'watch', 'disconnect', 'write', 'expire', 'watch'] },
       caption:
-        '教学样例：本步过旧 WATCH 请求的是 pods，不是上一步的 ConfigMap。图聚焦错误响应；控制器重新 LIST 是恢复方法，本步尚未执行。',
+        '这份教学样例中，过旧的 WATCH 请求查的是 pods，与上一步的 ConfigMap 不同。先看错误响应，控制器需要重新 LIST 才能恢复，这一步还没执行。',
       readouts: [
         r('resource', 'WATCH 资源', 'pods，resourceVersion=1'),
         r('response', '服务端响应', '410 Gone / too old resource version: 1', 'red'),
@@ -141,7 +141,7 @@ export function watchLessonFrame(index, item) {
     {
       values: { ops: ['list', 'watch', 'write'] },
       caption:
-        '教学样例：选取 ConfigMap WATCH 已收到 MODIFIED 后的 k=v3；图中版本来自课文，事件索引模型中的 rv 标记只用于独立对照。',
+        '再看教学样例中 ConfigMap WATCH 收到 MODIFIED 后的 k=v3。图中版本沿用课文，事件索引模型里的 rv 标记只用于独立对照。',
       readouts: [
         r('event', '已收到事件', 'MODIFIED', 'green'),
         r('source', 'ConfigMap demo', 'k=v3', 'green'),
@@ -151,7 +151,7 @@ export function watchLessonFrame(index, item) {
     {
       values: { ops: [] },
       caption:
-        '教学样例：本步聚焦 readyz、etcd 大小与告警；不推断新增 WATCH 事件，也不把 readyz 通过等同于所有历史版本仍可用。',
+        '这一步的教学样例只看 readyz、etcd 大小与告警，不能据此补出新的 WATCH 事件。readyz 通过，也不能说明所有历史版本仍可用。',
       readouts: [
         r('readyz', 'API 就绪检查', 'readyz check passed', 'green'),
         r('etcd', 'etcd 状态样例', 'DB SIZE 约数十 MiB，RAFT TERM 一致'),
@@ -160,7 +160,7 @@ export function watchLessonFrame(index, item) {
     },
     {
       values: { ops: [] },
-      caption: '教学样例：本步聚焦成员与法定多数的只读观察，未执行恢复操作；本图不表示一次新的 LIST 或 WATCH。',
+      caption: '这份教学样例只读成员与法定多数，没有执行恢复操作。图中也没有新做一次 LIST 或 WATCH。',
       readouts: [
         r('members', '成员健康样例', 'members: 3, healthy: 3', 'green'),
         r('quorum', '提交所需多数', '3 个成员需至少 2 个'),
@@ -217,7 +217,7 @@ export default {
   lessonFrame: watchLessonFrame,
   kind: 'etcd-watch',
   ids: ['etcd-watch'],
-  title: '源状态与本地缓存的距离',
+  title: '源对象与本地缓存',
   defaults: () => ({ ...DEFAULT, ops: [] }),
   schema: () => ({ window: oneOf(2, 5), ops: opsOf(ACCEPT, 24) }),
   check: (item, values) => watchModel(values).bad < 0,
@@ -226,10 +226,10 @@ export default {
   op(op, p) {
     if (op === 'pop')
       return p.ops.length
-        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退一步，源与缓存一起恢复' }
-        : { error: '尚无可回退的事件' };
+        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退一步，源和缓存一起恢复' }
+        : { error: '还没有事件可回退' };
     if (!ACCEPT(op)) return null;
-    if (p.ops.length >= 24) return { error: '已记录 24 步，请回退或还原' };
+    if (p.ops.length >= 24) return { error: '已记满 24 步，先回退或还原再试' };
     const next = { ...p, ops: [...p.ops, op] },
       n = watchModel(next);
     return n.bad < 0
@@ -237,10 +237,10 @@ export default {
       : {
           error:
             op === 'watch'
-              ? '需要先 LIST；410 后须重新 LIST，再建立 WATCH'
+              ? '先 LIST。收到 410 后，要重新 LIST，再建立 WATCH'
               : op === 'expire'
-                ? '先断线并产生新事件，才能使恢复所需历史过期'
-                : '当前阶段不能执行此操作，请检查连接和对象状态',
+                ? '先断开连接，再产生新事件，才能模拟所需历史过期'
+                : '这一步还不能执行，先核对连接和对象状态',
         };
   },
   render(R) {
@@ -248,7 +248,7 @@ export default {
       m = R.state;
     const eventText = m.received.length
       ? m.received.map((e) => `${e.type} ${e.rv}`).join(' → ')
-      : '尚未接收事件';
+      : '还没收到事件';
     return {
       wide: draw(R, 'w'),
       narrow: draw(R, 'n'),
@@ -273,7 +273,7 @@ export default {
         ),
         R.seg(
           'window',
-          '服务端事件保留量（更改开始新试验）',
+          '服务端保留事件数（更改会清空本轮已记录步骤）',
           [2, 5].map((v) => ({ v, t: `最近 ${v} 个` }))
         ),
       ],
@@ -287,7 +287,7 @@ export default {
         { k: 'versions', label: '源版本 / 本地游标', value: `${m.sourceRV} / ${m.cacheRV}` },
         {
           k: 'lag',
-          label: '尚未逐条消费的事件',
+          label: '还没逐条收到的事件',
           value: m.lag === null ? '尚未建立快照' : `${m.lag} 个；重新 LIST 已略过 ${m.skipped} 个`,
           tone: m.stale ? 'amber' : 'green',
         },
@@ -302,7 +302,7 @@ export default {
             h('p', { class: 'ka-model-code', text: eventText })
           ),
       boundary:
-        '按 Kubernetes v1.34 常规 LIST/WATCH 建模，固定一个 ConfigMap；resourceVersion 为不透明标记，内部用事件索引推进。LIST 替换缓存而不补发中间事件；410 后旧快照失效，仅供对照；重新 LIST 才建立有效缓存。保留量是教学窗口，未模拟书签、分页、watch-list 或 etcd Raft；etcd 压缩不必然使 API WATCH 返回 410。',
+        '这是 Kubernetes v1.34 常规 LIST/WATCH 的教学模型，只放了一个 ConfigMap。resourceVersion 是不透明标记，模型内部按事件索引推进。LIST 会替换缓存，不会补发中间事件。收到 410 后，旧快照只供对照，要重新 LIST 才能建立有效缓存。事件保留量只是教学窗口，模型未包含书签、分页、watch-list 或 etcd Raft。etcd 压缩不一定会让 API WATCH 返回 410。',
     };
   },
 };

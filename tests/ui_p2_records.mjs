@@ -28,12 +28,12 @@ const index = lesson.steps.findIndex((s) => s.predict),
   prediction = lesson.steps[index].predict;
 a = add(a, lesson, 'predict', { index, choice: (prediction.answer + 1) % prediction.choices.length });
 a = add(a, lesson, 'predict', { index, choice: prediction.answer });
-assert(reviewReasons(a, lesson).includes('预测曾判断错误'));
+assert.deepEqual(reviewReasons(a, lesson), [`第 ${index + 1} 步答错过预测题`]);
 b = add(b, incident, 'hypothesis', { index: incident.hypotheses.findIndex((x) => !x.correct) });
 b = add(b, incident, 'fix', { index: incident.fixes.findIndex((x) => !x.correct) });
 b = add(b, incident, 'hint', { target: incident.probes[0].id });
 assert.equal(reviewReasons(b, incident).length, 3);
-assert(reviewReasons(b, incident).some((x) => x.startsWith('曾误判：')));
+assert(reviewReasons(b, incident).some((x) => x.startsWith('当时判断：')));
 b.events.forEach((e) => (e.at = '2026-12-15T12:00:00Z'));
 a.events.forEach((e) => (e.at = '2026-12-14T12:00:00Z'));
 const navigated = add(a, lesson, 'section', { value: 'principle' });

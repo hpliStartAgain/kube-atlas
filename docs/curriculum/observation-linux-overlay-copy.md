@@ -1,6 +1,10 @@
-# OverlayFS 层序、复制写与删除
+<a id="overlayfs-层序复制写与删除"></a>
 
-在 merged 中追加或删除文件，会改变 lower 的内容吗？
+# 改了 merged，lower 里还剩什么
+
+在 OverlayFS 合并视图中追加、删除再重建文件，lower、upper 与 merged 各会留下什么？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/linux-overlay-copy/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：RHEL 9.6 / Linux 5.14.0-570.25.1.el9\_6.x86\_64 / x86\_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。
 
@@ -11,7 +15,7 @@ mount -t overlay overlay -o "lowerdir=$A:$B,upperdir=$UPPER,workdir=$SCRATCH" "$
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 upperWorkSameFilesystem=true
@@ -19,7 +23,7 @@ same.txt=A
 upper/base.txt exists=false
 ```
 
-同名文件先从 lower-a 命中，待改写文件尚不在 upper。
+挂载先确认 upper 与 work 位于同一文件系统。same.txt=A 表示当前 lower-a 排在 lower-b 前面，同名文件先命中 A。upper/base.txt exists=false 是后续复制写的基线，先记住此时 upper 还没有这个文件。
 
 </details>
 
@@ -32,7 +36,7 @@ with (merged / "base.txt").open("a") as f: f.write("changed\n")
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 lower/base.txt="base\n"
@@ -42,7 +46,7 @@ lower/gone.txt present=true
 whiteout=character device 0:0
 ```
 
-内容追加形成 upper 副本；删除使合并视图隐藏文件，lower 保持原状。
+追加后并排读三个位置：lower/base.txt 仍是原内容，upper 与 merged 都带 changed。再看删除动作，merged/gone.txt 已缺失，lower/gone.txt 却仍存在。本次 upper 中的 0:0 字符设备是 whiteout，记录了对 lower 文件的遮蔽。
 
 </details>
 
@@ -56,7 +60,7 @@ umount "$MERGED"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 restoredMergedContent="keep lower\n"
@@ -64,25 +68,25 @@ same.txt=B
 mountRemovedInsideNamespace=true
 ```
 
-重建恢复可见内容；交换 lower 次序后同名文件来自 lower-b；最后显式卸载。
+重建 gone.txt 后，merged 再次读到 keep lower。卸载后交换 lower 次序，same.txt 从 A 变为 B，说明同名文件的选择跟层序有关。mountRemovedInsideNamespace=true 是最终卸载结果，目录回收还要依赖清理检查。
 
 </details>
 
 ## 适用边界
 
-本内核的 whiteout 为 0:0 字符设备；未测其他表示、元数据 copy-up、大文件性能或镜像导出。
+本内核把 whiteout 表示为 0:0 字符设备，本次没有核验其他表示。元数据 copy-up、大文件性能与镜像导出也未测试。
 
 ## 清理回读
 
-私有 mount namespace 内卸载成功，宿主相关挂载为 0；本次进程、cgroup 与实验目录均已回收。
+私有 mount namespace 内的挂载已卸载，宿主相关挂载数为 0。本次进程、自有 cgroup 和实验目录均已回收。
 
 [复现包的前提、预检、执行与清理](../../labs/linux/README.md)
 
 ## 关联阅读
 
-- [overlay-copy](overlay-copy.md)
-- [root-switch](root-switch.md)
-- [mount-propagation](mount-propagation.md)
+- [从 merged 改文件，upper 里留下了什么](overlay-copy.md)
+- [换了根目录，程序靠什么运行？](root-switch.md)
+- [挂载隔离之后，还要查传播方向](mount-propagation.md)
 
 ---
 

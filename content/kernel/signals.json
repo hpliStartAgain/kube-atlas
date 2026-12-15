@@ -3,9 +3,9 @@
   "order": 3,
   "revision": 1,
   "group": "kernel",
-  "title": "谁收到停止信号，谁回收子进程？",
-  "summary": "沿 exec、nsenter、PID 1 和 wait 的证据解释退出；把应用优雅退出与 Pod 终止流程分开。",
-  "question": "进程叫 sleep 就一定会响应 SIGTERM 吗？",
+  "title": "TERM 发出之后，进程为什么还在？",
+  "summary": "应用由包装 shell 启动，停止信号可能先到包装进程。沿进程身份、信号位图和 Pod 配置，核对业务收到什么、已退出子进程由谁 wait。",
+  "question": "同样运行 sleep，成为 PID 1 后，收到 SIGTERM 还会按普通进程的方式退出吗？",
   "minutes": 30,
   "tags": [
     "exec",
@@ -25,92 +25,92 @@
   ],
   "steps": [
     {
-      "title": "比较启动脚本和 exec 后的身份",
-      "why": "先分清替换程序与创建进程。",
+      "title": "先看 exec 有没有换掉 PID",
+      "why": "停止信号最终要发给具体进程。先分清启动脚本是创建了新进程，还是用应用替换了自己。",
       "command": "# 历史实验子空间内\n/bin/bash -c 'hostname atlas-init; exec sleep 300'",
       "output": "替换主机名后的历史摘录：\nPID PPID CMD\n1   0    sleep 300",
-      "explain": "execve 替换程序映像，保留 PID；此前执行 hostname 的短子进程已经退出。样本能支持 sleep 保持 PID 1，不能证明它负责转发信号或回收未来所有子进程。长 sleep 仅回放，复现用下方有界子进程。",
+      "explain": "表里的 sleep 是 PID 1，PPID 为 0。execve 替换程序映像并保留 PID，先前执行 hostname 的短子进程已经退出。\n\n这次身份对照没有检查信号转发或后续子进程回收，需继续看这两项职责。300 秒 sleep 只用于回放，文末练习使用有存活时限的普通子进程。",
       "focus": 1,
-      "evidence": "原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。",
+      "evidence": "2026-12-14，Linux 4.9 的 exec 身份实录，仅展示替换后的 PID/PPID。",
       "predict": {
-        "prompt": "shell 的 PID 为 1，另有一个仍存活的后台子进程。shell 最后执行 exec /app 且成功；此刻哪组身份关系成立？",
+        "prompt": "shell 当前是 PID 1，还有一个存活的后台子进程。shell 最后执行 exec /app 并成功。就在替换完成时，哪组身份关系成立？",
         "choices": [
-          "应用 PID=1；后台子进程 PPID=1",
-          "应用 PID 改变；后台子进程交给外层 init",
-          "应用 PID=1；exec 已回收后台子进程状态"
+          "应用 PID 为 1，后台子进程的 PPID 为 1",
+          "应用 PID 改变，后台子进程归外层 init",
+          "应用 PID 为 1，后台子进程状态已由 exec 回收"
         ],
         "answer": 0,
-        "reason": "execve 替换当前进程映像，保留 PID 与现有父子关系，所以后台任务仍以 PID 1 为父。改变 PID 需要创建另一个进程，不是这次成功 exec 的效果。exec 也不代替 wait；题设中后台任务仍活着，更没有退出状态可回收。应用接下来如何接收信号、管理这些子进程，需要自己的实现。"
+        "reason": "execve 替换当前程序映像，保留 PID 与已有父子关系，所以后台任务的父进程仍是 PID 1。改变 PID 需要另建进程，不是成功 exec 的效果。后台任务此刻仍存活，尚无退出状态可回收，exec 也不执行 wait。后续接收信号与管理子进程，要看应用自己的实现。"
       }
     },
     {
-      "title": "进入既有空间后检查 PPID",
-      "why": "识别 PPID=0 的可见性原因。",
+      "title": "进入空间后核对 PPID",
+      "why": "进入既有 PID 空间后，核对父进程是否仍能在当前视图中表示。",
       "command": "# P 必须是本次自建隔离 init 的外层 PID；历史片段\nnsenter -t \"$P\" -u -p -m /bin/bash -c 'echo \"my_pid=$$\"; ps -ef'",
       "output": "my_pid=3\nPID PPID CMD\n1   0    sleep 300\n3   0    /bin/bash -c ...\n6   3    ps -ef",
-      "explain": "PID 3 的真实父进程仍在外层空间，在当前 procfs 基准中不可表示，因而 PPID 显示 0。0 不是一个可查找的普通用户进程。进入几个 Namespace 只展示 setns/fork 思路，不能代替容器 exec 的凭据、根目录和会话配置。",
+      "explain": "PID 3 的 bash 有真实父进程，只是父进程仍在外层空间，当前 procfs 的编号基准无法表示它，因此显示 PPID=0。这里的 0 不是一个可以继续查询的普通用户进程。PID 6 的 ps 则能看到父进程 3。\n\n这段 nsenter 展示了进入几个 Namespace 时的 setns/fork 思路。容器 exec 还需要配置凭据、根目录和会话，不能用这个片段替代。",
       "focus": 4,
-      "evidence": "原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。"
+      "evidence": "同次实验的 nsenter 列表，父子 PID 已按关系脱敏。"
     },
     {
-      "title": "先看 SIGTERM，再解释强制退出",
-      "why": "对照同一自建 init 的两次状态观察。",
+      "title": "对照 TERM 与强制退出",
+      "why": "程序身份已经核对，再看同一个自建 init 收到两种信号后的状态，避免只凭命令名预测退出。",
       "command": "# 仅回放旧笔记；信号对象是该实验自建 PID 1\nkill -TERM \"$P\"\nps -p \"$P\" -o pid,ppid,stat,cmd\n# 随后由祖先 PID 空间发 SIGKILL，并 wait 本次启动器",
       "output": "SIGTERM 后：sleep 300 仍在\n祖先空间 SIGKILL 后：该实验进程消失",
-      "explain": "这个 sleep 没有安装 SIGTERM handler，又是新空间 init，具有特殊信号语义。不能推广成所有 PID 1 都忽略 TERM：显式 handler 是反例。也不能凭进程消失判断它做了业务清理，需要 wait 状态和应用清理证据。",
+      "explain": "历史样本中，TERM 之后 sleep 300 仍在，祖先 PID 空间发来 SIGKILL 后进程消失。这个 sleep 没有安装 SIGTERM handler，又是新空间的 init，适用特殊信号语义。\n\n显式安装 handler 的应用 PID 1 可以有不同结果，不能推广成所有 PID 1 都忽略 TERM。进程消失也不证明业务清理完成，还要读 wait 状态并检查应用清理证据。",
       "focus": 1,
-      "evidence": "原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。"
+      "evidence": "同一自建 PID 1 的 TERM/KILL 对照，未采业务清理结果。"
     },
     {
-      "title": "把僵尸状态和仍在运行业务分开",
-      "why": "说明退出不等于资源与状态已被父进程回收。",
+      "title": "从 Z 状态追到 wait",
+      "why": "有的子进程还在工作，有的已经退出却留着记录。先用状态把这两种情况分开。",
       "command": "# 对自己有权观察的实验子进程\nps -o pid,ppid,stat,comm -p \"$P\"\ngrep -E '^(State|PPid|SigCgt|SigIgn):' \"/proc/$P/status\"",
       "output": "教学对照：State: Z (zombie)\nPPid: <living-parent>\nSigCgt/SigIgn 为十六进制信号位图",
-      "explain": "Z 表示任务已退出但父进程还未 wait 消费状态，不是正在执行的业务线程。SigCgt 可辅助识别已捕获信号，但不能证明 handler 能及时完成清理。合适的 init/subreaper 需转发目标信号并循环回收子进程，不能只靠 exec 完成两项职责。",
+      "explain": "教学输出里的 Z 表示任务已退出，父进程尚未通过 wait 消费退出状态。它不是仍在执行的业务线程。SigCgt/SigIgn 是十六进制信号位图，SigCgt 能辅助检查哪些信号被捕获，但不能证明 handler 会及时完成清理。\n\n合适的 init/subreaper 需要转发目标信号，也需要循环回收子进程。exec 本身不能完成这两项职责。",
       "focus": 3,
-      "evidence": "教学模拟；为解释输入与结果构造的示例，未作为现场采样。"
+      "evidence": "教学状态示例，用于解释 Z 与信号位图。"
     },
     {
-      "title": "映射到 Pod 的停止时间线",
-      "why": "避免把 pause 与每个业务容器的 PID 1 混同。",
+      "title": "再看 Pod 如何停止",
+      "why": "把进程层的观察带到 Pod，先核对是否共享进程空间，再判断哪个进程承担 PID 1 的职责。",
       "command": "# 教学只读：在有权读取的集群，POD/NS 取自实验对象\nkubectl -n \"$NS\" get pod \"$POD\" -o jsonpath='{.spec.shareProcessNamespace}{\"\\n\"}{.spec.terminationGracePeriodSeconds}{\"\\n\"}'",
       "output": "教学配置：shareProcessNamespace=false\nterminationGracePeriodSeconds=30",
-      "explain": "默认业务容器通常有各自的 PID 空间；显式共享进程空间后，sandbox 的 init 才是共享空间 PID 1。Kubelet 终止流程涉及钩子、停止信号和宽限期，到期可强制终止；配置的停止信号及版本特性会影响具体行为。延长时间只能帮助有清理逻辑的程序完成，不能修补缺失的转发或 wait。",
+      "explain": "示例配置为 shareProcessNamespace=false，宽限期为 30 秒。默认情况下，业务容器通常各有 PID 空间。显式启用进程空间共享后，sandbox 的 init 才是共享空间中的 PID 1。\n\nKubelet 终止 Pod 时涉及钩子、停止信号和宽限期，到期可以强制终止。具体停止信号和版本特性也会影响行为。延长宽限期能给已有清理逻辑更多时间，却不能补上缺失的信号转发或 wait。",
       "focus": 4,
-      "evidence": "教学模拟；为解释输入与结果构造的示例，未作为现场采样。"
+      "evidence": "教学 Pod 配置，停止流程需按实际版本与停止信号核对。"
     }
   ],
   "deep": [
     {
-      "title": "信号语义需要目标和发送者两个坐标",
-      "body": "PID Namespace init 对信号有特殊保护，普通可终止信号通常要求它显式安装 handler；祖先 PID 空间发来的 SIGKILL/SIGSTOP 有特例。execve 不创建新 PID，而且会重置大部分已捕获信号的处置，因此 shell 曾经设置的 trap 不能简单当作 exec 后应用的 handler。\n\n反例是自己安装 TERM handler 的应用 PID 1 可以优雅结束，而没有 handler 的 sleep PID 1 在旧样本中没有退出。排障需确认运行中的可执行程序、PID 空间、信号目标、handler 和实际时间线。仅看到运行时已发送停止请求，不代表应用收到了合适信号或完成了清理。"
+      "title": "查信号时，发送者的空间也有关系",
+      "body": "旧样本中的 sleep PID 1 没有因 TERM 退出，不能只用 sleep 的常规行为解释。PID Namespace init 有特殊保护，普通可终止信号通常需要它显式安装 handler。祖先 PID 空间发来的 SIGKILL/SIGSTOP 则有特例。因此排查信号要同时定位目标和发送者所在的空间。\n\n再看 execve：它不创建新 PID，还会重置大部分已捕获信号的处置。shell 以前设置过 trap，不代表 exec 后应用也有相应 handler。\n\n反例是自己安装 TERM handler 的应用 PID 1，它可以优雅结束。核对时应查当前可执行程序、PID 空间、信号目标、handler 和实际发生时间。运行时记录了停止请求，只能证明请求已发起，不能代替应用收到合适信号、完成清理的证据。"
     },
     {
-      "title": "wait 与停止业务是两个完成条件",
-      "body": "退出子进程的状态由父进程 wait/waitpid 消费；孤儿会重新归属适当的 subreaper 或空间 init。一个只启动业务却从不回收子进程的 PID 1 会累积僵尸记录。回收不会恢复已经退出的业务，它只是完成进程生命周期。\n\nPod 的 sandbox 为多个隔离对象提供生命周期锚点；默认不能把 pause 当成所有业务进程的共同 PID 1。迁移时先看 shareProcessNamespace，再沿容器主进程、包装 shell、子进程和运行时状态定位。应用退出、运行时记录退出、Pod 对象终止是不同层的事实。"
+      "title": "业务退出之后，还有退出状态要收",
+      "body": "子进程退出后，状态由父进程通过 wait/waitpid 消费。孤儿会重新归属适当的 subreaper 或空间 init。如果 PID 1 只启动业务、从不回收子进程，僵尸记录就可能累积。wait 完成的是进程生命周期，不会让已经退出的业务恢复运行。\n\nPod 的 sandbox 为多个隔离对象提供生命周期锚点，但默认不能把 pause 当作所有业务进程共同的 PID 1。先读 shareProcessNamespace，再沿容器主进程、包装 shell、子进程和运行时状态核对。\n\n应用退出、运行时记录退出、Pod 对象终止，属于不同层的事实。一个层面的完成，不能代替其他层面的结果。"
     }
   ],
   "quiz": {
-    "prompt": "包装进程仍存活。它收到 TERM 后业务子进程继续工作；已退出的另一个子进程呈 Z，PPid 仍指向包装进程。哪种职责安排能同时处理这两条证据？",
+    "prompt": "包装进程还活着，收到 TERM 后业务子进程继续工作。另一个已退出子进程的状态是 Z，PPid 仍指向包装进程。怎样安排职责，才能处理这两个现象？",
     "choices": [
-      "包装进程转发 TERM；子进程状态交给运行时回收",
+      "包装进程转发 TERM，由运行时回收子进程状态",
       "包装进程转发 TERM，并循环 wait 回收子进程",
-      "包装进程等待业务自然退出，再统一回收退出状态"
+      "包装进程等待业务自然退出，再回收退出状态"
     ],
     "answer": 1,
-    "reason": "仍在工作的业务需要停止信号传递，Z 子进程需要它仍存活的父进程 wait 消费退出状态；两项职责都要落实。仅转发并把回收交给运行时，不能解释为何这个活父进程不回收自己的子进程；subreaper 接管通常涉及后续重新归属。只等业务自然退出可以回收状态，却不能促使当前业务响应本次 TERM。改动后还需验证业务清理与退出状态。"
+    "reason": "业务仍在工作，需要把停止信号传给它。Z 子进程已经退出，需要仍存活的父进程 wait 消费状态。这是两项职责。仅转发信号、把回收留给运行时，不能解决当前活父进程不回收自己子进程的问题，subreaper 接管通常还涉及后续重新归属。只等待自然退出可以回收状态，却不会促使业务响应这次 TERM。改动后仍需分别检查业务清理和退出状态。"
   },
   "lab": {
-    "requires": "普通 Linux、Python 3。只对自己创建的子进程发 TERM；子进程最多存活 3 秒，父进程有 4 秒等待上限。这个对照验证普通进程 handler，不新建 PID Namespace。",
+    "requires": "需要普通 Linux 和 Python 3。只向本次创建的子进程发送 TERM，子进程最多存活 3 秒，父进程等待上限为 4 秒。这个练习检查普通进程的 handler，不创建 PID Namespace。",
     "commands": [
       "python3 - <<'PY'\nimport subprocess,sys\ncode=\"import signal,time; signal.signal(signal.SIGTERM,lambda s,f:exit(0)); print('ready',flush=True); time.sleep(3)\"\np=subprocess.Popen([sys.executable,\"-c\",code],stdout=subprocess.PIPE,text=True)\ntry:\n print(p.stdout.readline().strip()); p.terminate(); print(\"wait\",p.wait(timeout=4))\nfinally:\n if p.poll() is None: p.kill()\n p.wait(timeout=2)\nPY"
     ],
-    "expect": "ready 后发送 TERM，正常路径 wait=0；若子进程提前失败，应记录错误，不能当作 handler 验证成功。对照旧笔记中无 handler 的 PID 1，解释两个条件如何改变结果。",
-    "cleanup": "finally 只回收本次 Popen 子进程并 wait；无持久文件。不要把命令中的对象替换为宿主 PID 1、现用容器或不明进程。"
+    "expect": "子进程打印 ready 后，父进程发送 TERM，正常路径打印 wait=0。提前失败时记录错误，不能算作 handler 验证成功。与本课 PID 1 实录比较时，要同时考虑普通进程与 PID 1、安装 handler 与未安装 handler 两组条件。",
+    "cleanup": "finally 只回收本次 Popen 创建的子进程并 wait，不留下持久文件。不要把目标换成宿主 PID 1、现用容器或不明进程。"
   },
   "source": {
     "kind": "笔记实测",
-    "note": "exec/nsenter 与 TERM/KILL 对照来自历史第 9 步。僵尸、Pod 时间线为教学推演，普通子进程 handler 实验未作为本轮实测。",
+    "note": "exec、nsenter 和 TERM/KILL 对照取自 2026-12-14 的 Linux 4.9 实录，实验期为 2026-12-11 至 2026-12-14，完整版本见实测环境，未在 2026-12-15 重新采样。公开文本保留数值，进程、路径和 Namespace 标识使用中性名称或相等关系。僵尸状态与 Pod 停止流程是教学推演，普通子进程 handler 脚本为本地练习示例，未计入实测。",
     "links": [
       {
         "title": "PID init 信号与父进程语义",
@@ -138,8 +138,8 @@
     "capabilities"
   ],
   "contrast": {
-    "question": "停止业务和回收退出状态，缺的是哪一环？",
-    "fixed": "Linux，存活包装父进程已捕获 TERM。业务只在收到 TERM 后退出，另有已退出的直属子进程。无其他回收者，等待处理完成后观察。",
+    "question": "包装进程收到 TERM 后，业务和退出状态各会怎样？",
+    "fixed": "在 Linux 中，存活的包装父进程已经捕获 TERM。业务只有收到 TERM 才退出，另有一个已退出的直属子进程。没有其他回收者，观察发生在等待处理完成后。",
     "axes": [
       {
         "label": "转发停止信号",
@@ -158,32 +158,32 @@
     ],
     "cells": [
       {
-        "signal": "业务继续，僵尸记录保留",
-        "why": "包装进程捕获了 TERM，但业务未收到。已退出子进程的状态也未被父进程消费，两个现象可以同时出现。",
-        "check": "按父子 PID 对照信号发送记录与 Z 状态，确认父进程仍存活。"
+        "signal": "业务仍运行，僵尸记录仍在",
+        "why": "TERM 到了包装进程，还没到业务。父进程也没有消费已退出子进程的状态，所以业务继续和僵尸保留可以同时出现。",
+        "check": "按父子 PID 核对信号发送记录与 Z 状态，并确认父进程仍存活。"
       },
       {
-        "signal": "业务继续，旧僵尸消失",
-        "why": "回收解决已退出子进程的状态，不替业务接收停止信号。业务继续运行与已有僵尸被回收并不矛盾。",
-        "check": "核对被回收子进程的退出状态，并单独检查业务是否收到 TERM。"
+        "signal": "业务仍运行，旧僵尸已回收",
+        "why": "循环回收消费了已退出子进程的状态，却不会替业务接收停止信号。旧僵尸消失时，业务仍可继续工作。",
+        "check": "核对父进程取得的子进程退出状态，再单独查业务是否收到 TERM。"
       },
       {
-        "signal": "业务退出，退出状态待回收",
-        "why": "TERM 到达业务使其退出。父进程不回收时，旧子进程及新退出任务的状态仍可能保留。",
-        "check": "对照业务退出时刻、父进程身份与未消费的子进程退出状态。"
+        "signal": "业务已退出，状态仍待回收",
+        "why": "业务收到了 TERM 并退出。父进程没有回收，旧子进程和新退出任务的状态仍可能保留。",
+        "check": "比较业务退出时刻、父进程身份和未消费的子进程退出状态。"
       },
       {
-        "signal": "业务退出，子进程状态已回收",
-        "why": "信号传递与循环回收各完成一项职责。这仍不证明应用的业务数据清理已经完成。",
-        "check": "分别核对停止信号、父进程取得的退出状态与应用清理结果。"
+        "signal": "业务已退出，状态已回收",
+        "why": "信号转发让业务退出，循环 wait 消费子进程状态。若还要确认业务数据是否清理，应继续核对应用的清理结果。",
+        "check": "分别核对停止信号、父进程取得的退出状态和应用清理结果。"
       }
     ],
     "cues": [
-      "信号先到达哪个进程",
-      "是否登记信号处理",
-      "业务收到什么信号",
-      "退出状态由谁消费",
-      "谁记录最终退出状态"
+      "TERM 最先到哪个进程",
+      "是否安装了信号处理",
+      "业务实际收到什么信号",
+      "哪个父进程调用 wait",
+      "最终退出状态由谁记录"
     ]
   }
 }

@@ -1,6 +1,10 @@
-# PID 1 与 procfs 的两个视图
+<a id="pid-1-与-procfs-的两个视图"></a>
 
-为什么进程已经是 PID 1，procfs 仍可能显示宿主视图？
+# 进程成了 PID 1，/proc 变了吗
+
+只新建 PID Namespace、沿用原来的 procfs 时，getpid() 和 /proc/self 会指向同一套编号吗？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/linux-pid-proc/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：RHEL 9.6 / Linux 5.14.0-570.25.1.el9\_6.x86\_64 / x86\_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。
 
@@ -11,7 +15,7 @@ unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 getpid=1
@@ -20,7 +24,7 @@ procSelfEqualsGetpid=false
 nspidBeforeRemountDepth=2
 ```
 
-实际子进程位于新 PID Namespace，但继承的 procfs 仍属于原先的挂载视图。宿主 PID 已转换为相等关系。
+先看 getpid=1，再看下面两个 false。进程已经进入新 PID Namespace，但继承的 procfs 仍保留原挂载视图，所以 /proc/1 的 PID Namespace 与自身不同，/proc/self 的编号也不等于 getpid()。nspidBeforeRemountDepth=2 是重新挂载前读到的层数。公开记录用相等关系替代了真实宿主 PID。
 
 </details>
 
@@ -32,7 +36,7 @@ unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 getpid=1
@@ -40,7 +44,7 @@ proc1SamePidNamespace=true
 procSelfEqualsGetpid=true
 ```
 
-在新 PID Namespace 内挂载 procfs 后，进程编号与 procfs 视图一致。
+这次子进程在新 PID Namespace 的私有挂载空间内重新挂载 procfs。getpid 仍为 1，两个比较结果却都变成 true，说明此次 procfs 视图与进程编号对上了。比较的是重新挂载前后视图，不能仅凭 PID 1 判断挂载已完成。
 
 </details>
 
@@ -52,32 +56,32 @@ umount /proc
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 groupEmptyAfter=true（两组）
 hostOwnedMounts=0
 ```
 
-重新挂载组在退出前卸载，两个受限子组均无残留进程。
+先卸载本次新挂载的 /proc，再由组外父进程读 cgroup.procs。groupEmptyAfter=true 覆盖两组子进程，hostOwnedMounts=0 则回答宿主是否留下相关挂载。无残留任务和无相关挂载需要分别读回。
 
 </details>
 
 ## 适用边界
 
-本轮验证 PID 与 procfs 的可见视图；没有测试 PID 1 信号处理、孤儿回收或退出后的 ENOMEM。Namespace inode 与真实宿主 PID 仅保留相等关系。
+本次只比较 PID 编号与 procfs 视图。PID 1 的信号处理、孤儿回收和退出后的 ENOMEM 都未测试。公开文件不保留 Namespace inode 或真实宿主 PID，只保留相等关系。
 
 ## 清理回读
 
-两组子进程结束，相关 cgroup 均已删除；宿主相关挂载为 0，唯一实验目录已回收。
+两组子进程均已结束，相关 cgroup 已删除。清理后宿主相关挂载数为 0，唯一实验目录也已回收。
 
 [复现包的前提、预检、执行与清理](../../labs/linux/README.md)
 
 ## 关联阅读
 
-- [pid-proc](pid-proc.md)
-- [ns-handles](ns-handles.md)
-- [mount-propagation](mount-propagation.md)
+- [PID 是 1，进程列表却像在宿主机](pid-proc.md)
+- [先查两个进程共享哪些 Namespace](ns-handles.md)
+- [挂载隔离之后，还要查传播方向](mount-propagation.md)
 
 ---
 

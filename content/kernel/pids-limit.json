@@ -3,9 +3,9 @@
   "order": 8,
   "revision": 1,
   "group": "kernel",
-  "title": "只有一个进程，为什么还创建不了线程？",
-  "summary": "对照 v1 的有限创建失败与 v2 一个进程的线程数升降，检查任务计数、祖先限额、EAGAIN 和组外采样。",
-  "question": "pids.max=5 意味着业务还能再创建 5 个子进程吗？",
+  "title": "一个进程，占了几个任务名额",
+  "summary": "组里已有的 shell、业务线程和观察命令都会占用任务名额。用组外快照核对创建与退出，再沿祖先链查可用额度。",
+  "question": "pids.max=5，为什么不一定还能创建五个子进程？",
   "minutes": 30,
   "tags": [
     "pids.max",
@@ -24,111 +24,111 @@
   ],
   "steps": [
     {
-      "title": "定位任务组与限额",
-      "why": "先识别进程级 PID 和内核任务数量的差别。",
+      "title": "看组里已经有多少任务",
+      "why": "创建之前先核对组与版本，分清进程数、线程数和可用名额。",
       "command": "cat /proc/self/cgroup\n# 已确认归属的 v1 或 v2 pids 组\ncat \"$CG/pids.current\" \"$CG/pids.max\"",
       "output": "历史 v1 独立组：pids.max=5\n首批 v2 实验父树保护：pids.max=64\n本课线程计数补测父树保护：pids.max=16\n三个窗口分别记录，不互换路径或计数",
-      "explain": "pids 按任务计数，线程也占名额；组中还可能有 shell 或采样进程。v1 控制器可能独立挂载，v2 为统一层级。历史有限创建用 max=5；首批 v2 包 max=64；本次握手线程样本父树 max=16。这些是不同组与采样窗口。新样本验证了任务数变化，没有触发限额拒绝。",
+      "explain": "pids 按内核任务计数，线程也占名额，组内还可能有 shell 或采样进程。v1 的 pids 控制器可能独立挂载，v2 使用统一层级。\n\n三个限制分别属于不同实验：Linux 4.9 的有限创建组为 max=5，linux-lab.py 的 v2 父树为 max=64，resource-lab.py 的握手线程父树为 max=16。路径与计数不能互换，线程样本只检查任务数变化，没有触发限额拒绝。",
       "focus": 0,
-      "evidence": "原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。 新保护值来自 2026-12-15 实测。 2026-12-15 linux-pids-count 补充父树保护 pids.max=16；一个普通 domain 叶组，无更深子组。",
+      "evidence": "组限制分别来自 Linux 4.9 的 v1 实验、linux-lab.py 与 resource-lab.py 的 v2 父树。",
       "predict": {
-        "prompt": "独占叶组中只有一个单线程进程，初始 pids.current=1。它再创建 3 个保持存活的线程，观察器在组外。以下 procs 指 cgroup.procs 的进程条目数，预期哪组计数？",
+        "prompt": "一个独占叶组里只有一个单线程进程，初始 pids.current=1。它再创建三个保持存活的线程，观察器留在组外。procs 表示 cgroup.procs 的进程条目数，预期读到哪组计数？",
         "choices": [
           "procs=4，Threads=4，pids.current=4",
           "procs=1，Threads=4，pids.current=1",
           "procs=1，Threads=4，pids.current=4"
         ],
         "answer": 2,
-        "reason": "线程仍属于同一个进程，所以 cgroup.procs 的进程条目仍为 1；该进程 Threads 增为 4，pids 控制器也为这 4 个任务计数。procs=4 是把线程当作独立进程条目；pids.current=1 则漏算线程。题设排除了其他组内任务和采样器影响，实际共享组需按增量与完整归属判断。"
+        "reason": "附加线程仍属于同一个进程，所以 cgroup.procs 的进程条目为 1，Threads 与 pids.current 都为 4。procs=4 把线程算成独立进程，pids.current=1 则漏算线程。这里没有其他组内任务或采样器，共享组仍需结合增量与完整归属判断。"
       }
     },
     {
-      "title": "观察历史创建失败",
-      "why": "在有限次数中识别内核拒绝与 shell 重试。",
+      "title": "读旧实验的创建重试",
+      "why": "创建报错以后又成功，先按时间读有限实验，检查期间是否已有子进程退出。",
       "command": "# 原笔记只运行有限 7 次、sleep 2 秒；此处回放输出\n# 不在现用组制造任务耗尽",
       "output": "spawn #1 rc=0\nspawn #2 rc=0\nspawn #3 rc=0\nspawn #4 rc=0\n_: fork: retry: Resource temporarily unavailable\n_: fork: retry: No child processes\n稍后 #5 至 #7 成功，最终采样 pids.current=3",
-      "explain": "早先子进程退出会释放名额，因此后来的成功不推翻之前触顶。异步启动后的 rc=0、shell 退避文本与真正 fork 结果不是同一个采样点。旧笔记对 No child processes 的 Bash errno 解释缺源码/trace，本课只保留观察，不把它确定成内核 pids 根因。",
+      "explain": "这个实验限定 7 次创建，每个 sleep 2 秒。早先子进程退出释放名额，后面的 #5 至 #7 才能继续成功，因此最终 pids.current=3 不能排除之前触顶。\n\n异步启动后打印的 rc=0、shell 退避文本与实际 fork 结果不在同一采样点。No child processes 的 Bash errno 解释缺少源码或 trace，单凭这条文本还无法确认内核 pids 根因。",
       "focus": 3,
-      "evidence": "原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。"
+      "evidence": "2026-12-14 的有限创建实录，保留 shell 重试文本与最终计数。"
     },
     {
-      "title": "在组外取得单进程基线",
-      "why": "同时固定进程、线程和任务三个计数的分母。",
+      "title": "让观察器留在组外",
+      "why": "换到新样本时，先固定一个进程、一个线程的基线，避免观察命令也占用被测名额。",
       "command": "# 组外观察者调用 members(group)\n(group / \"pids.current\").read_text()\n(group / \"cgroup.procs\").read_text()\n(group / \"cgroup.threads\").read_text()",
       "output": "阶段=单进程基线\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1",
-      "explain": "受测进程就绪后等待握手，三个文件均由组外父进程读取。pids.current=1、一个进程条目和一个线程条目是同一普通 domain 叶组的阶段快照；本例没有更深子组。组外读取避免观察者自己挤占被测名额。",
+      "explain": "受测进程就绪后等待握手，组外父进程读取三个文件：pids.current=1，cgroup.procs 与 cgroup.threads 各有一行。这是同一个普通 domain 叶组的阶段快照，没有更深子组。\n\nmembers(group) 与 group 由固定 resource-lab.py 提供，片段依赖脚本上下文。组外读取让观察者不挤占被测名额。",
       "focus": 4,
-      "evidence": "2026-12-15 现场实测公开节选；RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。 来源 linux-pids-count。命令为固定 resource-lab.py 的阶段片段，变量和组由脚本创建；真实 PID/TID 仅保留列表数量及集合相等关系。"
+      "evidence": "2026-12-15，linux-pids-count 的单线程基线，普通 domain 叶组、组外读取。"
     },
     {
-      "title": "只创建三个等待线程",
-      "why": "用进程集合不变检验线程也计入任务预算。",
+      "title": "等三个附加线程都就绪",
+      "why": "基线已经取得，只增加等待线程，再比较进程列表、线程列表与任务数的变化。",
       "command": "# 受测进程只创建 3 个等待事件的线程\nfor event in ready:\n    task = threading.Thread(target=idle, args=(event,))\n    task.start()\n# 全部就绪后，组外再次读取三个控制文件",
       "output": "阶段=3 个附加线程均已就绪\npids.current=4\ncgroup.procs 行数=1\ncgroup.threads 行数=4\n进程集合与基线相同=true",
-      "explain": "三个附加线程都发出就绪信号后再采样。cgroup.procs 仍为同一个进程，cgroup.threads 与 pids.current 同为 4，支持一个主线程加三个附加线程各占任务名额。它们只等待事件，不进行忙循环；结果没有测试限额耗尽、EAGAIN 或线程竞争。",
+      "explain": "三个附加线程都发出就绪信号后，cgroup.procs 仍只有原来那个进程，cgroup.threads 和 pids.current 都变成 4。主线程与三个附加线程各占一个任务名额。\n\n这些线程只等待事件，不忙循环。本次没有测任务耗尽、EAGAIN 或线程竞争，不能用这组结果代替创建拒绝实验。",
       "focus": 1,
-      "evidence": "2026-12-15 现场实测公开节选；RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。 来源 linux-pids-count。命令为固定 resource-lab.py 的阶段片段，变量和组由脚本创建；真实 PID/TID 仅保留列表数量及集合相等关系。"
+      "evidence": "同组等待线程全部就绪后的快照，保留成员数量和进程集合判等。"
     },
     {
-      "title": "释放线程，保留主进程",
-      "why": "把线程退出和整个进程退出分成两个恢复阶段。",
+      "title": "结束附加线程，主进程继续等",
+      "why": "把线程退出与进程退出分开，确认任务数下降到底来自哪一次操作。",
       "command": "stop.set()\nfor task in tasks:\n    task.join(timeout=2)\n# 组外等待最多 1 秒并读回",
       "output": "阶段=附加线程 join 完成\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1\n进程集合与基线相同=true",
-      "explain": "stop.set() 后逐个 join，组外在最多 1 秒窗口内读回。任务与线程数从 4 回到 1，进程集合仍与基线相同，说明减少来自附加线程退出，不能误写为主进程已经退出。",
+      "explain": "stop.set() 后逐个 join，组外在最多 1 秒窗口内读回。线程数和任务数从 4 回到 1，进程集合仍与基线相同。\n\n此时退出的是三个附加线程，主进程还在，不能把这一步记作整个进程已经结束。",
       "focus": 1,
-      "evidence": "2026-12-15 现场实测公开节选；RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。 来源 linux-pids-count。命令为固定 resource-lab.py 的阶段片段，变量和组由脚本创建；真实 PID/TID 仅保留列表数量及集合相等关系。"
+      "evidence": "同组附加线程 join 后、主进程仍存活时的快照。"
     },
     {
-      "title": "让主进程退出，再检查组为空",
-      "why": "把无任务与没有触发拒绝分别读回。",
+      "title": "wait 主进程，核对成员归零",
+      "why": "线程已回到基线，再让主进程退出，分别检查组是否为空和有没有发生拒绝事件。",
       "command": "# 向受测进程发送固定 exit 握手，wait 后从组外读回\nself.proc.wait(timeout=3)\nmembers(group)",
       "output": "阶段=进程退出\nworkerExitCode=0\npids.current=0\ncgroup.procs 行数=0\ncgroup.threads 行数=0\npids.events max 增量=0",
-      "explain": "固定 exit 握手后实际 wait 得到退出码 0，两个成员列表和任务计数同时归零；pids.events max 增量为 0。本样本的 1→4→1→0 验证了创建、释放和退出；创建失败仍由历史 v1 样本提供。",
+      "explain": "固定 exit 握手后，wait 实际取得 workerExitCode=0。pids.current、进程列表和线程列表都归零，pids.events max 增量为 0。\n\n从 1 到 4、回到 1、最后到 0，验证的是任务创建、释放和进程退出。创建失败的证据仍来自旧 v1 样本。",
       "focus": 4,
-      "evidence": "2026-12-15 现场实测公开节选；RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64，x86_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。 来源 linux-pids-count。命令为固定 resource-lab.py 的阶段片段，变量和组由脚本创建；真实 PID/TID 仅保留列表数量及集合相等关系。"
+      "evidence": "同一进程退出握手并 wait 后的成员与 pids.events 读回。"
     },
     {
-      "title": "给 EAGAIN 建立其他候选",
-      "why": "不把一个 errno 固定绑定到一个控制器。",
+      "title": "EAGAIN 还可能来自哪里",
+      "why": "任务创建返回 EAGAIN 时，还需检查用户与系统范围的约束，不能直接认定是 pids 控制器。",
       "command": "grep '^Max processes' /proc/self/limits\ncat /proc/sys/kernel/threads-max\ncat /proc/sys/kernel/pid_max",
       "output": "教学检查维度：RLIMIT_NPROC、系统任务限制、PID 分配范围、pids 层级\n每项都有自己的范围和计数",
-      "explain": "EAGAIN 可以来自多种创建约束。只读系统上限不证明哪一个触发；需要实际任务数、用户范围、组事件及 syscall 错误时间对应。不要提高全局上限来试错；先确认泄漏还是合理峰值，以及受害工作负载的边界。",
+      "explain": "RLIMIT_NPROC、系统任务总量、PID 分配范围与 pids 层级都可能限制创建。只读上限还不够，需把实际任务数、用户范围、组事件和 syscall 错误的时间对应起来。\n\n先辨认是泄漏还是合理峰值，并确认受影响工作负载的边界，不提高全局上限来试错。",
       "focus": 2,
-      "evidence": "教学模拟；为解释输入与结果构造的示例，未作为现场采样。"
+      "evidence": "教学检查维度，用户、系统与 cgroup 限制各有自己的范围。"
     }
   ],
   "deep": [
     {
-      "title": "pids_can_fork 检查的是层级任务预算",
-      "body": "Linux v5.14 pids_can_fork() 在新任务创建时尝试计数；失败会撤销相应记账并返回 EAGAIN。源码阅读题：pids_try_charge() 如何向祖先传播，失败后为什么要撤销已累加计数？它解释了叶组看起来有余量但祖先已经满的情况。\n\nfork 与创建线程都产生任务，因此线程池失控也会触发 pids 上限。迁移已有任务或调低 max 等组织操作可能让 current 暂时超过 max，控制器主要拒绝后续创建，不能由 current>max 推出内核失效或已有任务一定立刻被杀。"
+      "title": "新任务要向叶组和祖先申请名额",
+      "body": "Linux v5.14 的 pids_can_fork() 在创建新任务时尝试计数，失败后撤销相应记账并返回 EAGAIN。可以继续追 pids_try_charge()：它如何向祖先传播，为什么失败后要撤销此前累加的计数？这条路径解释了叶组还有余量、祖先却已经满了的情况。\n\nfork 与线程创建都会产生任务，所以线程池失控也可能撞上 pids 上限。进程条目少，不表示任务名额充足。\n\n还要留意已有任务的组织操作。迁移任务或调低 max，可能让 current 暂时大于 max。控制器主要拒绝后续创建，不能据 current>max 判定内核失效，也不能推断已有任务一定会立即被杀。"
     },
     {
-      "title": "采样命令属于被测系统的一部分",
-      "body": "在 max=5 的组里，shell、监控程序、短命外部命令和业务线程都可能竞争最后一个槽。用组外观察器可以减少扰动，但仍需承认采样是瞬时状态，子进程随时退出，current=3 无法反证前一秒满过。\n\n反例是旧样本先打印创建重试，等 sleep 退出后又启动成功。可靠定位需把组事件增量、任务生命周期和 syscall 错误对齐。shell 的错误文本只是用户态观察，不能凭一条 No child processes 把 Bash 的具体版本 bug 当作已确认事实。\n\n2026-12-15 的 v2 握手对照把观察者放在组外：同一进程集合下，附加线程令任务数从 1 到 4，join 后回到 1，主进程退出后归零。它提供固定阶段的直接对照；没有拒绝事件，不能替代 EAGAIN 或祖先限额触顶的实测。"
+      "title": "观察命令也可能占掉最后一个名额",
+      "body": "max=5 的组里，shell、监控程序、短命外部命令和业务线程都可能争用最后的名额。组外观察器能减少这种扰动，但快照仍只代表一个时刻，子进程随时可能退出。current=3 并不能证明前一秒没有满过。\n\n旧样本就先打印创建重试，等 sleep 退出后又创建成功。定位时要把组事件增量、任务生命周期和 syscall 错误放在同一时间窗口。shell 文本只是用户态观察，一条 No child processes 不足以确认某个 Bash 版本 bug。\n\n2026-12-15 的 v2 对照把观察者留在组外，并通过握手固定阶段。同一个进程集合中，任务数随附加线程从 1 变 4，join 后回到 1，主进程退出后归零。这个样本没有拒绝事件，仍不能替代 EAGAIN 或祖先触顶的实测。"
     }
   ],
   "quiz": {
-    "prompt": "叶组 pids.current=12、pids.max=32，创建任务返回 EAGAIN。要检验并排除「祖先 pids 上限触顶」这一候选，哪组观察最直接？",
+    "prompt": "叶组 pids.current=12、pids.max=32，创建任务却返回 EAGAIN。要检验并排除祖先 pids 上限触顶这一解释，优先取哪组数据？",
     "choices": [
-      "当前 UID 的任务数和 RLIMIT_NPROC 软上限",
+      "当前 UID 的任务数与 RLIMIT_NPROC 软上限",
       "完整祖先链的限额、任务数与拒绝事件增量",
-      "系统总任务数、threads-max 和 pid_max"
+      "系统总任务数与 threads-max、pid_max"
     ],
     "answer": 1,
-    "reason": "完整祖先链的限制及同期任务计数、相关 pids 拒绝事件，直接针对层级任务预算。UID 任务数与 RLIMIT_NPROC 检验用户级限制；系统总量与两个 sysctl 检验全局约束，都是 EAGAIN 的可信候选，但没有检验祖先 pids 预算。瞬时 current 留有余量不能排除窗口内曾有峰值；事件采样不足时需更紧密的受控采样，不能用单个低值结案。"
+    "reason": "先读完整祖先链的限额、同期任务数和 pids 拒绝事件，才能直接判断祖先预算。UID 任务数与 RLIMIT_NPROC 用来查用户限制，系统总任务数与两个 sysctl 用来查全局限制，它们都可能引起 EAGAIN，但没有回答祖先是否触顶。瞬时 current 有余量，也排除不了窗口内的峰值，事件采样不足时要补更紧密的受控采样。"
   },
   "lab": {
-    "requires": "普通 Linux 与 Python 3 的小脚本只创建 3 个线程、读取自身 task 数；完整组外计数复现另读 labs/linux/resources.md。固定包要求可丢弃 Linux 的既有 root、启用 cpu/memory/pids 的 v2 层级及容量准入；父树上限为 1 核、128 MiB、16 tasks、无 swap，总时限 60 秒。",
+    "requires": "普通 Linux 与 Python 3 的小脚本只创建三个线程并读取自身 task 数。完整组外计数复现见 labs/linux/resources.md：需要可丢弃 Linux 的既有 root、启用 cpu/memory/pids 的 v2 层级及容量准入。父树上限为 1 核、128 MiB、16 tasks、无 swap，总时限 60 秒。",
     "commands": [
       "python3 - <<'PY'\nimport threading\nfrom pathlib import Path\ndef count(): return len(list(Path(\"/proc/self/task\").iterdir()))\ne=threading.Event(); ts=[]; print(\"before\",count())\ntry:\n for _ in range(3):\n  t=threading.Thread(target=lambda:e.wait(2)); t.start(); ts.append(t)\n print(\"during\",count())\nfinally:\n e.set()\n for t in ts: t.join(timeout=3)\nprint(\"after\",count())\nPY",
       "python3 labs/linux/resource-lab.py"
     ],
-    "expect": "本地小脚本通常观察到自身任务数增加 3 再回落；它不单独采集 cgroup 成员列表。resource-lab.py 默认只预览。按指南完整执行时，对照组外快照 1/1/1→4/1/4→1/1/1→0/0/0（依次为 pids.current/procs/threads），实际进程退出码为 0，拒绝事件增量为 0。",
-    "cleanup": "小脚本 finally 释放 Event 并 join 本次线程。完整固定包按阶段 join、退出进程、确认组为空再删除自有层级与唯一目录；容量、权限、阶段超时或归属不明时停止，不扩大任务数重试。"
+    "expect": "小脚本通常看到自身任务数增加 3 后回落，但没有单独采集 cgroup 成员列表。resource-lab.py 默认只预览。按指南完整执行，可对照组外快照 1/1/1→4/1/4→1/1/1→0/0/0，顺序为 pids.current/procs/threads；实际进程退出码为 0，拒绝事件增量为 0。",
+    "cleanup": "小脚本在 finally 释放 Event 并 join 本次线程。固定包依次 join、退出进程，确认组为空后删除自有层级与唯一目录。容量、权限、阶段超时或归属不明时停止，不增加任务数重试。"
   },
   "source": {
     "kind": "现场实测",
-    "note": "linux-pids-count 为 2026-12-15 的一个进程、三个等待线程、组外握手采样。有限创建失败来自 2026-12-14 RHEL 7.4 / Linux 4.9.99 / cgroup v1 历史笔记。两个窗口分别标记；本次没有任务耗尽或 EAGAIN 实验。",
+    "note": "2026-12-15 的 linux-pids-count 记录一个进程与三个等待线程，由组外观察者握手采样，完整版本见实测环境。一个普通 domain 叶组下没有更深子组，父树 pids.max=16，真实 PID/TID 仅保留列表数量与集合相等关系，变量及组由 resource-lab.py 创建。没有任务耗尽或 EAGAIN 实验。linux-lab.py 的 pids.max=64 来自同日另一组保护配置。\n\nmax=5 的有限创建失败取自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径及 Namespace 标识采用中性名称或相等关系。",
     "links": [
       {
         "title": "v1 pids 控制器",
@@ -156,8 +156,8 @@
     "memory-oom"
   ],
   "contrast": {
-    "question": "叶组还有余量，为什么仍创建失败？",
-    "fixed": "cgroup v2 普通 domain，新增一个任务。创建前计数稳定，无用户或全局任务限制。数值为 current/max，祖先计数包含此叶组。",
+    "question": "新增任务前，叶组和祖先各剩几个名额？",
+    "fixed": "模型采用 cgroup v2 普通 domain，只新增一个任务。创建前计数稳定，没有用户或全局任务限制。数值写作 current/max，祖先计数包含这个叶组。",
     "axes": [
       {
         "label": "叶组任务数",
@@ -176,32 +176,32 @@
     ],
     "cells": [
       {
-        "signal": "创建成功，叶组变为 5",
-        "why": "叶组和祖先均至少有一个名额，新任务同时消耗两层预算。线程也属于这里的任务。",
-        "check": "按同一创建时刻核对叶组与祖先计数增量，并区分进程及线程条目。"
+        "signal": "创建成功，叶组计数增至 5",
+        "why": "叶组和祖先都至少还有一个名额，新任务会同时占用两层预算。这里的任务也包括线程。",
+        "check": "在同一创建时刻核对叶组与祖先的计数增量，分别看进程和线程条目。"
       },
       {
-        "signal": "EAGAIN，叶组仍为 4",
-        "why": "叶组有余额，但祖先没有新任务名额。层级约束不能由叶组的空余抵消。",
-        "check": "读取完整祖先链的任务数与上限，关联本次拒绝窗口的 pids 事件。"
+        "signal": "返回 EAGAIN，叶组仍为 4",
+        "why": "叶组还有名额，祖先却已满。叶组的空余不能抵消祖先限制。",
+        "check": "读完整祖先链的任务数和上限，关联本次拒绝窗口的 pids 事件。"
       },
       {
-        "signal": "EAGAIN，叶组仍为 8",
-        "why": "祖先有余额，叶组自身已满，创建被拒。不能只核对父组就判定任务预算充足。",
-        "check": "对照叶组的 current/max、拒绝事件及未成功新增的任务。"
+        "signal": "返回 EAGAIN，叶组仍为 8",
+        "why": "祖先还有名额，叶组自身已经满了。只看父组不能确认任务预算足够。",
+        "check": "核对叶组 current/max、拒绝事件和未成功创建的任务。"
       },
       {
-        "signal": "EAGAIN，两层都无余量",
-        "why": "两层同时达到上限。单个 errno 无法列出全部约束，放宽其中一层也未必让创建通过。",
-        "check": "分别核对两层稳定计数与限制，并确认没有遗漏更高祖先的约束。"
+        "signal": "返回 EAGAIN，两层都已满",
+        "why": "两层同时达到上限，一个 errno 不会列出全部约束。只放宽其中一层，也未必能创建成功。",
+        "check": "分别读取两层稳定计数与限制，并检查更高祖先是否还有约束。"
       }
     ],
     "cues": [
-      "原有多少内核任务",
-      "这次新增几个任务",
-      "祖先链有哪些余量",
-      "拒绝发生在哪个窗口",
-      "采样者是否在组外"
+      "原有任务数是多少",
+      "本次要新增几个任务",
+      "祖先链还有多少名额",
+      "哪个窗口发生了拒绝",
+      "观察器是否位于组外"
     ],
     "plot": {
       "unit": "个",

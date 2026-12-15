@@ -14,11 +14,11 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 
 ## 原创课程的复用
 
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 允许转载、分享、改编及商业使用。复用时合理保留作者与已提供的归属信息，附许可链接，说明所作修改并保留已有修改说明；不得暗示原作者背书，也不得追加限制他人行使许可权利的条款或技术措施。权利义务以[完整法律文本](https://creativecommons.org/licenses/by/4.0/legalcode)为准。
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 允许转载、分享、改编及商业使用。复用时合理保留作者与已提供的归属信息，附许可链接，说明所作修改并保留已有修改说明；不得暗示原作者背书，也不得追加限制他人行使许可权利的条款或技术措施。权利义务以 [完整法律文本](https://creativecommons.org/licenses/by/4.0/legalcode) 为准。
 
-建议署名格式如下，将题名和来源替换为所用内容的实际信息：
+建议署名格式如下，将章节题名和来源替换为所用内容的实际信息：
 
-> 《Kube Atlas：所用章节题名》，hpliStartAgain and contributors。来源：该内容的公开原链接。许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。修改说明：列明翻译、删节、改绘或内容调整；直接转载时说明未修改。
+> 《Kube Atlas：PID 是 1，进程列表却像在宿主机》，hpliStartAgain and contributors。来源：https://github.com/hpliStartAgain/kube-atlas/blob/main/docs/curriculum/pid-proc.md。许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。修改说明：列明翻译、删节、改绘或内容调整；直接转载时说明未修改。
 
 上例是便于使用的署名方式；许可允许其他合理方式。
 
@@ -32,20 +32,20 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 
 当前已集成的 40 节原理课、17 起值班演练及 [实测回放目录](../curriculum/README.md#实测回放) 所列观察记录中，第三方归属范围如下。
 
-- 静态站点、构建脚本、实验脚本与测试均为原创实现，未打包分发第三方前端框架、第三方图标库或外部字体（界面使用系统字体与原创 SVG）。本地浏览器测试可选依赖 Playwright，不随静态站点分发。
+- 静态站点、构建脚本、实验脚本与测试均为原创实现，未打包分发第三方前端框架、第三方图标库或外部字体（界面使用系统字体、原创 SVG 与原创静态封面图 `web/assets/kube-atlas.png`）。本地浏览器测试可选依赖 Playwright，不随静态站点分发。
 - 课文、实验指南与实测回放中引用的 Linux man-pages、Linux 内核文档与源码、OCI Runtime Specification、Kubernetes、containerd、CoreDNS、systemd 与 BusyBox 资料仅作参考链接和机制核对依据，归各自作者与原许可。
-- 以下 6 起值班演练（5 篇公开事故文章与 1 起上游 issue 讨论）在各自 `content/incidents/<id>.json` 的 `source` 字段中分别说明原文事实与教学模拟边界。演练中的集群规模、对象名、地址、指标、日志与命令输出均为教学构造，不是原事故现场数据，外部链接不授予原文转载权。
+- 以下 6 起值班演练（5 篇公开事故文章与 1 起上游 issue 讨论）在各自 `content/incidents/<id>.json` 的 `source` 字段及生成课文的「来源」节中分别说明原文事实与教学模拟边界。演练中的集群规模、对象名、地址、指标、日志与命令输出均为教学构造，不是原事故现场数据，外部链接不授予原文转载权。
 
-| 演练 ID | 原作者与公开来源 | 改编与模拟边界 |
+| 演练与课内来源 | 原作者与公开来源 | 改编与模拟边界 |
 | --- | --- | --- |
-| `api-storm` | OpenAI，2024-12-11 事故复盘（[OpenAI 状态页](https://status.openai.com/incidents/ctrsv3lwd797/write-up)） | 原文未披露 Kubernetes 版本且时间线表述存在差异；演练规模、组件名、指标、日志与应急身份为模拟 |
-| `missing-rule` | Datadog，2023-03-08 多区域连通性事故（[事故说明](https://www.datadoghq.com/blog/2023-03-08-multiregion-infrastructure-connectivity-issue/)、[平台层深度复盘](https://www.datadoghq.com/blog/engineering/2023-03-08-deep-dive-into-platform-level-impact/)） | 沿用原文日期、Ubuntu 22.04 / systemd 249 触发条件；节点数量、规则编号、代理名称与命令输出为简化模拟 |
-| `dns-delay` | `kubernetes/kubernetes#56903`（[issue #56903](https://github.com/kubernetes/kubernetes/issues/56903)）与 Martynas Pumputis 的 conntrack/DNS 说明（[Weave 博客 Web Archive 快照](https://web.archive.org/web/20191212062504/https://www.weave.works/blog/racy-conntrack-and-dns-lookup-timeouts)） | Weave 原站已下线，仅链接 Web Archive 快照；服务、地址、计数、抓包与延迟样本为模拟 |
-| `cpu-latency` | Indeed / Dave Chiluk，2019 年 12 月 CPU 限流回归复盘（[文章一](https://engineering.indeedblog.com/blog/2019/12/unthrottled-fixing-cpu-limits-in-the-cloud/)、[文章二](https://engineering.indeedblog.com/blog/2019/12/cpu-throttling-regression-fix/)） | 演练服务、机型、线程数、计数、GC 日志与延迟为模拟；配套 cgroup v2 配额实测不等于复现历史内核回归 |
-| `priority-chain` | Grafana Labs / Tom Wilkie，2019 年 7 月 Pod 优先级抢占故障（[Grafana Labs 博客](https://grafana.com/blog/how-a-production-outage-was-caused-using-kubernetes-pod-priorities/)） | 命名空间、节点、数值、写入网关与输出为模拟；写入协议经教学简化 |
-| `cri-timeout` | 上游讨论 `kubernetes/kubernetes#94085`（2020–2021 年 `CreateContainer` 超时与名字保留冲突，[issue #94085](https://github.com/kubernetes/kubernetes/issues/94085)） | 仅按维护者延迟复现的 `attempt` 时序构造教学演练；原讨论未披露慢调用根因，演练中保留为未知 |
+| [多个服务同时报错，值班的 kubectl 也开始超时](../curriculum/api-storm.md#来源)（`api-storm`） | OpenAI，2024-12-11 事故复盘（[OpenAI 状态页](https://status.openai.com/incidents/ctrsv3lwd797/write-up)） | 原文未披露 Kubernetes 版本且时间线表述存在差异；演练规模、组件名、指标、日志与应急身份为模拟 |
+| [清晨一批节点接连失联，新补的节点却没事](../curriculum/missing-rule.md#来源)（`missing-rule`） | Datadog，2023-03-08 多区域连通性事故（[事故说明](https://www.datadoghq.com/blog/2023-03-08-multiregion-infrastructure-connectivity-issue/)、[平台层深度复盘](https://www.datadoghq.com/blog/engineering/2023-03-08-deep-dive-into-platform-level-impact/)） | 沿用原文日期、Ubuntu 22.04 / systemd 249 触发条件；节点数量、规则编号、代理名称与命令输出为简化模拟 |
+| [偶尔有请求正好多等 5 秒](../curriculum/dns-delay.md#来源)（`dns-delay`） | `kubernetes/kubernetes#56903`（[issue #56903](https://github.com/kubernetes/kubernetes/issues/56903)）与 Martynas Pumputis 的 conntrack/DNS 说明（[Weave 博客 Web Archive 快照](https://web.archive.org/web/20191212062504/https://www.weave.works/blog/racy-conntrack-and-dns-lookup-timeouts)） | Weave 原站已下线，仅链接 Web Archive 快照；服务、地址、计数、抓包与延迟样本为模拟 |
+| [CPU 只用了三成，p99 为什么快到 2 秒？](../curriculum/cpu-latency.md#来源)（`cpu-latency`） | Indeed / Dave Chiluk，2019 年 12 月 CPU 限流回归复盘（[文章一](https://engineering.indeedblog.com/blog/2019/12/unthrottled-fixing-cpu-limits-in-the-cloud/)、[文章二](https://engineering.indeedblog.com/blog/2019/12/cpu-throttling-regression-fix/)） | 演练服务、机型、线程数、计数、GC 日志与延迟为模拟；配套 cgroup v2 配额实测不等于复现历史内核回归 |
+| [新租户刚上线，生产写入就开始大面积 503](../curriculum/priority-chain.md#来源)（`priority-chain`） | Grafana Labs / Tom Wilkie，2019 年 7 月 Pod 优先级抢占故障（[Grafana Labs 博客](https://grafana.com/blog/how-a-production-outage-was-caused-using-kubernetes-pod-priorities/)） | 命名空间、节点、数值、写入网关与输出为模拟；写入协议经教学简化 |
+| [刚报完创建超时，容器名又说被占了](../curriculum/cri-timeout.md#来源)（`cri-timeout`） | 上游讨论 `kubernetes/kubernetes#94085`（2020–2021 年 `CreateContainer` 超时与名字保留冲突，[issue #94085](https://github.com/kubernetes/kubernetes/issues/94085)） | 仅按维护者延迟复现的 `attempt` 时序构造教学演练；原讨论未披露慢调用根因，演练中保留为未知 |
 
-各分发面中的许可与署名文件包括根目录的 [LICENSE](../../LICENSE) 与 [LICENSE-CONTENT](../../LICENSE-CONTENT)、[课程书目录](../curriculum/README.md) 及生成课文页脚、[覆盖表](../curriculum/coverage.md)、[下载目录说明](../../web/downloads/README.md)，以及 [Linux 实验署名](../../labs/linux/ATTRIBUTION.md)、[Kubernetes 实验署名](../../labs/kubernetes/ATTRIBUTION.md) 与打包后的 `linux.zip`、`kubernetes.zip` 内置许可和归属文件。
+各分发面中的许可与署名文件包括根目录的 [LICENSE](../../LICENSE) 与 [LICENSE-CONTENT](../../LICENSE-CONTENT)、[课程书目录](../curriculum/README.md) 及 74 页生成课文页脚、[覆盖表](../curriculum/coverage.md)、[下载目录说明](../../web/downloads/README.md)，以及 [Linux 实验署名](../../labs/linux/ATTRIBUTION.md)、[Kubernetes 实验署名](../../labs/kubernetes/ATTRIBUTION.md) 与打包后的 `linux.zip`、`kubernetes.zip` 内置许可和归属文件。
 
 ## 代码复用
 

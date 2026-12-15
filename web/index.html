@@ -1,38 +1,113 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f4f6fa">
-  <meta name="description" content="从 Linux 进程到 Kubernetes 请求路径。通过原理模型、自由取证和实测回放学习容器与集群排障。">
-  <title>Kube Atlas · Kubernetes 实验室</title>
-  <link rel="icon" href="./assets/atlas.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css">
-  <link rel="stylesheet" href="./models.css">
-  <link rel="stylesheet" href="./trace.css">
-  <link rel="stylesheet" href="./explore.css">
-  <link rel="stylesheet" href="./contrast.css">
-  <script type="module" src="./app.js"></script>
+  <meta name="theme-color" content="#0d1015">
+  <meta name="description" content="用 40 节原理课、17 起故障演练和 15 组实测，学习 Linux 容器与 Kubernetes 排障。选择检查、核对输出，再判断如何恢复。">
+  <title>Kube Atlas · Linux 容器与 Kubernetes 排障</title>
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="Kube Atlas">
+  <meta property="og:title" content="Kube Atlas · Linux 容器与 Kubernetes 排障">
+  <meta property="og:description" content="40 节原理课、17 起故障演练、15 组实测。读懂对象和命令，练习判断与恢复。">
+  <meta property="og:url" content="https://hplistartagain.github.io/kube-atlas/">
+  <meta property="og:image" content="https://hplistartagain.github.io/kube-atlas/assets/kube-atlas.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:alt" content="Kube Atlas 的 Service 排障现场，包含客户端、Service、端点清单和两个 Pod。">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Kube Atlas · Linux 容器与 Kubernetes 排障">
+  <meta name="twitter:description" content="选择检查、核对输出，练习 Linux 容器与 Kubernetes 故障判断。">
+  <meta name="twitter:image" content="https://hplistartagain.github.io/kube-atlas/assets/kube-atlas.png">
+  <meta name="twitter:image:alt" content="Service 排障演练中的客户端、Service、端点清单和两个 Pod。">
+  <script>
+    (() => {
+      let theme = 'dark';
+      try {
+        const saved = localStorage.getItem(`kube-atlas:appearance:v1:${new URL('.', location.href).pathname}`);
+        if (saved === 'light' || saved === 'dark') theme = saved;
+      } catch {}
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+      document.querySelector('meta[name="theme-color"]').content = theme === 'light' ? '#f7f6f0' : '#0d1015';
+    })();
+  </script>
+  <link rel="icon" href="./assets/atlas.svg?v=3" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css?v=3">
+  <link rel="stylesheet" href="./models.css?v=3">
+  <link rel="stylesheet" href="./trace.css?v=3">
+  <link rel="stylesheet" href="./explore.css?v=3">
+  <link rel="stylesheet" href="./contrast.css?v=3">
+  <link rel="stylesheet" href="./scene.css?v=3">
+  <!-- Keep the asset version and every local module mapping together when publishing. -->
+  <script type="importmap">
+{
+  "imports": {
+    "./app.js": "./app.js?v=3",
+    "./explore.js": "./explore.js?v=3",
+    "./models.js": "./models.js?v=3",
+    "./models/bridge.js": "./models/bridge.js?v=3",
+    "./models/controllers.js": "./models/controllers.js?v=3",
+    "./models/core.js": "./models/core.js?v=3",
+    "./models/cpu.js": "./models/cpu.js?v=3",
+    "./models/cri-sandbox.js": "./models/cri-sandbox.js?v=3",
+    "./models/etcd-watch.js": "./models/etcd-watch.js?v=3",
+    "./models/image-snapshot.js": "./models/image-snapshot.js?v=3",
+    "./models/journey.js": "./models/journey.js?v=3",
+    "./models/lesson-scenes.js": "./models/lesson-scenes.js?v=3",
+    "./models/oci.js": "./models/oci.js?v=3",
+    "./models/overlay.js": "./models/overlay.js?v=3",
+    "./models/pid.js": "./models/pid.js?v=3",
+    "./models/probes.js": "./models/probes.js?v=3",
+    "./models/rollout.js": "./models/rollout.js?v=3",
+    "./models/runc.js": "./models/runc.js?v=3",
+    "./models/scheduler.js": "./models/scheduler.js?v=3",
+    "./models/service.js": "./models/service.js?v=3",
+    "./models/shim-task.js": "./models/shim-task.js?v=3",
+    "./models/topology.js": "./models/topology.js?v=3",
+    "./models/veth.js": "./models/veth.js?v=3",
+    "./state.js": "./state.js?v=3",
+    "./trace.js": "./trace.js?v=3",
+    "./ui/contrast.js": "./ui/contrast.js?v=3",
+    "./ui/copy.js": "./ui/copy.js?v=3",
+    "./ui/devices.js": "./ui/devices.js?v=3",
+    "./ui/dom.js": "./ui/dom.js?v=3",
+    "./ui/find.js": "./ui/find.js?v=3",
+    "./ui/icons.js": "./ui/icons.js?v=3",
+    "./ui/records.js": "./ui/records.js?v=3",
+    "./ui/scene-readings.js": "./ui/scene-readings.js?v=3",
+    "./ui/scene.js": "./ui/scene.js?v=3",
+    "./ui/theme.js": "./ui/theme.js?v=3",
+    "./ui/workspace.js": "./ui/workspace.js?v=3"
+  }
+}
+  </script>
+  <script type="module" src="./ui/theme.js?v=3"></script>
+  <script type="module" src="./app.js?v=3"></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">跳到实验内容</a>
+  <a class="skip-link" href="#main">跳到正文</a>
   <header class="site-header">
     <div class="nav-wrap">
-      <a class="brand" href="#/case/service-selector" aria-label="Kube Atlas 首页"><img src="./assets/atlas.svg" width="31" height="35" alt=""><span>Kube Atlas</span></a>
-      <nav aria-label="主导航">
+      <a class="brand" href="#/case/service-selector" aria-label="Kube Atlas：打开 Service 故障演练"><svg class="brand-mark" width="27" height="30" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 34"><path fill="currentColor" fill-rule="evenodd" d="m16 0 15 8-15 8L1 8zm0 4.5L9 8l7 3.5L23 8z"/><path fill="currentColor" d="M1 12l13 7v5L1 17zM18 19l13-7v5l-13 7zM1 21l15 8 15-8v5l-15 8-15-8Z"/></svg><span>Kube Atlas</span></a>
+      <nav id="primary-navigation" aria-label="主导航">
         <a href="#/courses" data-nav="courses">课程地图</a>
         <a href="#/cases" data-nav="cases">值班演练</a>
         <a href="#/labs" data-nav="labs">复现实验</a>
         <a href="#/records" data-nav="records">学习记录</a>
       </nav>
-      <button id="search-open" class="search-open" type="button" aria-label="搜索课程与故障"><span>搜索课程与故障</span><kbd>⌘ K</kbd><span class="search-icon" aria-hidden="true">⌕</span></button>
-      <a class="github" href="https://github.com/hpliStartAgain/kube-atlas" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      <button id="mobile-nav-toggle" class="mobile-nav-toggle" type="button" aria-label="展开导航" aria-controls="primary-navigation" aria-expanded="false"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+      <button id="search-open" class="search-open" type="button" aria-label="搜索课程、故障和实测"><span class="search-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg></span><span class="search-label">搜索</span><kbd>⌘ K</kbd></button>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换到亮色" title="切换到亮色" aria-pressed="false"><svg class="theme-sun" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="4"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg class="theme-moon" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20.8 13A8.8 8.8 0 0 1 11 3.2a9 9 0 1 0 9.8 9.8Z"/></svg></button>
+      <a id="source-link" class="github" aria-label="在 GitHub 查看源码" href="https://github.com/hpliStartAgain/kube-atlas" target="_blank" rel="noopener noreferrer"><span class="source-icon" aria-hidden="true">↗</span><span class="sr-only">GitHub 源码</span></a>
     </div>
   </header>
   <div id="storage-warning" class="storage-warning" role="status" hidden></div>
-  <main id="main" tabindex="-1"><div class="loading"><span class="eyebrow">KUBE ATLAS</span><h1>正在打开实验室</h1><p>读取课程与本机学习记录……</p></div></main>
-  <footer class="site-footer"><span>Kube Atlas · 从原理到证据</span><span>hpliStartAgain 与贡献者 · 代码 MIT · 原创课程 CC BY 4.0</span><button id="privacy-open" class="text-button" type="button">本机存档说明</button></footer>
+  <main id="main" tabindex="-1"><div class="loading boot-loading" role="status"><svg class="boot-mark" width="64" height="68" aria-hidden="true" focusable="false" viewBox="0 0 32 34"><path fill="currentColor" fill-rule="evenodd" d="m16 0 15 8-15 8L1 8zm0 4.5L9 8l7 3.5L23 8z"/><path fill="currentColor" d="M1 12l13 7v5L1 17zM18 19l13-7v5l-13 7zM1 21l15 8 15-8v5l-15 8-15-8Z"/></svg><p>正在准备课程与本机记录</p></div></main>
+  <footer class="site-footer"><span>Kube Atlas</span><span>hpliStartAgain 与贡献者 · 代码 MIT · 原创课程 CC BY 4.0</span><button id="privacy-open" class="text-button" type="button">记录保存说明</button></footer>
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-  <noscript><p class="loading">互动实验需要启用 JavaScript。课文与源码可在 GitHub 仓库阅读。</p></noscript>
+  <noscript><p class="loading">练习需要启用 JavaScript。也可以在 <a href="https://github.com/hpliStartAgain/kube-atlas">GitHub 阅读课文和源码</a>。</p></noscript>
 </body>
 </html>

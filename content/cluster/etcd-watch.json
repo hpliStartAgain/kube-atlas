@@ -3,9 +3,9 @@
   "order": 3,
   "revision": 1,
   "group": "cluster",
-  "title": "etcd 与 WATCH",
-  "summary": "理解 resourceVersion 的不透明客户端契约与它背后的存储修订机制，WATCH 从哪里开始、410 Gone 为什么触发重新列举，以及压缩、配额与法定多数各自的边界。",
-  "question": "控制器为什么突然重新列举全部对象，410 Gone 与 etcd 压缩是什么关系？",
+  "title": "WATCH 断了，旧版本还能接着用吗？",
+  "summary": "从 ConfigMap 写入前后的 resourceVersion 读数入手，对照不同起点的 WATCH。再看客户端怎样跟上后续变更，以及历史压缩、存储配额和多数派各自影响什么。",
+  "question": "控制器断开一段时间后，还能从上次保存的位置继续接收变更吗？",
   "minutes": 25,
   "tags": [
     "etcd",
@@ -29,80 +29,80 @@
   ],
   "steps": [
     {
-      "title": "读对象的 resourceVersion",
-      "why": "resourceVersion 是连接 API 对象与 etcd 修订号的钥匙，先确认它存在且随写入变化。",
+      "title": "改一次 ConfigMap，读两次版本",
+      "why": "观察同一个对象写入前后的 resourceVersion，先确认读数怎样变化，再讨论客户端可以拿它做哪些判断。",
       "command": "kubectl create namespace atlas-watch\nkubectl -n atlas-watch create configmap demo --from-literal=k=v\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v2\"}}'\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'",
       "output": "12345\n12389\n（教学推演样例，数值为示意；客户端应把 resourceVersion 当作不透明串）",
-      "explain": "每次成功写入后对象的 resourceVersion 会变化。客户端契约是把它当作不透明字符串原封传回服务端：v1.34 文档明确不得假设它是数字或可排序，只允许比较相等。实测环境为 v1.34.10，本课按 1.34 行为讲解。1.35 起合规要求规定同 API 组、同资源类型的 resourceVersion 可按单调递增整数排序，但跨资源类型（如 Pod 与 EndpointSlice）仍不可比，也不能当作时间戳。输出数值为教学推演。",
+      "explain": "样例中两次读取分别是 12345 和 12389，中间执行了一次 patch。它们表明对象版本变化，不表示这个对象被修改了 44 次，也不表示两次写入相隔多久。数值为教学推演。\n\n配套实测环境是 v1.34.10，本课以 v1.34 的客户端约定为基线：resourceVersion 是不透明字符串，应原样传回，只比较是否相等，不假设它能转成数字或排序。\n\nv1.35 起，合规要求允许同 API 组、同资源类型的 resourceVersion 按单调递增整数排序，跨命名空间也可比较。这个范围不包括 Pod 与 EndpointSlice 等不同类型，更不能把版本当时间戳。底层存储修订如何实现，与客户端在具体版本下能依赖什么，是两件事。",
       "focus": 3
     },
     {
-      "title": "用过旧的 resourceVersion 发起 WATCH",
-      "why": "410 Gone 是理解 informer 重新列举的关键。用一个必然过期的修订号安全复现它。",
+      "title": "从一个较早的版本发起 WATCH",
+      "why": "把请求起点换成较早的 resourceVersion，观察服务端响应。这里用 resourceVersion=1 演示，是否仍可用要由实际响应确认。",
       "command": "kubectl get --raw '/api/v1/namespaces/atlas-watch/pods?resourceVersion=1&watch=true' --request-timeout=5s",
       "output": "Error from server (Gone): too old resource version: 1 (current revision is much newer)\n（教学推演样例，HTTP 状态为 410）",
-      "explain": "resourceVersion=1 对应的历史早已被压缩，API Server 返回 410 Gone。客户端的正确处理是清空本地缓存、重新 LIST 拿到新的 resourceVersion，再从该版本重新 WATCH。这不是权限错误，也不是对象被删除。输出为教学推演，状态码语义来自官方 API 概念文档。",
+      "explain": "教学输出里的 too old resource version 和 410 Gone 表示：服务端已无法从请求版本继续提供所需历史。常见原因是历史被压缩，或 watch 缓存已无法覆盖，不能把它解释为权限不足或目标对象被删除。新建集群中的版本 1 未必已经过期，不应只凭这个数字预判结果。\n\n确认是 410 后，客户端需丢弃无法续接的本地状态，重新 LIST 得到对象集合及集合的 resourceVersion，再从这个新版本 WATCH。不能给旧版本加一、套用别的资源的版本，或把同一个旧值原样重试到成功。重新列举能建立当前状态，不能补回已不再保留的全部中间事件。这里的错误响应为教学推演。",
       "focus": 2,
       "predict": {
-        "prompt": "用一个早已被压缩的 resourceVersion 发起 WATCH，先预测 API Server 的行为？",
+        "prompt": "已确认请求的 resourceVersion 早已被压缩，服务端无法提供这段历史。用它发起 WATCH，会得到什么？",
         "choices": [
-          "返回当前全部对象，相当于一次全量 LIST",
-          "挂起连接，持续等待新事件出现",
-          "返回 410 Gone，需重新 LIST",
-          "返回 403，拒绝过旧版本的访问请求"
+          "返回当前全部对象，等同于全量 LIST",
+          "保持连接挂起，等下一条新事件",
+          "返回 410 Gone，需要重新 LIST",
+          "返回 403，禁止访问这个旧版本"
         ],
         "answer": 2,
-        "reason": "历史修订被压缩后不可恢复，API Server 用 410 Gone 明确告知版本不可用；informer 的标准处理是清缓存、重新 LIST、从新 resourceVersion 重新 WATCH。如何区分其他选项：返回全部对象是不带 resourceVersion 的 LIST 语义，不是 WATCH 对过旧版本的回应；挂起等待发生在版本仍有效但暂无新事件时，用一个刚读到的 resourceVersion 做对照即可验证；403 是授权拒绝，错误文本为 forbidden，与版本无关。若客户端不处理 410 而是反复用旧版本重试，会形成重新列举风暴，这正是 api-storm 演练的机理。"
+        "reason": "所需历史已不可用，API Server 返回 410 Gone，不会把 WATCH 自动换成全量 LIST。标准恢复方式是清除不能续接的本地状态，重新 LIST，取集合的新 resourceVersion，再建立 WATCH。\n\n如果只是连接断开，而已保存的版本仍有效，可以从它重连；若有效版本暂时没有新事件，连接可能等待。确认 410 后继续使用原版本，只会重复失败。403 则属于授权等拒绝，需要结合 forbidden 文本定位。大量客户端同时重新 LIST，或毫无退避地反复重试，会增加控制面负载，见 api-storm 演练。"
       }
     },
     {
-      "title": "从当前版本 WATCH 并观察事件",
-      "why": "与过旧版本对照，确认有效版本的 WATCH 会持续推送增量事件。",
+      "title": "从刚读到的版本观察一次更新",
+      "why": "保持对象和集群条件不变，用当前有效版本 WATCH，再 patch 同一个 ConfigMap，对照上一条过期版本请求。",
       "command": "RV=$(kubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}')\nkubectl get --raw \"/api/v1/namespaces/atlas-watch/configmaps?resourceVersion=$RV&watch=true\" --request-timeout=8s &\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v3\"}}'\nwait",
       "output": "{\"type\":\"MODIFIED\",\"object\":{\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"demo\",\"resourceVersion\":\"12420\"},\"data\":{\"k\":\"v3\"}}}\n（教学推演样例）",
-      "explain": "从有效修订号开始的 WATCH 返回 ADDED/MODIFIED/DELETED 事件流，每个事件携带对象的新 resourceVersion。informer 把事件应用到本地缓存，控制器调谐读缓存而不反复 LIST，这是控制面能支撑大量对象的基础。输出为教学推演。",
+      "explain": "这一行是 type=MODIFIED 的事件，data.k 已成为 v3，对象携带新的 resourceVersion。命令先读取 ConfigMap 的版本，再启动 WATCH 和 patch，读取点之后的变更可通过有效历史续接，不要求 patch 一定晚于连接建立。输出为教学推演。\n\n正常 WATCH 可返回 ADDED、MODIFIED、DELETED 等对象事件。informer 将增量应用到本地缓存，控制器再读缓存调谐，减少反复全量 LIST 的需要。完整建立集合缓存时，应使用 LIST 响应中集合的 resourceVersion，不能用某个对象的版本代替所有集合读取语义。",
       "focus": 1
     },
     {
-      "title": "只读核对压缩与配额状态",
-      "why": "410 的频率与压缩策略相关，写入失败可能与配额相关。两者都有只读检查入口。",
+      "title": "把历史过期与存储配额分开查",
+      "why": "410 指向所需历史不可用，写入被拒还可能涉及存储配额。先用只读状态与告警检查区分这两类现象。",
       "command": "kubectl get --raw '/readyz?verbose'\n# 仅在获准登录 etcd 节点时执行（只读）：\n# etcdctl endpoint status --write-out=table\n# etcdctl alarm list",
       "output": "readyz check passed\n（教学推演样例）\netcd endpoint: DB SIZE 约数十 MiB，RAFT TERM 一致，无 alarm\n（教学推演样例，数值以实际集群为准）",
-      "explain": "kube-apiserver 默认每 5 分钟向 etcd 发起压缩（--etcd-compaction-interval，默认 5m0s），压缩丢弃历史修订但保留最新数据；etcd 默认存储配额 2 GiB（--quota-backend-bytes），官方建议常规环境不超过 8 GiB。配额耗尽触发 NOSPACE 告警后集群进入只读维护，写入被拒绝。这些是只读核对项，本课不执行压缩、碎片整理或告警解除。输出为教学推演。",
+      "explain": "readyz check passed 只能说明这次就绪检查通过。后面的 DB SIZE、RAFT TERM 和 alarm 是另列的节点侧教学样例，不是 readyz 会返回的字段，需要在获准访问 etcd 节点后分别核对。\n\nkube-apiserver 的 --etcd-compaction-interval 默认是 5m0s，每 5 分钟发起一次历史压缩。压缩丢弃旧修订，保留最新数据，不等于立即缩小磁盘上的数据库文件。etcd 的 --quota-backend-bytes 默认配额为 2 GiB，官方对常规环境建议不超过 8 GiB。\n\n配额耗尽可触发 NOSPACE，限制写入并要求维护处理。它与历史版本过期不同。本课只读核对，不执行压缩、defrag 或告警解除，具体状态以实际集群为准。",
       "focus": 3
     },
     {
-      "title": "分清法定多数与备份恢复的边界",
-      "why": "值班要知道什么时候该停手：多数派丢失与数据损坏是不同级别的故障，恢复不是排障的默认下一步。",
+      "title": "分别读 API 就绪、成员状态与备份时点",
+      "why": "本步的 readyz 只检查所访问 API Server 的就绪，成员数量与健康是独立的 etcd 教学样例。备份材料又回答能恢复到哪里，三个问题应分别核对。",
       "command": "# 只读核对成员与健康（获授权时）：\n# etcdctl member list --write-out=table\n# etcdctl endpoint health\nkubectl get --raw '/readyz?verbose'",
       "output": "members: 3, healthy: 3（教学推演样例）",
-      "explain": "etcd 以多数派（n/2+1）提交写入，3 成员容忍 1 个失效，5 成员容忍 2 个；奇数成员在同等容错下更省资源。备份的边界是 snapshot：定期快照加 WAL 才能恢复到时间点；恢复需要停成员、用快照重建数据目录，是集群级高风险操作，必须在维护窗口按官方恢复文档执行，不属于本课实验。多数派丢失时 API 写入不可用，但已绑定节点的 kubelet 仍按本地缓存运行容器，控制面失联不等于业务立即中断。输出为教学推演。",
+      "explain": "readyz 的结果来自所访问的 API Server。members: 3, healthy: 3 则是独立成员样例，需要用获准的 etcd 成员与健康查询核对，不能从 readyz 推出所有成员的状态。\n\n写入需要超过 n/2 的成员同意。3 成员可容忍 1 个失效，5 成员可容忍 2 个，同等容错下奇数成员更节省资源。多数派丢失会影响 API 写入，已绑定节点上的 kubelet 仍可能按本地期望运行容器，业务请求需另行检查。\n\n快照（snapshot）、预写日志（WAL）与恢复方法决定备份能恢复到的状态，应核对实际保存内容和时间。恢复涉及停成员、重建数据目录与健康校验，需要获授权的维护窗口。本实验没有执行恢复，API 就绪和成员健康均不能替代备份可恢复性验证。",
       "focus": 4
     }
   ],
   "deep": [
     {
-      "title": "LIST/WATCH、watch 缓存与 410 的完整时序",
-      "body": "informer 的标准时序是：先 LIST 拿到一组对象与集合的 resourceVersion X，再从 X 发起 WATCH，把后续事件增量应用到本地缓存；resourceVersion 必须原封传回，不做解析或改写。\n\nv1.34 的客户端契约是把它当不透明串，只允许相等比较，不得假设数字或可排序；1.35 起 Certified Kubernetes 合规要求同 API 组、同资源类型可按单调递增整数排序（跨命名空间可比），但 Pod 与 EndpointSlice 这类跨类型比较仍不允许，也不能当作时间。\n\nAPI Server 的 watch 缓存保存近期事件，多数 WATCH 由缓存服务，减轻 etcd 压力；当请求的 resourceVersion 已被 etcd 压缩或缓存无法覆盖时，返回 410 Gone。客户端必须清缓存、重新 LIST、从新版本重新 WATCH，这是官方 API 概念文档规定的处理方式，1.34 与新版一致。\n\n压缩由 kube-apiserver 周期性发起（--etcd-compaction-interval 默认 5 分钟），etcd 也可配置自动压缩；压缩只丢弃历史修订，不删除最新数据，因此『压缩导致数据丢失』是错误归因。大量客户端同时 410 并重新 LIST 会形成列举风暴，压垮 API Server 与 etcd，api-storm 演练重建的就是这个机理。\n\n缓解手段包括客户端正确处理 410、使用 watch bookmark 减少重列成本、分页 LIST（limit/continue）以及合理的重连退避。反例：把 410 当权限问题去查 RBAC；用固定旧 resourceVersion 重试；把对象的 resourceVersion 当作对象自身的修改计数；拿 Pod 的 resourceVersion 与 EndpointSlice 的比先后来判断因果。"
+      "title": "从哪一个版本续接，什么时候必须重新 LIST",
+      "body": "完整的 LIST/WATCH 过程从集合开始：先 LIST 获取对象集合和响应中的 resourceVersion X，再从 X 建立 WATCH，把后续事件应用到本地缓存。X 表示这次集合读取的续接位置，不是对象数、对象自己的修改次数或时间。客户端应原样传回服务端，不能自行计算一个看似更新的值。\n\nv1.34 要求把 resourceVersion 作为不透明字符串，只允许相等比较，不依赖数字或排序。v1.35 起，Certified Kubernetes 合规要求同 API 组、同资源类型的版本可按单调递增整数排序，跨命名空间可比。Pod 与 EndpointSlice 等不同类型仍不能互比，版本也始终不是时间戳。配套实验环境为 v1.34.10，读取该组记录时沿用不透明字符串的约定。\n\n普通断线与 410 的选择不同。断线时，若最后保存的版本仍在服务端可用，可以用它重连。若返回 410 Gone，说明请求的历史位置已无法续接，标准客户端处理是清缓存、重新 LIST、取新集合版本并重新 WATCH。重列后恢复的是当前状态，消失的中间历史不会重新出现，不能据此承诺每个事件恰好处理一次。\n\nAPI Server 的 watch 缓存保留近期事件，为多数 WATCH 提供服务，减少 etcd 压力。历史已被 etcd 压缩，或缓存无法覆盖所需区间时，可能返回 410。kube-apiserver 默认每 5 分钟发起压缩（--etcd-compaction-interval），etcd 也可配置自动压缩。压缩去掉旧历史而保留最新数据，不能把它直接解释为最新对象丢失。\n\n大量客户端同时收到 410 后全量重列，会形成 api-storm 演练里的列举风暴。应正确处理 410，并采用合理的重连退避。watch bookmark 可帮助客户端推进已知版本位置，分页 LIST（limit/continue）可控制单次响应规模，但它们都不能找回已经压缩的历史。反复请求固定旧版本、把 410 当 RBAC 问题、跨资源比较版本来推断因果，都回答不了历史是否仍可续接。"
     },
     {
-      "title": "etcd 压缩、配额、法定多数与恢复边界",
-      "body": "etcd 把每次写入记为全局递增修订，历史修订供 WATCH 与一致性读使用；压缩释放历史占用的空间。存储配额默认 2 GiB（--quota-backend-bytes），官方建议常规环境上限 8 GiB；超过配额触发 NOSPACE 告警，集群拒绝写入进入维护状态，需要管理员在维护窗口解除告警并整理空间，碎片整理（defrag）会短暂阻塞成员，不是值班默认动作。\n\n写入经 Raft 多数派（n/2+1）提交，3 成员容忍 1 失效；多数派丢失时写入不可用，读可能陈旧。备份恢复的边界要分清：snapshot save 生成时间点快照，配合 WAL 可恢复到任意时间点；restore 用快照重建成员数据目录，需要停成员、逐成员执行并校验集群健康，属于集群级变更。\n\n值班排障只做只读核对（endpoint status、alarm list、member list），把恢复决策交给有授权与维护窗口的流程。控制面失联时，已绑定 Pod 的 kubelet 仍按本地期望运行容器，节点租约与 NodeReady 会在 grace period 后变化，这连接 node-pressure 课；业务是否受影响要单独验证，不能从 etcd 状态直接推断。"
+      "title": "读版本、查配额与恢复数据，分别解决什么问题",
+      "body": "etcd 为写入维护全局递增修订，历史修订支撑 WATCH 与历史读取。压缩删除不再保留的历史版本，使相应空间可回收，但数据库文件的物理整理是另一件事。默认存储配额是 2 GiB（--quota-backend-bytes），常规环境建议不超过 8 GiB。超过配额可能触发 NOSPACE，写入受限，需要管理员结合空间、告警和维护方案处理。defrag 会短暂阻塞成员，不能看到数据库大就直接执行。\n\nRaft 写入提交依赖多数派，也就是超过 n/2 的成员。3 成员容忍 1 个失效，多数派丢失时写入不能正常提交。读取是否还能完成、是否允许陈旧数据，则取决于读取方式，不能笼统地认为所有读取仍然健康。\n\nsnapshot save 保存某个时间点的快照，restore 用快照重建成员数据目录。WAL、快照覆盖范围与可恢复位置都要按实际保留材料核对，只有材料和恢复方法支持的状态才可作为恢复目标。正式恢复需要停成员、逐成员处理并校验集群健康，是集群级变更。\n\n本课排查只读 endpoint status、alarm list、member list 等信息。已绑定 Pod 的 kubelet 仍可能依据本地期望运行，节点租约与 NodeReady 会在 grace period 后发生变化，见 node-pressure 课。控制面的读写状态与业务请求结果应分别记录。"
     }
   ],
   "quiz": {
-    "prompt": "控制器日志出现大量 410 Gone 与全量重新列举，API Server 负载骤增。最有区分度的第一检查是什么？",
+    "prompt": "控制器日志里 410 Gone 和全量重新列举同时增多，API Server 负载也上来了。先查什么，最能区分触发条件？",
     "choices": [
-      "查过期 resourceVersion 与压缩频率",
-      "重启 etcd 成员以释放内存与连接",
-      "删除控制器 Pod 触发重新选主与全量列举",
-      "调大 etcd 存储配额并解除 NOSPACE 告警"
+      "查请求的过期版本与历史压缩频率",
+      "重启 etcd 成员，释放内存和连接",
+      "删除控制器 Pod，重新选主并全量列举",
+      "增加 etcd 配额，然后解除 NOSPACE 告警"
     ],
     "answer": 0,
-    "reason": "410 的直接原因是请求的修订号不可用，大量重列说明客户端没有正确处理 410 或压缩过于激进；先核对客户端重连逻辑与 --etcd-compaction-interval，才能区分是客户端缺陷还是服务端策略。其他选项何时再考虑：重启 etcd 是高风险动作且不改变客户端行为，只有成员自身异常（如延迟飙升、健康检查失败）时才在维护窗口考虑；删除控制器 Pod 会触发重新选主与新一轮全量 LIST，可能加重风暴，只有控制器本身卡死时才考虑；调大配额针对 NOSPACE 告警与写入拒绝，与 410 无直接关系，先查 alarm list 再决定。"
+    "reason": "先确认请求用了哪个 resourceVersion、为何没能及时续接，再查客户端处理 410 的方式、重连退避与 --etcd-compaction-interval。重新 LIST 本身是收到 410 后的正常恢复动作，重列很多不能单独证明客户端实现有错，还要核对断线、消费延迟与历史保留窗口。\n\n重启 etcd 不会让已压缩的历史回来，也不会改变客户端重试逻辑。删除控制器可能再触发一次全量列举，只有证据指向控制器卡住时才另作判断。增加配额针对的是 NOSPACE 与写入限制，需先有 alarm list 等证据，不能用它解释所有 410。成员异常、配额处理或恢复都应进入对应维护流程。"
   },
   "lab": {
-    "requires": "可丢弃测试集群与 kubectl 权限，允许创建临时 Namespace atlas-watch 及其中 ConfigMap。etcd 节点侧检查为可选且全程只读，需单独授权；默认实验不接触 etcd 进程。停止条件：Namespace 非本课所有、raw 请求返回非预期状态或 8 秒内无事件时停止并清理。",
+    "requires": "在可丢弃测试集群中执行，kubectl 需获准创建临时 Namespace atlas-watch 和 ConfigMap。先核对 Namespace 归属。etcd 节点侧检查为可选项，需要单独授权且全程只读，默认实验不接触 etcd 进程。同名 Namespace 不属于本课、raw 请求返回非预期状态，或 8 秒内没有事件时停止，核对归属后清理。",
     "commands": [
       "kubectl create namespace atlas-watch",
       "kubectl -n atlas-watch create configmap demo --from-literal=k=v",
@@ -112,12 +112,12 @@
       "kubectl get --raw \"/api/v1/namespaces/atlas-watch/configmaps?resourceVersion=$RV&watch=true\" --request-timeout=8s & kubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v3\"}}' ; wait",
       "kubectl get --raw '/readyz?verbose'"
     ],
-    "expect": "resourceVersion 随 patch 递增；过旧版本 WATCH 返回 410 Gone；当前版本 WATCH 收到 MODIFIED 事件；readyz 通过。全程只创建本课 ConfigMap，不执行压缩、defrag、告警解除或恢复。",
-    "cleanup": "kubectl delete namespace atlas-watch --wait=true，再 kubectl get namespace atlas-watch --ignore-not-found 确认为空。只删除本课 Namespace；不触碰 etcd 数据目录与成员配置。"
+    "expect": "patch 后再读取，同一 ConfigMap 的 resourceVersion 应发生变化。v1.34 客户端只比较是否相等，不据此计算增量。若请求版本确已过期，WATCH 应返回 410 Gone，版本 1 是否过期取决于实际历史保留。有效版本的 WATCH 应收到 MODIFIED，readyz 应通过。实验只创建本课 ConfigMap，不执行压缩、defrag、告警解除或恢复。",
+    "cleanup": "确认 atlas-watch 仅为本课所用后，执行 kubectl delete namespace atlas-watch --wait=true，再执行 kubectl get namespace atlas-watch --ignore-not-found，确认没有输出。只删除本课 Namespace，不触碰 etcd 数据目录和成员配置。"
   },
   "source": {
     "kind": "教学推演",
-    "note": "本课命令输出（修订号、事件、etcd 状态）为教学推演样例，未在真实集群执行；410 语义、压缩间隔默认值、配额默认值与建议上限、法定多数公式均依据所引官方文档与参数参考。resourceVersion 语义优先按实测版本 v1.34.10 对应的 v1.34 文档讲解（不透明串、只比相等），1.35+ 的同组同资源排序合规要求单独标注，跨类型比较与时间解释始终不允许。配套现场实验未覆盖 etcd 层，相关观察以本课 lab 在读者自有隔离环境复现为准。恢复与 defrag 只说明边界，不提供执行命令。",
+    "note": "修订号、WATCH 事件和 etcd 状态输出均为教学推演，未在真实集群执行。410、压缩间隔默认值、配额默认值与建议上限、法定多数的依据见所列官方文档与参数参考。\n\n客户端语义以配套实测环境 v1.34.10 对应的 v1.34 文档为基线：resourceVersion 是不透明串，只比较相等。v1.35+ 的同组同资源排序合规要求另行说明，跨类型比较与时间解释均不允许。配套现场实验没有覆盖 etcd 层，本课 lab 也未验证备份恢复与 defrag。恢复仅说明操作边界，不提供执行命令，更不能由快照与 WAL 的名称推断任意时间点恢复能力。",
     "links": [
       {
         "title": "Kubernetes v1.34 文档：API 概念（resourceVersion 不透明语义）",

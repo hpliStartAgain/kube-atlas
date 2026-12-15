@@ -3,10 +3,10 @@
   "order": 8,
   "revision": 1,
   "group": "incidents",
-  "title": "发布后新版本反复重启",
-  "summary": "订单服务发布 3.8.0 后，3 个副本都在 20 秒左右退出并反复重启，订单接口全部 503。日志里没有错误，退出码也不是 137。要从「谁发出了终止信号」入手。",
-  "symptom": "16:32 开始发布 orders-api 3.8.0（Recreate 策略）。发布前的数据库结构迁移任务已成功执行。9 分钟后 3 个副本均为 0/1，重启 6 次，状态在 Running 与 CrashLoopBackOff 之间切换。",
-  "impact": "订单查询与下单接口全部返回 503。旧版本 3.7.2 无法读取迁移后的新表结构，不能直接回滚。",
+  "title": "发布 3.8.0 后，订单服务一直在重启",
+  "summary": "16:32 发布 3.8.0 后，订单服务 3 个副本 9 分钟里各重启 6 次，接口全部 503。",
+  "symptom": "16:32 开始发布 orders-api 3.8.0，用的是 Recreate 策略。发布前的数据库结构迁移任务已经执行成功。9 分钟后 3 个副本都是 0/1，各重启了 6 次，状态在 Running 和 CrashLoopBackOff 之间来回切换。",
+  "impact": "订单查询和下单接口全部返回 503。旧版本 3.7.2 读不了迁移后的新表结构，不能直接回滚。",
   "level": "入门",
   "scene": "runtime",
   "minutes": 20,
@@ -35,25 +35,27 @@
       "before": "NAME                         READY   STATUS             RESTARTS      AGE\norders-api-7b9c6d5f4-k8d2q   0/1     CrashLoopBackOff   6 (41s ago)   9m12s\norders-api-7b9c6d5f4-p4n7s   0/1     Running            6 (18s ago)   9m12s\norders-api-7b9c6d5f4-x2c9m   0/1     CrashLoopBackOff   6 (55s ago)   9m12s",
       "after": "NAME                         READY   STATUS    RESTARTS   AGE\norders-api-6f8d4c7b9-2mz5k   1/1     Running   0          3m40s\norders-api-6f8d4c7b9-h7q1w   1/1     Running   0          3m40s\norders-api-6f8d4c7b9-v9r3d   1/1     Running   0          3m40s",
       "focus": 1,
-      "interpret": "3 个副本分布在不同节点，表现一致：启动、退出、退避后再启动。STATUS 不说明谁让容器退出，下一步看上一次终止的原因和事件。修复后 3 个副本 1/1 Running、重启为 0，这是状态复验。"
+      "interpret": "看 READY、STATUS 和 RESTARTS，RESTARTS 括号里是最近一次重启距今多久。几个副本的节奏是否一致，有助于分辨问题跟着版本走还是跟着节点走。这张表不带 NODE 列，副本分布在哪些节点，要加 -o wide 另查。STATUS 说明不了是谁让容器退出的。"
     },
     {
       "id": "describe",
-      "label": "查看上一次终止原因与事件",
+      "label": "查看容器状态与事件",
       "command": "kubectl describe pod orders-api-7b9c6d5f4-k8d2q -n shop | sed -n '/Last State:/,/Restart Count:/p;/^Events:/,$p'",
       "before": "    Last State:     Terminated\n      Reason:       Error\n      Exit Code:    143\n      Started:      Tue, 15 Dec 2026 16:41:07 +0800\n      Finished:     Tue, 15 Dec 2026 16:41:29 +0800\n    Ready:          False\n    Restart Count:  6\nEvents:\n  Type     Reason     Age                 From      Message\n  ----     ------     ----                ----      -------\n  Warning  Unhealthy  3m (x18 over 9m)    kubelet   Liveness probe failed: Get \"http://198.51.100.52:8080/healthz\": dial tcp 198.51.100.52:8080: connect: connection refused\n  Normal   Killing    3m (x6 over 9m)     kubelet   Container orders-api failed liveness probe, will be restarted\n  Warning  BackOff    41s (x14 over 7m)   kubelet   Back-off restarting failed container orders-api in pod orders-api-7b9c6d5f4-k8d2q_shop(5a1d7c3e-9b2f-4e8a-b6c4-1d0e9f8a7b6c)",
       "after": "    Last State:     <none>\n    Ready:          True\n    Restart Count:  0\nEvents:\n  Type     Reason     Age                 From      Message\n  ----     ------     ----                ----      -------\n  Warning  Unhealthy  3m21s (x8 over 3m56s)  kubelet   Startup probe failed: Get \"http://198.51.100.58:8080/healthz\": dial tcp 198.51.100.58:8080: connect: connection refused\n  Normal   Started    3m56s               kubelet   Started container: orders-api",
       "focus": 0,
-      "interpret": "退出码 143 = 128 + 15，即进程收到 SIGTERM 后退出，不是 OOM（OOM 为 137 且 Reason 为 OOMKilled）。事件说明 kubelet 因存活探针连续失败而重启容器：容器在第 22 秒左右被终止。修复后（另取新 Pod）启动探针在前 35 秒失败 8 次属于预期，之后通过，存活探针接管，没有重启。"
+      "interpret": "先看 Last State 是否有终止记录。有 Started 和 Finished 时可计算那次运行时长，再对照 Reason、Exit Code 与 Restart Count。事件按 Age、From、Reason 和 Message 关联探针类型、失败内容及终止动作。退出码需结合终止原因和事件解释，记录为空时不补算过去的运行过程。",
+      "afterCommand": "kubectl describe pod orders-api-6f8d4c7b9-2mz5k -n shop | sed -n '/Last State:/,/Restart Count:/p;/^Events:/,$p'"
     },
     {
       "id": "logs-prev",
-      "label": "查看上一次运行的日志",
+      "label": "查看容器运行日志",
       "command": "kubectl logs orders-api-7b9c6d5f4-k8d2q -n shop --previous | tail -6",
       "before": "2026-12-15T16:41:07.512+08:00 INFO  starting orders-api 3.8.0\n2026-12-15T16:41:08.031+08:00 INFO  schema version 412 ok\n2026-12-15T16:41:08.044+08:00 INFO  preloading price cache (1,240,000 items)\n2026-12-15T16:41:18.902+08:00 INFO  price cache 24%\n2026-12-15T16:41:28.877+08:00 INFO  price cache 47%\n2026-12-15T16:41:29.101+08:00 INFO  received SIGTERM, shutting down",
       "after": "2026-12-15T16:52:31.284+08:00 INFO  price cache 76%\n2026-12-15T16:52:41.315+08:00 INFO  price cache 100%\n2026-12-15T16:52:41.322+08:00 INFO  price cache ready in 43.6s\n2026-12-15T16:52:41.330+08:00 INFO  http server listening on :8080\n2026-12-15T16:53:02.115+08:00 INFO  GET /api/orders/recent 200 18ms\n2026-12-15T16:53:02.977+08:00 INFO  GET /api/orders/recent 200 12ms",
       "focus": 2,
-      "interpret": "3.8.0 新增了价格缓存预热，HTTP 服务要等预热完成才开始监听，预热约需 44 秒；而进程在 22 秒时收到 SIGTERM，那时只完成了 47%。没有任何错误日志，进程是被动终止的。修复后预热 43.6 秒完成，随后开始监听并处理请求。"
+      "interpret": "先核对本次命令的 Pod、容器和时间段。带 --previous 时看上一次运行，没带时看当前运行。再按时间戳读启动阶段、进度、监听及终止相关记录。这里只显示末尾 6 行，完整启动耗时和终止来源还需其他日志或事件。",
+      "afterCommand": "kubectl logs orders-api-6f8d4c7b9-2mz5k -n shop | tail -6"
     },
     {
       "id": "probe-spec",
@@ -62,7 +64,7 @@
       "before": "startup=\nliveness={\"failureThreshold\":3,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"initialDelaySeconds\":10,\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}",
       "after": "startup={\"failureThreshold\":24,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}\nliveness={\"failureThreshold\":3,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"initialDelaySeconds\":10,\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}",
       "focus": 0,
-      "interpret": "没有启动探针。存活探针从第 10 秒开始、每 5 秒一次，连续 3 次失败即重启：第 10、15、20 秒失败后，约第 20 至 22 秒发出终止信号，比 44 秒的预热早得多。修复后增加了启动探针，最多允许 24 × 5 = 120 秒完成启动，存活探针保持原样。"
+      "interpret": "startup 和 liveness 分别对应启动与存活探针，等号后为空表示未配置。读 httpGet 的路径、端口，以及 initialDelaySeconds、periodSeconds、failureThreshold 和 timeoutSeconds，估计连续失败的判定窗口，再与实际启动时间比较。配置给出的是规则，真实检查和终止时刻仍需事件确认，存在启动探针时还要考虑它成功前其他探针不会执行。"
     },
     {
       "id": "mem",
@@ -71,7 +73,7 @@
       "before": "NAME                         CPU(cores)   MEMORY(bytes)\norders-api-7b9c6d5f4-k8d2q   812m         402Mi\norders-api-7b9c6d5f4-p4n7s   905m         377Mi\norders-api-7b9c6d5f4-x2c9m   0m           0Mi",
       "after": "NAME                         CPU(cores)   MEMORY(bytes)\norders-api-6f8d4c7b9-2mz5k   146m         871Mi\norders-api-6f8d4c7b9-h7q1w   151m         866Mi\norders-api-6f8d4c7b9-v9r3d   139m         880Mi",
       "focus": 1,
-      "interpret": "内存约 400 Mi，limit 为 1Gi，与 OOM 无关；处于退避中的副本读数为 0。修复后预热完成，内存升到约 870 Mi，仍低于 limit，但余量已不大，应在后续容量评审中跟进。"
+      "interpret": "MEMORY(bytes) 列展示采样时的内存用量，数值后缀说明单位，容器 limit 需要另查 resources。低读数或零读数不能排除采样间隙的峰值，也不能确认容器所处的退避阶段。是否发生过内存终止，还要对照 Last State 和同一时段的内核记录。"
     },
     {
       "id": "migrate",
@@ -80,7 +82,7 @@
       "before": "applied 0412_split_order_items (12.4s)\nschema version 412",
       "after": "applied 0412_split_order_items (12.4s)\nschema version 412",
       "focus": 1,
-      "interpret": "迁移已成功，应用启动日志也确认 schema version 412 ok，所以崩溃与新表结构无关。这条记录同时说明：回滚到只认识旧表结构的 3.7.2 会带来新的故障。"
+      "interpret": "两行分别记录应用过的迁移名及耗时、迁移后的 schema 版本。用这个版本与应用启动日志核对，不能只凭迁移日志判断应用可用。旧版能否读取这个结构，需要另看兼容说明或验证记录，版本号本身给不出答案。"
     },
     {
       "id": "business",
@@ -89,29 +91,29 @@
       "before": "503",
       "after": "200",
       "focus": 4,
-      "interpret": "Recreate 策略在发布时先停掉全部旧副本，新副本一直没有就绪，Service 没有可用后端，入口返回 503。修复后返回 200，这是业务层复验。"
+      "interpret": "这条命令只打印一次 HTTP 状态码，记录它时同时记下请求入口和时间。503 表示收到服务不可用的响应，具体来自入口还是应用、为何不可用，都需要响应或日志补证。一次成功响应也只代表这次请求，持续性与副本状态要另外观察。"
     }
   ],
   "hypotheses": [
     {
       "label": "存活探针在启动完成前判定失败",
       "correct": true,
-      "reason": "退出码 143 和 Killing 事件说明是 kubelet 按存活探针结果终止了容器；探针在第 20 秒左右达到失败阈值，而 3.8.0 的预热要 44 秒，启动永远完不成。"
+      "reason": "退出码 143 加上 Killing 事件，说明是 kubelet 按存活探针结果终止了容器。探针大约在第 20 秒达到失败阈值，3.8.0 的预热却要 44 秒，启动永远走不完。"
     },
     {
       "label": "容器内存超限被 OOM 终止",
       "correct": false,
-      "reason": "推翻依据：退出码是 143 而不是 137，Reason 是 Error 而不是 OOMKilled，内存约 400 Mi，低于 1Gi。何时再考虑：Last State 显示 OOMKilled 或内核日志有 cgroup OOM 记录。"
+      "reason": "退出码是 143 不是 137，Reason 是 Error 不是 OOMKilled，kubectl top 里内存约 400 Mi。容器的内存 limit 不在这几项输出里，可以从 Deployment 的 resources 补查。Last State 显示 OOMKilled，或者内核日志里有 cgroup OOM 记录时，再回头查内存。"
     },
     {
       "label": "新表结构让应用启动时崩溃",
       "correct": false,
-      "reason": "推翻依据：迁移成功，启动日志打印 schema version 412 ok，之后没有错误，进程是收到 SIGTERM 后正常退出。何时再考虑：日志中出现 SQL 错误或进程以非 143 的退出码自行退出。"
+      "reason": "迁移成功了，启动日志也打印了 schema version 412 ok，之后没有报错，进程是收到 SIGTERM 才退出的。日志里出现 SQL 错误，或者进程以 143 以外的退出码自己退出，才需要怀疑表结构。"
     },
     {
       "label": "节点资源争用导致启动过慢",
       "correct": false,
-      "reason": "推翻依据：3 个副本分布在不同节点，终止时刻都在第 22 秒左右，与探针参数精确对应，而不是随节点负载变化。何时再考虑：只有部分节点上的副本失败，且这些节点的 CPU 限流或 I/O 等待明显升高。"
+      "reason": "3 个副本 9 分钟里各重启 6 次，节奏一致。查过的那次运行只活了 22 秒，正好对上存活探针第 10 秒开始、每 5 秒一次、连续 3 次失败的参数，日志里预热也在匀速推进，没有卡顿。资源争用通常会让启动耗时随节点负载忽长忽短。副本分布在哪些节点，可以用 kubectl get pods -o wide 补查。只有部分节点上的副本失败，并且这些节点的 CPU 限流或 I/O 等待明显升高时，才往节点资源上查。"
     }
   ],
   "fixes": [
@@ -119,25 +121,25 @@
       "label": "回滚到上一版本 3.7.2",
       "command": "kubectl -n shop rollout undo deployment orders-api",
       "correct": false,
-      "reason": "数据库已迁移到 412，旧版本无法读取新表结构，回滚会把「启动不了」换成「数据读不了」。何时适用：发布没有不可逆的数据变更，或已有经验证的向下兼容方案。"
+      "reason": "数据库已经迁到 412，旧版本读不了新表结构，回滚只会把启动不了换成数据读不了。发布不带不可逆的数据变更，或者已有验证过的向下兼容方案，才能这样回滚。"
     },
     {
       "label": "删除存活探针",
       "command": "kubectl -n shop patch deployment orders-api --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\"}]'",
       "correct": false,
-      "reason": "副本能启动，但之后发生死锁或卡死时不会再被自动重启，等于为一个启动问题放弃运行期保护。何时适用：应用确实没有可用的健康检查端点，且有其他手段发现并恢复卡死。"
+      "reason": "副本能起来，但以后进程死锁或卡住时不会再被自动重启，为一个启动问题丢掉了运行期保护。应用确实没有可用的健康检查端点，并且有别的办法发现和恢复卡死，才这样做。"
     },
     {
       "label": "增加启动探针，保留存活探针",
-      "command": "kubectl -n shop patch deployment orders-api --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"orders-api\",\"startupProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":8080},\"periodSeconds\":5,\"failureThreshold\":24}}]}}}}'",
+      "command": "kubectl -n shop patch deployment orders-api --type=strategic -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"orders-api\",\"startupProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":8080},\"periodSeconds\":5,\"failureThreshold\":24}}]}}}}'",
       "correct": true,
-      "reason": "启动探针成功之前，存活与就绪探针都不执行；120 秒的启动预算覆盖 44 秒的预热并留有余量，启动完成后原有存活探针继续提供卡死检测。改完重新观察重启次数和订单接口。"
+      "reason": "启动探针成功之前，存活和就绪探针都不执行。120 秒的启动预算盖得住 44 秒的预热，还留有余量，启动完成后原来的存活探针继续负责卡死检测。改完观察重启次数和订单接口。"
     },
     {
       "label": "把内存 limit 提到 2Gi",
       "command": "kubectl -n shop set resources deployment orders-api --limits=memory=2Gi",
       "correct": false,
-      "reason": "内存不是终止原因，改动会触发一次新的滚动，但新副本仍在第 22 秒左右被存活探针终止。何时适用：终止原因是 OOMKilled。"
+      "reason": "内存不是终止原因。改动会触发一次新的发布，新副本照样在第 22 秒左右被存活探针终止。终止原因是 OOMKilled 时，提高 limit 才对路。"
     }
   ],
   "required": [
@@ -150,13 +152,13 @@
     "business"
   ],
   "debrief": {
-    "cause": "3.8.0 在启动时先预热价格缓存约 44 秒，再开始监听 8080。存活探针从第 10 秒开始、每 5 秒一次、连续 3 次失败即重启，于是 kubelet 在第 20 至 22 秒发出 SIGTERM，容器永远完不成启动。Recreate 策略已停掉全部旧副本，订单接口没有可用后端。",
-    "mechanism": "存活探针失败达到阈值后，kubelet 终止并重启容器；就绪探针失败只把 Pod 从 Service 端点中移出，不重启容器。启动探针成功之前，kubelet 不执行存活与就绪探针，专门用于启动时间长的应用。重启间隔按退避递增，所以状态在 Running 与 CrashLoopBackOff 之间切换。",
-    "prevention": "启动时间可能变长的服务一律配置启动探针；发布评审中比较新旧版本的启动耗时；包含不可逆迁移的发布先在预发环境验证完整启动过程，并准备向下兼容或前向修复方案。",
-    "boundary": "退出码 143 只说明收到了 SIGTERM，发送者可能是 kubelet（探针、驱逐）、控制器缩容或人工删除，要结合事件判断。就绪探针失败不会重启容器：课程 Kubernetes 实验包的 k8s-readiness 观察记录了就绪数降到 0 时容器仍无重启。若退出码为 137 且 Reason 为 OOMKilled，应转查内存。"
+    "cause": "3.8.0 启动时先花约 44 秒预热价格缓存，之后才监听 8080。存活探针从第 10 秒开始、每 5 秒一次、连续 3 次失败就重启，kubelet 于是在第 20 到 22 秒发出 SIGTERM，容器永远启动不完。Recreate 策略已经停掉了全部旧副本，订单接口没有可用后端。",
+    "mechanism": "存活探针失败达到阈值后，kubelet 会终止并重启容器。就绪探针失败只把 Pod 从 Service 端点里移出，不重启容器。启动探针成功之前，kubelet 不执行存活和就绪探针，它就是为启动慢的应用准备的。重启间隔按退避递增，所以状态在 Running 和 CrashLoopBackOff 之间来回切换。\n\n回头看证据。Last State 的退出码 143 等于 128 加 15，进程是收到 SIGTERM 退出的，不是 OOM。Started 16:41:07 到 Finished 16:41:29，只活了 22 秒。事件里存活探针连续报 connection refused，6 次 Killing 都来自 kubelet。上一次运行的日志显示 3.8.0 新增了 124 万条价格缓存的预热，到 16:41:28 只完成 47%，一秒后收到 SIGTERM，全程没有错误日志。探针配置里没有启动探针，存活探针在第 10、15、20 秒连续失败，约第 20 到 22 秒发出终止信号，比约 44 秒的预热早得多。内存约 400 Mi，退避中的副本读数为 0。按场景设定，Deployment 里的内存 limit 是 1Gi，这个值不在探针输出中，现场可从 resources 补查。迁移任务成功，应用也确认了 schema version 412 ok，崩溃与新表结构无关，同时这条记录说明回滚到只认旧表结构的 3.7.2 会引出新故障。Recreate 先停掉了全部旧副本，新副本又一直不就绪，入口只能返回 503。\n\n修复后的复验分两层。状态层：新增启动探针，最多允许 24 × 5 = 120 秒完成启动，存活探针保持原样。新 Pod 的启动探针在前 35 秒左右失败 8 次，这是预热期间的预期表现，通过之后存活探针接管，没有重启。日志显示预热 43.6 秒完成，随后开始监听并处理请求，3 个副本 1/1 Running，重启次数为 0。业务层：订单接口返回 200。另外，预热完成后内存升到约 870 Mi，仍低于 limit，但余量已经不多，要放进后续的容量评审。",
+    "prevention": "启动时间可能变长的服务都配上启动探针。发布评审时比较新旧版本的启动耗时。带不可逆迁移的发布，先在预发环境走一遍完整启动，并准备好向下兼容或前向修复方案。",
+    "boundary": "退出码 143 只说明进程收到了 SIGTERM，发送方可能是 kubelet（探针、驱逐）、控制器缩容或人工删除，要结合事件判断。就绪探针失败不会重启容器，课程 Kubernetes 实验包的 k8s-readiness 观察记录了就绪数降到 0 时容器仍然没有重启。退出码 137 且 Reason 为 OOMKilled 时，应转查内存。"
   },
   "lab": {
-    "requires": "可丢弃的 Kubernetes 集群（kind 即可），能拉取 busybox:1.36.1。开始前用 kubectl config current-context 确认目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建；名字已被占用时创建会失败，此时停止实验，不复用已有命名空间。所有命令在同一个终端中依次执行，以保留 RUN 与 NS 变量。",
+    "requires": "需要一个可丢弃的 Kubernetes 集群（kind 即可），能拉取 busybox:1.36.1。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。",
     "commands": [
       "kubectl config current-context && kubectl get nodes -o wide",
       "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-probe-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",
@@ -167,12 +169,12 @@
       "kubectl apply -n \"$NS\" -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: slow\nspec:\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"sh\", \"-c\", \"sleep 40; mkdir -p /tmp/www; echo ok > /tmp/www/healthz; exec httpd -f -p 8080 -h /tmp/www\"]\n    startupProbe:\n      httpGet: {path: /healthz, port: 8080}\n      periodSeconds: 5\n      failureThreshold: 24\n    livenessProbe:\n      httpGet: {path: /healthz, port: 8080}\n      initialDelaySeconds: 10\n      periodSeconds: 5\n      failureThreshold: 3\nEOF",
       "sleep 60; kubectl get pod slow -n \"$NS\""
     ],
-    "expect": "只有存活探针时，容器在约 20 秒后被重启，RESTARTS 递增并进入 CrashLoopBackOff；BusyBox 的 sh 对 SIGTERM 的处理决定了退出码，可能是 143 或 137（宽限期后被强制终止）。加上启动探针后，容器在约 45 秒后就绪，RESTARTS 保持为 0。",
+    "expect": "只有存活探针时，容器约 20 秒后被重启，RESTARTS 递增并进入 CrashLoopBackOff。退出码取决于 BusyBox 的 sh 怎么处理 SIGTERM，可能是 143，也可能是宽限期过后被强制终止的 137。加上启动探针后，容器约 45 秒后就绪，RESTARTS 保持为 0。",
     "cleanup": "在同一终端执行：test \"$(kubectl get namespace \"$NS\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NS\" --wait=true；随后 kubectl get namespace \"$NS\" 应返回 NotFound。清理只在运行编号标签与 $RUN 一致时删除；标签不一致、变量丢失，或第一步创建命名空间就失败时，不执行删除，直接结束。"
   },
   "source": {
     "kind": "教学推演",
-    "note": "本案的服务、日志、时间与命令输出为教学推演，不是实测样本。探针语义以 Kubernetes 官方文档为准。实验命令中 BusyBox 进程的退出码可能与案例中 Java 风格应用的 143 不同。就绪检查失败不重启容器的对照已实测，见课程仓库 labs/kubernetes/lab.py（观察项 k8s-readiness）；存活与启动探针的实验命令没有实测。实验命令未经课程作者在主机或集群上执行，属于未实测步骤；预期结果按官方文档与机制推演，实际输出以读者环境为准。",
+    "note": "本案的服务、日志、时间与命令输出为教学推演，不是实测样本。探针语义以 Kubernetes 官方文档为准。实验命令里 BusyBox 进程的退出码，可能和案例中 Java 风格应用的 143 不同。\n\n就绪检查失败不重启容器的对照做过实测，见课程仓库 labs/kubernetes/lab.py（观察项 k8s-readiness）。本页存活探针与启动探针的实验命令未经课程作者在主机或集群上执行，属于未实测步骤，预期结果按官方文档与机制推演，实际输出以读者环境为准。\n\n本案容器状态、事件及日志的故障时样本取自 orders-api-7b9c6d5f4-k8d2q，其中日志来自上一次容器运行。修后这三类样本统一约定取自 orders-api-6f8d4c7b9-2mz5k，日志来自当前容器运行。修后事件中的地址与该 Pod 的对应是教学采样约定，真实采集需核对 Pod UID、容器身份与时间。",
     "links": [
       {
         "title": "Kubernetes 文档：Configure Liveness, Readiness and Startup Probes",
@@ -195,8 +197,8 @@
     "rollout-stuck"
   ],
   "contrast": {
-    "question": "启动耗时变长时，探针会等待还是重启？",
-    "fixed": "预热完成才监听。存活探针约在 20 秒达到失败阈值，启动探针预算 120 秒。进程不自行崩溃，端口与路径正确。就绪和业务仍需分别验证。",
+    "question": "启动变慢以后，探针是等它还是重启它？",
+    "fixed": "预热完成才监听。存活探针约 20 秒达到失败阈值，启动探针预算 120 秒。进程不会自己崩溃，端口和路径都正确。就绪和业务仍需各自验证。",
     "axes": [
       {
         "label": "完成启动所需时间",
@@ -216,31 +218,31 @@
     "cells": [
       {
         "signal": "存活检查开始前已能响应",
-        "why": "快速启动先于本组存活判定窗口完成，无启动保护也可通过。此结果只覆盖该启动耗时，不能推广到更慢版本。",
-        "check": "对齐进程启动、端口监听与首次存活检查时刻，独立查看重启计数。"
+        "why": "启动够快，赶在本组存活判定窗口之前完成，没有启动保护也能通过。这个结论只对这个启动耗时成立，换成更慢的版本就不一定了。",
+        "check": "对照进程启动、端口监听和第一次存活检查的时刻，重启计数单独看。"
       },
       {
         "signal": "启动探针通过后存活检查接管",
-        "why": "启动保护存在不表示必然要等待全部 120 秒。快速启动通过后即可转入运行期检查，预算是容许窗口。",
-        "check": "核对启动探针首次成功与后续存活检查记录，不以预算当实际耗时。"
+        "why": "有启动保护不等于一定要等满 120 秒。启动快的话，通过后马上转入运行期检查，预算只是允许的上限。",
+        "check": "核对启动探针第一次成功的时间和之后的存活检查记录，别把预算当成实际耗时。"
       },
       {
-        "signal": "预热完成前被要求重启",
-        "why": "44 秒超过存活判定窗口，端口未监听使失败累积。终止原因应与探针事件关联，退出码本身不足以识别发送者。",
-        "check": "把前次日志、探针失败与 Killing 事件按同一容器时间线对齐。"
+        "signal": "预热没完就被要求重启",
+        "why": "44 秒超出存活判定窗口，端口还没监听，失败次数一路累积。终止原因要和探针事件对上，单凭退出码认不出是谁发的信号。",
+        "check": "把上次运行的日志、探针失败和 Killing 事件放到同一个容器的时间线上。"
       },
       {
-        "signal": "预热可完成，随后检查接管",
-        "why": "44 秒在启动预算内，启动成功前不执行存活与就绪检查。能完成启动仍不自动证明服务已就绪或用户请求成功。",
-        "check": "对齐预热完成与启动探针成功，再核对就绪、重启数和实际业务响应。"
+        "signal": "预热能走完，之后检查接管",
+        "why": "44 秒在启动预算以内，启动成功前不做存活和就绪检查。能启动完成，也不自动说明服务已就绪、用户请求能成功。",
+        "check": "对照预热完成和启动探针成功的时刻，再看就绪、重启次数和真实业务响应。"
       }
     ],
     "cues": [
-      "每类探针分别触发什么动作",
-      "终止者需要哪几项证据",
-      "预热结束在什么时刻",
-      "监听时刻与检查时刻如何对齐",
-      "后端资格与重启如何区分"
+      "每类探针会触发什么动作",
+      "认定终止者要哪几项证据",
+      "预热在第几秒结束",
+      "监听和检查的时刻对得上吗",
+      "摘除后端和重启有何不同"
     ],
     "plot": {
       "unit": "秒",

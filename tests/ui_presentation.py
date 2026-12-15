@@ -7,6 +7,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
+
+from journeys import navigate, open_output, show_model
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', required=True)
@@ -20,28 +23,32 @@ def run():
         page = browser.new_page(viewport={'width': 360, 'height': 800})
         page.goto(args.url)
         page.wait_for_load_state('networkidle')
-        assert '演练 06 · 约 15 分钟' in page.locator('.meta').inner_text()
-        overview = page.locator('.object-overview').inner_text()
-        assert '观察对象' in overview and '→' not in overview
+        assert '06 · 约 15 分钟' in page.locator('.meta').inner_text()
+        overview = page.locator('.atlas-scene').inner_text()
+        assert all(name in overview for name in ('客户端','Service','EndpointSlice','Pod'))
         first = page.get_by_test_id('run-probe').bounding_box()
         assert first['y'] + first['height'] <= 800
         page.get_by_test_id('run-probe').click()
+        summary = page.locator('.probe-feedback').bounding_box()
+        assert summary['y'] >= 0 and summary['y'] + summary['height'] <= 800
+        open_output(page)
         output = page.locator('.terminal-result pre')
         assert output.evaluate("e=>getComputedStyle(e).whiteSpace") == 'pre'
         assert output.evaluate('e=>e.scrollWidth > e.clientWidth')
-        assert page.locator('.terminal-output-hint').is_visible()
+        assert output.get_attribute('aria-label') == '本次命令输出，长行可左右滚动'
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         box = output.bounding_box()
         assert box['y'] < 800 and box['y'] + box['height'] > 0
         observed = output.inner_text()
-        page.get_by_role('tab', name='原理与讲解', exact=True).click()
-        page.get_by_role('tab', name='调查现场', exact=True).click()
+        page.get_by_role('tab', name='阅读原理', exact=True).click()
+        page.get_by_role('tab', name='返回排查现场', exact=True).click()
+        open_output(page)
         assert observed == page.locator('.terminal-result pre').inner_text()
         page.screenshot(path=str(out / 'phone-pods.png'), full_page=True)
         passed.append('360: focused action, object overview, aligned scrollable table, visible new evidence and preserved observation')
         page.goto(args.url + '#/learn/pid-proc')
         page.get_by_test_id('run-step').wait_for()
-        page.get_by_role('link', name='课程地图', exact=True).click()
+        navigate(page, '课程地图')
         page.locator('.catalog-card').first.wait_for()
         for width in (360, 1280, 1440):
             page.set_viewport_size({'width': width, 'height': 800})

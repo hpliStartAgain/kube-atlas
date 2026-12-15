@@ -62,11 +62,13 @@ export async function copy(value) {
 }
 export function showDialog(title, content, actions = []) {
   const previous = document.activeElement;
+  let composing = false;
+  const returnFocus = () => {
+    if (previous?.isConnected) previous.focus({ preventScroll: true });
+  };
   const dialog = el('dialog', { class: 'dialog', 'aria-label': title });
   const close = () => {
-    dialog.close();
-    dialog.remove();
-    previous?.focus();
+    if (dialog.open) dialog.close();
   };
   dialog.append(
     el('div', { class: 'dialog-heading' }, el('h2', {}, title), button('关闭', close, 'text-button')),
@@ -81,15 +83,24 @@ export function showDialog(title, content, actions = []) {
     'close',
     () => {
       dialog.remove();
-      previous?.focus();
+      returnFocus();
     },
     { once: true }
   );
   dialog.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.isComposing && !composing && event.keyCode !== 229) {
       event.preventDefault();
       close();
     }
+  });
+  dialog.addEventListener('compositionstart', () => {
+    composing = true;
+  });
+  dialog.addEventListener('compositionend', () => {
+    composing = false;
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (composing) event.preventDefault();
   });
   document.body.append(dialog);
   dialog.showModal();

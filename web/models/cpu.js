@@ -166,7 +166,7 @@ function draw(R, variant, m) {
       )
     );
   }
-  const label = `CPU 配额：每 ${p.period} ms 周期配额 ${p.quota} ms，${p.threads} 个可运行线程；${m.throttled ? `${fmt(m.exhaust)} ms 时耗尽，节流至周期结束` : '未耗尽，不节流'}；单个 ${p.work} ms 请求墙钟 ${fmt(m.latency)} ms。`;
+  const label = `CPU 配额。每 ${p.period} ms 周期配额 ${p.quota} ms，${p.threads} 个可运行线程。${m.throttled ? `${fmt(m.exhaust)} ms 时耗尽，节流至周期结束` : '未耗尽，不节流'}。单个 ${p.work} ms 请求的墙钟时间为 ${fmt(m.latency)} ms。`;
   return g.root(W, Hh, label, kids);
 }
 
@@ -191,11 +191,11 @@ export default {
     const step = item.steps?.[index];
     if (!step || index > 4) return null;
     const captions = [
-      '接口对照：先区分 cgroup v1/v2；曲线使用 0.2 核的示意条件，尚无本轮负载样本。',
-      '历史 0.2 核样本：课文计数来自约 5 秒窗口；曲线为理想周期示意，请求耗时为模型输入。',
-      '1 核基线：课堂读数来自 2 秒单线程样本。曲线为理想周期示意，请求耗时为模型输入。',
-      '0.2 核对照：课堂记录 21 个节流周期；曲线按完整周期简化，请求耗时为模型输入。',
-      '恢复至 1 核：课堂记录节流增量为零。曲线为理想周期示意，请求耗时为模型输入。',
+      '先确认使用 cgroup v1/v2 中哪套接口。曲线暂用 0.2 核作示意，本轮还没有负载样本。',
+      '这份历史 0.2 核样本的计数取自约 5 秒窗口。曲线只画理想周期，请求耗时来自模型输入。',
+      '先看 1 核基线，课堂读数取自 2 秒单线程样本。曲线只画理想周期，请求耗时来自模型输入。',
+      '改到 0.2 核后，课堂记录了 21 个节流周期。曲线按完整周期简化，请求耗时来自模型输入。',
+      '恢复到 1 核后，课堂记录的节流增量为零。曲线只画理想周期，请求耗时来自模型输入。',
     ];
     return {
       values: { quota: index === 2 || index === 4 ? 100 : 20, period: 100, threads: 1, work: 50 },
@@ -236,8 +236,8 @@ export default {
   compute: cpuModel,
   say(p, m) {
     return m.throttled
-      ? `每周期 ${fmt(m.exhaust)} ms 耗尽，请求 ${fmt(m.latency)} ms`
-      : `不节流，请求 ${fmt(m.latency)} ms`;
+      ? `每个周期在 ${fmt(m.exhaust)} ms 耗尽配额，请求用时 ${fmt(m.latency)} ms`
+      : `未节流，请求用时 ${fmt(m.latency)} ms`;
   },
   render(R) {
     const m = R.state;
@@ -257,7 +257,7 @@ export default {
         { v: 2, t: '2' },
         { v: 4, t: '4' },
       ]),
-      R.seg('work', '单请求 CPU 时间（ms）', [
+      R.seg('work', '每次请求用 CPU（ms）', [
         { v: 10, t: '10' },
         { v: 50, t: '50' },
         { v: 150, t: '150' },
@@ -266,13 +266,13 @@ export default {
     const readouts = [
       {
         k: 'cores',
-        label: '配额折算',
+        label: '配额折合核数',
         value: `${fmt(m.cores)} 核；需求 ${p.threads} 核`,
         tone: m.throttled ? 'amber' : 'green',
       },
       {
         k: 'exhaust',
-        label: '每周期耗尽时刻',
+        label: '配额何时耗尽',
         value: m.throttled ? `第 ${fmt(m.exhaust)} ms` : '不耗尽',
         tone: m.throttled ? 'red' : 'green',
       },
@@ -307,17 +307,17 @@ export default {
         'p',
         { class: 'ka-model-anchor' },
         h('b', { text: '对应实测' }),
-        ' 2026-12-15，cgroup v2、单线程、2 秒：Δnr_periods=21，Δnr_throttled=21，Δthrottled_usec=1632851。模型给出约 20 次与 1600000，差异来自窗口两端的不完整周期。'
+        ' 2026-12-15 的 cgroup v2 单线程实测取了 2 秒，得到 Δnr_periods=21，Δnr_throttled=21，Δthrottled_usec=1632851。模型算出约 20 次与 1600000，差异来自窗口两端的不完整周期。'
       );
     } else if (m.baseline) {
       extra = h(
         'p',
         { class: 'ka-model-anchor' },
         h('b', { text: '对应实测' }),
-        ' 2026-12-15，1 核基线：Δnr_throttled=0，Δthrottled_usec=0。'
+        ' 2026-12-15 的 1 核基线测得 Δnr_throttled=0，Δthrottled_usec=0。'
       );
     } else {
-      extra = h('p', { class: 'ka-model-note', text: '当前组合没有实测样本，计数为模型计算值。' });
+      extra = h('p', { class: 'ka-model-note', text: '这组条件还没有实测样本，眼前的计数由模型算出。' });
     }
     if (R.projected) extra = null;
     return {
@@ -326,14 +326,14 @@ export default {
       legend: legend([
         { tone: 'green', text: '线程运行' },
         { tone: 'red', text: '节流（斜线）' },
-        { tone: 'blue', text: '配额余量折线' },
-        { tone: 'amber', text: '单个请求的墙钟区间' },
+        { tone: 'blue', text: '剩余配额曲线' },
+        { tone: 'amber', text: '一次请求的墙钟时间' },
       ]),
       controls,
       readouts,
       extra,
       boundary:
-        '曲线与请求墙钟为理想计算。假设线程全部为 CPU 密集且各占一个 CPU，无其他争用；忽略 5 ms 本地运行时切片、跨 CPU 余量回收与 cpu.max.burst。节流时长按各 CPU 运行队列累加；课堂读数保留原样本窗口与计数。',
+        '曲线和请求墙钟时间按理想条件计算。假设线程都为 CPU 密集型，各占一个 CPU，且没有其他争用。计算忽略 5 ms 本地运行时切片、跨 CPU 余量回收与 cpu.max.burst。节流时长仍按各 CPU 运行队列累加，课堂读数沿用原样本的窗口与计数。',
     };
   },
 };

@@ -10,19 +10,19 @@ export function vethModel(p) {
   let counters;
   if (p.linkA === 'down') {
     stop = 'route';
-    result = 'connect: Network is unreachable（A 端停用，直连路由被移除）';
+    result = 'connect: Network is unreachable（A 端已停用，直连路由随之移除）';
     counters = { atx: 0, arx: 0, btx: 0, brx: 0 };
   } else if (p.linkB === 'down') {
     stop = 'cable';
-    result = '1 发 0 收：对端停用，A 端显示 NO-CARRIER，报文无法交给对端';
+    result = '1 发 0 收。对端已停用，A 端显示 NO-CARRIER，无法把报文交给对端';
     counters = { atx: 0, arx: 0, btx: 0, brx: 0 };
   } else if (p.addrB === 'other') {
     stop = 'peer';
-    result = '1 发 0 收：ARP 请求到达 B，但 B 没有 192.0.2.2，不回复';
+    result = '1 发 0 收。ARP 请求到了 B，但 B 没有 192.0.2.2，未作回复';
     counters = { atx: 1, arx: 0, btx: 0, brx: 1 };
   } else {
     stop = '';
-    result = '1 发 1 收：ARP 与 ICMP 各一来一回';
+    result = '1 发 1 收，ARP 和 ICMP 各往返一次';
     counters = { atx: 2, arx: 2, btx: 2, brx: 2 };
   }
   return { addrA: '192.0.2.1/24', addrB, stA, stB, stop, ok: !stop, result, counters };
@@ -49,7 +49,7 @@ function drawBridged(R, variant, m) {
     const failed = i !== 2 && status[i] !== 'UP';
     const sub = [
       i === 0 ? m.addrA : i === 4 ? m.addrB : i === 2 ? '连接两对 veth' : '外层私有 netns',
-      knownLinks ? status[i] : '链路待观察',
+      knownLinks ? status[i] : '链路还没查',
     ];
     if (countKnown && i !== 2) {
       const a = i < 2;
@@ -73,19 +73,19 @@ function drawBridged(R, variant, m) {
       );
     }
   });
-  const result = !resultKnown ? '请求待观察' : R.projected && !m.ok ? '1 发 0 收 · host-b 已停用' : m.result;
+  const result = !resultKnown ? '请求还没查' : R.projected && !m.ok ? '1 发 0 收 · host-b 已停用' : m.result;
   kids.push(
     g.text(
       wide ? 430 : 165,
       wide ? 30 : 488,
-      wide ? result : !resultKnown ? '请求待观察' : m.ok ? '1 发 1 收' : '1 发 0 收 · host-b DOWN',
+      wide ? result : !resultKnown ? '请求还没查' : m.ok ? '1 发 1 收' : '1 发 0 收 · host-b DOWN',
       { anchor: 'middle', cls: 'ka-model-t-note' }
     )
   );
   return g.root(
     wide ? 860 : 330,
     wide ? 146 : 502,
-    `两对 veth 经 br-lab 连接：peer-a → host-a → br-lab → host-b → peer-b；${result}。`,
+    `两对 veth 经 br-lab 相连，路径为 peer-a → host-a → br-lab → host-b → peer-b。${result}。`,
     kids
   );
 }
@@ -233,11 +233,11 @@ export default {
       resultKnown: index >= 2,
       schematic: false,
       caption: [
-        '接口归属：两对 veth 经 br-lab 连接；本步尚未读回链路状态或请求结果。',
-        '出接口与直连路由已核对；本步尚未执行 ping。链路图投影已查的地址与状态。',
-        '成功采样：四个接口各 ΔRX=2、ΔTX=2，包含 ARP 与 ICMP；箭头表示路径，不恢复逐包时序。',
-        '故障采样：仅 host-b 被关闭，1 发 0 收；对端失载为机制示意，本步未提供各接口失败计数。',
-        '恢复采样：host-b 打开后 1 发 1 收；本步未提供新的接口计数，hostLinksEqual 是退出后的清理判据。',
+        '先认清接口，两对 veth 通过 br-lab 相连。这一步还没读回链路状态和请求结果。',
+        '已核对出接口和直连路由，图中显示的是查到的地址与状态。这一步还没有执行 ping。',
+        '请求成功时，四个接口各有 ΔRX=2、ΔTX=2，包含 ARP 和 ICMP。箭头只标路径，不还原逐包时序。',
+        '只关闭 host-b 后，请求变为 1 发 0 收。图里对端失载只作机制示意，这一步没有各接口的失败计数。',
+        '重新打开 host-b 后，请求恢复为 1 发 1 收。这一步没有新的接口计数，hostLinksEqual 用来核对退出后的清理结果。',
       ][index],
       readouts: [
         [
@@ -278,7 +278,7 @@ export default {
       legend: legend([
         { line: 'forward', text: '去程（A → B）' },
         { line: 'return', text: '回程（B → A）' },
-        { line: 'fail', text: '在此中断' },
+        { line: 'fail', text: '报文在此停止' },
         { line: 'muted', text: '未发生' },
         { tone: 'green', text: '端口 UP' },
         { tone: 'red', text: 'DOWN 或 NO-CARRIER' },
@@ -313,7 +313,7 @@ export default {
         },
       ],
       boundary:
-        '假设 ARP 缓存为空、单次 ping 且等待 1 秒。计数包含 ARP，与实测中桥接链路每端 ΔRX=2、ΔTX=2 的口径相同；停用端口时的丢弃计数随内核版本不同，模型只显示成功收发。地址取自文档保留网段。',
+        '这里从空 ARP 缓存开始，只做一次 ping，等待 1 秒。计数包含 ARP，与实测桥接链路每端 ΔRX=2、ΔTX=2 的统计口径相同。停用端口后的丢弃计数随内核版本不同，模型只记成功收发。地址采用文档保留网段。',
     };
   },
 };

@@ -1,26 +1,20 @@
-# 怎样组装一个 OCI Bundle？
+<a id="怎样组装一个-oci-bundle"></a>
 
-把静态程序、根目录、挂载、命名空间与资源配置装进同一份可解释的 bundle。
+# 从一个程序装出 OCI Bundle
 
-从手工容器到容器网络 · 第 1 项 · 预计 28 分钟 · 内容修订 1
-
-[在线练习](https://hplistartagain.github.io/kube-atlas/#/learn/oci-bundle) · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
-## 系统对象与关系
-
-- 0：程序
-- 1：rootfs
-- 2：配置
-- 3：内核
-- 4：进程
+不用先做镜像。把静态程序放进 rootfs，再逐项写清入口、挂载、命名空间和资源上限。
 
 ## 本课问题
 
-只有一个可执行文件时，runc 还需要哪些材料，才能把它作为隔离进程启动？
+手头只有一个可执行文件。要让 runc 在隔离环境中启动它，还得准备哪些文件和配置？
 
-## 步骤 1：准备程序
+[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/oci-bundle) · 约 28 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-先排除镜像下载、动态链接器和交互终端带来的变量。
+<a id="步骤-1准备程序"></a>
+
+## 步骤 1：先放入静态程序
+
+这次先不引入镜像下载、动态链接器和交互终端，便于看清程序启动到底需要什么。
 
 ### 操作
 
@@ -42,27 +36,29 @@ install -m 0555 "$WORK/lab-init" "$WORK/bundle/rootfs/lab-init"
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 教学推演：rootfs/ 下只有 lab-init、proc/、dev/；静态程序不要求 /bin/sh。
 ```
 
-容器执行的是 Linux 程序。rootfs 无须是一套完整发行版；但程序依赖的解释器、动态链接器和文件必须能从新根找到。把宿主 /bin/echo 直接复制进去，可能因 ELF 解释器缺失而报 ENOENT，即使文件本身存在。
+rootfs 不必装下一整套 Linux 发行版，但必须提供程序要用的文件。脚本需要解释器，动态 ELF 需要动态链接器，运行时依赖也要能从新根找到。直接复制宿主的 /bin/echo，即使文件确实存在，也可能因缺少 ELF 解释器而报 ENOENT。本例用静态程序减少这些依赖。
 
 </details>
 
-## 步骤 2：写入配置
+<a id="步骤-2写入配置"></a>
 
-把「运行什么」与「从哪里看文件」写成可审阅的字段。
+## 步骤 2：写清入口和根目录
+
+先看配置如何分别指定程序入口与文件系统根目录，后面才能判断路径是在哪一侧解析的。
 
 ### 先预测
 
-如果只把 root.path 改为 missing-rootfs，而 /lab-init 仍在原目录，会怎样？
+只把 root.path 改成 missing-rootfs，/lab-init 仍留在原来的 rootfs 中。执行 create 会发生什么？
 
-1. 仍能创建，在 start 时才解析 root.path
-2. 创建失败，根目录准备无法完成
-3. 沿用旧根，等程序访问文件时再报错
+1. create 能完成，到 start 才解析根目录
+2. create 会失败，无法准备所需根目录
+3. create 沿用旧根，访问文件时才会失败
 
 ### 操作
 
@@ -91,23 +87,25 @@ CONFIG
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 教学推演：ociVersion=1.2.0；root.path=rootfs；process.args=["/lab-init"]；cwd=/；user=65534:65534。
 ```
 
-root.path 相对 bundle 解释，process.args 的绝对路径在容器根内解释。OCI Runtime Specification 描述运行配置；OCI Image Specification 描述可分发的镜像，两者不能用文件名互换。这里没有镜像 manifest，也能运行。
+先看 root.path：rootfs 是相对于 bundle 的目录。再看 process.args：/lab-init 要从容器的新根开始找。这里提供的是 OCI Runtime Specification 所描述的运行配置，没有镜像 manifest 也能运行。OCI Image Specification 描述的是分发镜像，不能把两份规范的对象仅凭文件名混用。
 
 答案：第 2 项。
 
-root.path 指向运行时必须使用的目录，目录缺失会阻断创建。若目录存在但入口依赖缺失，则可能到 start 才失败；这两类证据应分开。
+运行时要用 root.path 准备根目录，目录不存在会挡住 create。另一个情况是目录存在、入口依赖却不齐，这时可能到 start 才报错。排查时先分清失败发生在哪一步。
 
 </details>
 
-## 步骤 3：拆开隔离项
+<a id="步骤-3拆开隔离项"></a>
 
-把进程视角、挂载视图与资源预算分别定位到字段。
+## 步骤 3：分开看视角和限制
+
+逐项找出哪些字段改变进程所见，哪些字段规定资源预算，哪些字段准备挂载。
 
 ### 操作
 
@@ -121,19 +119,21 @@ READ
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 教学推演：namespaces 包含 pid/mount/uts/ipc/network/cgroup；mounts 含 proc 与 tmpfs；memory.limit=134217728；pids.limit=32。
 ```
 
-新 network namespace 初始不含可访问外部的业务接口；新 mount namespace 不自动提供正确 procfs；cgroup namespace 改变可见路径，资源限制由 resources 和实际层级决定。只读根目录外仍可有独立可写挂载，本例 /dev 是 tmpfs。
+namespaces 中列了 network，不表示容器已经有通往外部的业务接口。列了 mount，也还得正确挂载 procfs。cgroup namespace 改变的是可见路径，资源限额要看 resources 和实际 cgroup 层级。根目录只读也不妨碍另挂可写文件系统，本例的 /dev 就是 tmpfs。
 
 </details>
 
-## 步骤 4：核对输入
+<a id="步骤-4核对输入"></a>
 
-让语法错误、执行路径错误与隔离能力不足有不同检查入口。
+## 步骤 4：启动前查一遍输入
+
+先查 JSON、入口文件和架构，让配置错误与内核能力不足各有可查的位置。
 
 ### 操作
 
@@ -144,19 +144,21 @@ file "$WORK/bundle/rootfs/lab-init"
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 教学推演：JSON 可解析；目标为 Linux amd64 静态可执行文件。
 ```
 
-json.tool 只检查 JSON 语法。还要核对字段满足规范、文件可执行、架构匹配、内核允许 namespace 与 cgroup 操作。Seccomp 和 user namespace 未配置，不能由「有 namespace」推断适合运行不可信程序。
+json.tool 通过，只能说明 JSON 语法可解析。接着还要核对规范字段、文件执行权限、程序架构，以及内核是否允许本次 namespace 和 cgroup 操作。本例没有配置 Seccomp 和 user namespace，仅凭这些命名空间还不能判断它适合运行不可信程序。
 
 </details>
 
-## 步骤 5：创建并读回
+<a id="步骤-5创建并读回"></a>
 
-检查配置是否真的转成运行对象和控制文件。
+## 步骤 5：创建后读回状态和限额
+
+配置写好了，还要看运行时是否建立对象、是否把限额写进了控制文件。
 
 ### 操作
 
@@ -166,21 +168,23 @@ runc --root "$WORK/state" state atlas-demo
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 实测节选：status=created；cpu.max=100000 100000；memory.max=134217728；pids.max=32。
 ```
 
-本次受限脚本读回的是容器自身 cgroup。OCI memory.limit 使用字节，CPU quota/period 使用微秒。控制文件与配置相符是下层证据；程序此时尚未执行用户入口，不能把 created 当作业务成功。
+这份实测节选把 created 状态与容器自身 cgroup 的读数放在一起。memory.limit 的单位是字节，CPU quota/period 的单位是微秒，控制文件可以用来逐项核对配置。此时用户入口还没执行，created 也就不能回答应用是否工作正常。
 
-证据说明：2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。
+证据说明：Linux 实测节选，将 created 状态与容器自身 cgroup 的资源读数并列展示。路径、ID 和命令变量使用教学形式。
 
 </details>
 
-## 步骤 6：启动并收尾
+<a id="步骤-6启动并收尾"></a>
 
-同时确认程序行为、退出状态与资源回收。
+## 步骤 6：启动、等退出，再删除
+
+沿着程序输出、状态变化和对象回收查到底，别在 start 返回时就结束检查。
 
 ### 操作
 
@@ -195,57 +199,83 @@ runc --root "$WORK/state" list --format json
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 实测节选：running → stopped；程序内 pid=1、ppid=0；CapEff=0；NoNewPrivs=1；Seccomp=0；delete 后独立 list=[]。
 ```
 
-runc 启动同一宿主内核上的进程，没有启动客户内核。PID、权限与资源是不同维度。程序打印 exitCode=0 是应用输出，本记录没有独立 wait 退出码，完整退出诊断留到生命周期一课。
+程序运行在宿主的 Linux 内核上，runc 没有为它启动客户内核。这里读到状态变化、容器内 PID 和权限字段，尚无独立 wait 退出码。下一课「create 之后，程序启动了吗？」第 4 步展示的 exitCode=0 来自应用标准输出，与 wait 得到的进程退出状态要分开判断。
 
-证据说明：2026-12-15 公开 Linux 实测；Linux 5.14、cgroup v2、runc 1.3.3，bundle ociVersion=1.2.0。保留状态与资源数值，路径、ID 和命令变量改为教学形式。
+证据说明：Linux 实测节选，覆盖启动、停止与 delete 后的独立列表查询。程序的独立 wait 退出码未采集。
 
 </details>
 
 ## 原理深读
 
-### 配置怎样落到内核
+<details>
+<summary>沿着观察继续读</summary>
 
-OCI Linux 配置的 namespaces、resources、mounts 分别驱动命名空间建立或加入、cgroup 资源应用以及挂载准备。runc v1.3.3 的 prepareRootfs 负责准备根目录和挂载，再由后续初始化路径完成切根等工作。字段不是一张「隔离已成功」证明；用 state 的宿主 PID 关联 /proc/&lt;PID&gt;/ns、mountinfo、cgroup，再读实际控制文件，才能逐项核对。namespace 的 path 为空表示新建；填写合法句柄路径表示加入既有空间，二者的共享关系不同。
+<a id="配置怎样落到内核"></a>
 
-### rootfs 的最小依赖
+### 配置最后落到哪里
 
-execve 需要的不只是文件名。脚本的 shebang 指向解释器，动态 ELF 的 PT\_INTERP 指向动态链接器，运行中还可能打开证书、时区或配置。本例把依赖压缩为可信静态 Go 程序与 procfs，便于辨认每个新增挂载的作用。root.readonly 只约束根挂载；bind、tmpfs 和可写卷有各自权限。网络、设备、能力集、Seccomp、用户映射与内核漏洞共同决定边界，实验成功只证明这份固定程序能运行。
+先把配置里的三组字段对应到动作：namespaces 建立或加入命名空间，resources 应用 cgroup 限额，mounts 准备挂载。runc v1.3.3 的 prepareRootfs 会准备根目录与挂载，后续初始化路径再完成切根等工作。要检查是否生效，可以用 state 中的宿主 PID 找 /proc/&lt;PID&gt;/ns、mountinfo 和 cgroup，再读资源控制文件。配置本身还不能证明隔离已经建立。namespace 的 path 留空表示新建空间，填入合法句柄路径则表示加入已有空间，两种写法决定了不同的共享关系。
 
-### 同一个文件，为什么先能改，后来只能读？
+<a id="rootfs-的最小依赖"></a>
 
-在「复现与实测」打开联网容器综合实验。第 2 步中，控制进程通过合并目录写入 state/marker.txt。下层仍读到 base-marker，上层和合并视图都变成 copy-up-marker。先查哪一层变了，再看哪个进程有写权限。
+### 入口文件在，为什么还缺东西
 
-第 3 步，runc 用这份合并视图作为容器根目录。第 5 步，服务以 UID 65534 返回 copy-up-marker，同时报告 rootReadOnly=true。前一次写入发生在组装阶段，应用启动时看到的是只读根挂载。挂载的访问方式与层中是否已有数据，是两个独立问题。
+execve 能找到入口文件，并不意味着依赖齐全。脚本要沿 shebang 找解释器，动态 ELF 要沿 PT\_INTERP 找动态链接器，程序运行时还可能读取证书、时区或配置。本例只放可信静态 Go 程序和 procfs，就是为了让每个新增挂载的作用容易辨认。root.readonly 只约束根挂载，bind、tmpfs 和可写卷要分别看权限。网络、设备、能力集、Seccomp、用户映射以及内核漏洞都会影响隔离边界。这次运行成功，只能证明这份固定程序能运行。
 
-换个条件试想，如果在 /state 上又挂了一个空卷，应用将从哪里读取文件？路径查找会跨入这个挂载点。此时即使镜像和可写层中都能找到文件，应用也可能报告文件不存在。先核对实际挂载，再去检查构建产物。
+<a id="同一个文件为什么先能改后来只能读"></a>
+
+### 组装时能写，应用里为什么只读
+
+打开「复现实验」中的「把文件层、进程和私有网络接起来」（linux-container-stack），先看第 2 步。控制进程经合并目录写入 state/marker.txt，随后下层仍是 base-marker，上层和合并视图都读到 copy-up-marker。写入发生在组装阶段，先记下变的是哪一层。
+
+到第 3 步，runc 把这份合并视图用作容器根目录。第 5 步，UID 65534 的服务返回 copy-up-marker，同时报告 rootReadOnly=true。文件已有内容，与应用启动后的根挂载是否允许写入，要分别检查。
+
+再换一个条件：如果给 /state 挂上空卷，应用会读到哪里？路径查找进入挂载点后，就要从卷中找文件。即使镜像层和可写层中仍有原文件，应用也可能报文件不存在。遇到这种情况，先看实际挂载，再查构建产物。
+
+</details>
+
+<details>
+<summary>看系统对象与关系</summary>
+
+## 系统对象与关系
+
+- 程序
+- rootfs
+- 配置
+- 内核
+- 进程
+
+</details>
 
 ## 迁移练习
 
-将程序改成动态链接 ELF 后，create 成功、start 报 no such file or directory，但 rootfs 中能看见该程序。下一项最有价值的检查是什么？
+换一个场景，再用刚才的机制判断一次。
 
-1. 核对 ELF 架构与宿主架构是否相符
-2. 核对 mountinfo 中 procfs 的挂载视角
-3. 核对 PT\_INTERP 与新根内的共享库
-4. 核对 cgroup 的 pids.current 与上限
+把入口换成动态链接 ELF 后，create 成功，start 却报 no such file or directory。已确认 rootfs 中有入口文件，接下来优先查什么？
+
+1. 程序架构与宿主架构是否一致
+2. mountinfo 中 procfs 的挂载视角
+3. PT\_INTERP 路径及新根中的共享库
+4. cgroup 的 pids.current 与任务上限
 
 <details>
-<summary>展开迁移题答案</summary>
+<summary>看答案与理由</summary>
 
 答案：第 3 项。
 
-文件存在而 exec 报 ENOENT，优先核对动态加载器路径。架构错误通常提供不同 exec 错误，procfs 视角与 pids 限额也不能解释丢失的解释器。若出现 Exec format error 或 EAGAIN，再分别检查架构或任务限额。
+文件存在却报 ENOENT，先沿 PT\_INTERP 检查动态加载器能否从新根找到。架构错误通常会给出另一类 exec 错误，procfs 视角和 pids 上限也解释不了解释器缺失。若读到 Exec format error，再查架构。若读到 EAGAIN，再查任务限额。
 
 </details>
 
 ## 独立复现与预检
 
-可丢弃 Linux x86\_64 虚拟机；root shell；Go、Python 3、runc 1.3.3；cgroup v2 根层已启用 cpu/memory/pids。先解压 Linux 实验包，确认 lab-init.go 为随附可信程序。以下为手工组装推演配方，完整受限实测由实验包固定脚本提供。缺依赖、控制器或独占环境即停止；不要调整在服役主机。
+使用可丢弃的 Linux x86\_64 虚拟机和 root shell，备好 Go、Python 3、runc 1.3.3。cgroup v2 根层须已启用 cpu/memory/pids。先解压 Linux 实验包，核对随附的 lab-init.go，确认它是本次可信程序。下方是手工组装的推演配方，完整受限实测使用实验包固定脚本。缺依赖、缺控制器或无法独占环境时停止，不要为完成练习调整在服役主机。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -297,20 +327,26 @@ runc --root "$WORK/state" delete atlas-demo
 runc --root "$WORK/state" list --format json
 ```
 
-预期与验证：看见 config.json 与静态 rootfs 组成 bundle；created、running、stopped 分开出现。具体 PID、时序和编译器版本随环境变化；程序仅运行约 3 秒。
+预期与验证：观察 config.json 和静态 rootfs 如何组成 bundle，再分别读到 created、running、stopped。程序约运行 3 秒，具体 PID、采样时序和编译器版本可与样本不同。
+
 
 ## 清理
 
-先确认 stopped，再精确 delete atlas-demo；独立 list 应为空。若异常只处理该 state root 下的 atlas-demo，确认对象归属后 kill，再 delete。检查本次 config.json 指向的自有 cgroup 为空且已移除，确认 WORK 内没有挂载，最后仅删除该 mktemp 目录；挂载或进程残留时保留目录排查。
+确认对象已 stopped 后，精确 delete atlas-demo，再查独立 list 是否为空。发生异常时，只处理本次 state root 下的 atlas-demo，核实归属后再 kill、delete。随后核对 config.json 指向的自有 cgroup，确认其中已无进程且 cgroup 已移除。WORK 内没有挂载后，才删除本次 mktemp 目录。有挂载或进程残留就保留目录继续排查。
 
 ## 关联实测
 
-- [独立 OCI bundle 的 runc 生命周期](observation-linux-runc-life.md)：仅运行随附可信静态程序；未配置 seccomp 或 user namespace，未验收不可信负载的安全边界。程序打印 exitCode=0，未另采集 wait 退出码。
-- [从 Linux 机制组装一个可访问的 runc 容器](observation-linux-container-stack.md)：单样本、一个自建固定服务及固定客户端；三次有界请求都在已验证的私有 netns。仅桥端口 down/up 的单变量对照，没有跨节点、CNI、NAT 或真实业务。容器未启用 Seccomp 或 User Namespace；非 root、空能力、NNP、只读根与自有 cgroup 不代表已验收不可信负载的完整隔离。connected 表示本程序取得 HTTP 响应；httpStatus=0 表示未收到 HTTP 状态。未独立采集服务进程 wait 退出码。
+- [进程退出以后，runc 还保留什么](observation-linux-runc-life.md)：只运行随附的可信静态程序。实验未配置 seccomp 或 user namespace，也未验收不可信负载的安全边界。exitCode=0 来自程序打印，未另采集 wait 退出码。
+- [把文件层、进程和私有网络接起来](observation-linux-container-stack.md)：单样本使用一个自建固定服务和固定客户端，三次有界请求均在已验证的私有 netns 内，只对照桥端口 down/up。未测试跨节点、CNI、NAT 或真实业务。容器未启用 Seccomp 或 User Namespace，非 root、空能力、NoNewPrivs=1、只读根和自有 cgroup 不能证明不可信负载的完整隔离已验收。connected 表示本程序取得 HTTP 响应，httpStatus=0 表示未收到 HTTP 状态。服务进程的 wait 退出码未独立采集。
 
 ## 来源
 
-现场实测：生命周期与资源读回来自公开 Linux 实测；手工目录、完整配方和缺依赖分支为教学推演。只有固定可信程序被执行；无 user namespace，Seccomp=0。
+<details>
+<summary>看来源、版本与改编范围</summary>
+
+现场实测：生命周期和资源读数采自 2026-12-15 的公开 Linux 实测，bundle 的 ociVersion=1.2.0。环境版本见下方记录，状态与资源数值保留，路径、ID 和命令变量使用教学形式。手工目录、完整组装配方与缺依赖分支是教学推演。实测只执行固定可信程序，未配置 user namespace，Seccomp=0。
+
+内容修订：1。
 
 事实日期：2026-12-15
 
@@ -321,12 +357,16 @@ runc --root "$WORK/state" list --format json
 - [opencontainers/runtime-spec v1.2.1: config-linux.md](<https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config-linux.md>)
 - [opencontainers/runc v1.3.3: libcontainer/rootfs\_linux.go](<https://raw.githubusercontent.com/opencontainers/runc/v1.3.3/libcontainer/rootfs_linux.go>)
 
+</details>
+
 ## 关联课程与演练
 
-- [runc-life](runc-life.md)
-- [root-switch](root-switch.md)
-- [capabilities](capabilities.md)
-- [cpu-quota](cpu-quota.md)
+- [create 之后，程序启动了吗？](runc-life.md)
+- [换了根目录，程序靠什么运行？](root-switch.md)
+- [能力集和 Seccomp，分别怎样核对？](capabilities.md)
+- [机器有空闲 CPU，任务却在等配额](cpu-quota.md)
+
+上一篇：[能力集和 Seccomp，分别怎样核对？](capabilities.md) · 下一篇：[create 之后，程序启动了吗？](runc-life.md)
 
 ---
 

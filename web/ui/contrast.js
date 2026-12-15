@@ -6,7 +6,7 @@ const at = (index, axis) => (axis === 0 ? Math.floor(index / 2) : index % 2);
 const pair = ({ axes }, n) => axes.map(({ choices }, i) => choices[at(n, i)]).join(' · ');
 
 export function comparisonLabel(c, { cell, base }) {
-  return `教学对照 · ${pair(c, cell)} → ${c.cells[cell].signal}（参照组为 ${pair(c, base)}）`;
+  return `条件推演 · ${pair(c, cell)} → ${c.cells[cell].signal}（参照组为 ${pair(c, base)}）`;
 }
 
 function matrix(c, { cell, base }, select) {
@@ -29,7 +29,7 @@ function matrix(c, { cell, base }, select) {
     const active = i === cell,
       pinned = i === base,
       key = String.fromCharCode(65 + i);
-    const status = pinned ? '参照' : active ? '当前' : '';
+    const status = [active ? '当前' : '', pinned ? '参照' : ''].filter(Boolean).join(' · ');
     const data = c.cells[i];
     return el(
       'td',
@@ -53,7 +53,7 @@ function matrix(c, { cell, base }, select) {
   }
   return el(
     'table',
-    { class: 'compare-matrix', 'aria-label': '两项条件的四种组合，点选组合或按方向键切换' },
+    { class: 'compare-matrix', 'aria-label': '两项条件，共四种组合。点选或按方向键切换。' },
     el(
       'thead',
       {},
@@ -114,13 +114,13 @@ function result(c, { cell, base }, pin) {
   const changed = c.axes.filter((a, i) => at(cell, i) !== at(base, i));
   const hint =
     changed.length === 0
-      ? '横向或纵向换一格，看看只改一项会怎样。'
+      ? '当前就是参照组。换到相邻一格，只改变一个条件。'
       : changed.length === 1
-        ? `只改变了「${changed[0].label}」${now.signal === reference.signal ? '，信号相同。留意两种解释。' : '。'}`
-        : '两项都变了。换到相邻一格，可以单独核对其中一个条件。';
+        ? `与参照组相比，只改了「${changed[0].label}」${now.signal === reference.signal ? '，信号相同。留意两种解释。' : '。'}`
+        : '与参照组相比，两项条件都变了。选相邻的一格，可以只改其中一项。';
   return el(
     'aside',
-    { class: 'compare-result', 'aria-label': '对照解释' },
+    { class: 'compare-result', 'aria-label': '当前组合的结果与解释' },
     el(
       'div',
       { class: 'compare-result-top' },
@@ -142,9 +142,9 @@ function result(c, { cell, base }, pin) {
           )
         : null,
       el('p', { class: 'compare-hint' }, hint),
-      el('h4', {}, '为什么'),
+      el('h4', {}, '为什么会这样'),
       el('p', { class: 'compare-why' }, now.why),
-      el('h4', {}, '现场怎样核对'),
+      el('h4', {}, '怎么核对'),
       el('p', { class: 'compare-check' }, now.check)
     )
   );
@@ -165,8 +165,8 @@ export function comparisonPanel(item, state, { change, close }) {
       'div',
       { class: 'panel-rail' },
       el('div', {}, icon('diagram'), el('strong', {}, '条件对照')),
-      el('span', { class: 'mode-label model-mode' }, '教学推演 · 不计进度'),
-      button(item.group === 'incidents' ? '返回调查' : '回到课堂步骤', close, 'text-button', {
+      el('span', { class: 'mode-label model-mode' }, '推演结果，进度不变'),
+      button(item.group === 'incidents' ? '回到排查' : '回到实验', close, 'text-button', {
         'data-testid': 'close-comparison',
       })
     ),
@@ -177,7 +177,7 @@ export function comparisonPanel(item, state, { change, close }) {
         'div',
         { class: 'compare-design' },
         el('h2', { id: 'compare-title', tabindex: -1 }, c.question),
-        el('p', { class: 'compare-fixed' }, el('strong', {}, '保持不变'), c.fixed),
+        el('p', { class: 'compare-fixed' }, el('strong', {}, '固定条件'), c.fixed),
         el(
           'div',
           { class: 'compare-axes' },
@@ -185,14 +185,26 @@ export function comparisonPanel(item, state, { change, close }) {
           el('span', {}, icon('right'), c.axes[1].label)
         ),
         matrix(c, state, (cell) => update(cell, state.base)),
-        el('div', { class: 'compare-help' }, icon('diagram'), '点选一格看解释。按方向键也能切换。')
+        el('div', { class: 'compare-help' }, icon('diagram'), '点选组合或按方向键切换。'),
+        el(
+          'div',
+          { class: 'compare-tools' },
+          button('回到参照组', () => update(state.base, state.base), 'text-button', {
+            id: 'compare-to-base',
+            disabled: state.cell === state.base,
+          }),
+          button('还原初始对照', () => update(0, 0), 'text-button', {
+            id: 'compare-reset',
+            disabled: state.cell === 0 && state.base === 0,
+          })
+        )
       ),
       result(c, state, () => update(state.cell, state.cell))
     ),
     el(
       'div',
       { class: 'compare-return' },
-      button(item.group === 'incidents' ? '← 返回调查' : '← 回到课堂', close, 'button')
+      button(item.group === 'incidents' ? '← 回到排查' : '← 回到实验', close, 'button')
     )
   );
 }

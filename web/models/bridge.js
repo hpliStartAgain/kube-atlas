@@ -67,17 +67,17 @@ export function bridgeModel(p) {
 }
 
 const MODE_TEXT = {
-  broadcast: '广播：发往除入端口外的全部端口',
-  flood: '目的 MAC 未知：泛洪到其余端口',
-  unicast: '目的 MAC 已学习：只从对应端口发出',
-  filtered: '目的与入端口相同：丢弃',
-  'ingress-down': '入端口已停用：网桥收不到这帧',
+  broadcast: '广播帧发往除入端口外的全部端口',
+  flood: '还没学到目的 MAC，向其余端口泛洪',
+  unicast: '已学到目的 MAC，只从对应端口发出',
+  filtered: '目的端口就是入端口，丢弃这帧',
+  'ingress-down': '入端口已停用，网桥收不到这帧',
 };
 
 function describe(last) {
-  if (!last) return '尚未发送帧';
+  if (!last) return '还没发送帧';
   if (last.kind === 'port') return `${PORT[last.port]} 已${last.up ? '启用' : '停用，并清除该端口学到的表项'}`;
-  if (last.kind === 'flush') return 'FDB 动态表项已清空';
+  if (last.kind === 'flush') return '已清空 FDB 动态表项';
   const target = last.dst === '*' ? '广播' : NAME[last.dst];
   return `${NAME[last.src]} → ${target}：${MODE_TEXT[last.mode]}${last.dst !== '*' && !last.delivered && last.mode !== 'ingress-down' ? '，未送达' : ''}`;
 }
@@ -92,8 +92,8 @@ function draw(R, variant, m) {
   const last = m.last && m.last.kind === 'frame' ? m.last : null;
   const unobserved = R.projected && R.ctx.lessonStep === 0;
   const label = unobserved
-    ? '网桥 br-lab：已查成员 host-a 与 host-b；动态 FDB 待观察。'
-    : `网桥 br-lab：${describe(m.last)}；FDB 共 ${Object.keys(m.fdb).length} 条（教学示意）。`;
+    ? '网桥 br-lab 的成员已查到 host-a 与 host-b，动态 FDB 还没查。'
+    : `网桥 br-lab。${describe(m.last)}。FDB 共 ${Object.keys(m.fdb).length} 条，仅作教学示意。`;
   const wide = variant === 'w';
   const hosts = R.projected && R.frame.twoPorts ? ['a', 'b'] : HOSTS;
   // 端点、端口坐标
@@ -225,11 +225,11 @@ export default {
       twoPorts: true,
       schematic: index > 0 && index < 4,
       caption: [
-        '成员采样：只有 host-a、host-b。动态 FDB 尚未采集，图中不展示学习结果。',
-        '教学分解的起点：尚无右端动态表项；MAC 使用本地管理地址示例。',
-        '教学分解：选取 ARP reply 返回后的时刻，已学习 A 与 B；本轮没有 FDB 抓包实测。',
-        '教学分解：选取后继 A→B 单播帧；FDB 与邻居表是不同对象，本轮未实采这两张表。',
-        '对照终点：host-b 已恢复，请求重新成功；图中 FDB 与帧顺序为恢复路径示意，未实采。',
+        '这次查到的成员只有 host-a、host-b。还没采集动态 FDB，图中暂不显示学习结果。',
+        '先从没有右端动态表项的时刻看起。这是教学示意，MAC 采用本地管理地址示例。',
+        '再看 ARP reply 返回的时刻，网桥已学到 A 与 B。这是教学示意，本轮没有 FDB 抓包实测。',
+        '接着看后继的 A→B 单播帧。FDB 和邻居表各记各的内容，本轮未实采这两张表，图中只作教学示意。',
+        'host-b 恢复后，请求重新成功。图中的 FDB 和帧顺序只示意恢复过程，未实采。',
       ][index],
       readouts: [
         [
@@ -259,14 +259,14 @@ export default {
   op(op, params, state) {
     let next;
     if (op === 'send') {
-      if (params.src === params.dst) return { error: '源与目的相同，请换一个目的' };
+      if (params.src === params.dst) return { error: '源和目的相同，换一个目的再发' };
       next = `${params.src}>${params.dst}`;
     } else if (op === 'pop') {
-      if (!params.sends.length) return { error: '没有可撤销的操作' };
+      if (!params.sends.length) return { error: '还没有操作可撤销' };
       return { params: { ...params, sends: params.sends.slice(0, -1) }, text: '已撤销上一步' };
     } else if (op === 'flush' || PORTOP.test(op)) next = op;
     else return null;
-    if (params.sends.length >= 12) return { error: '记录已满 12 条，请撤销或还原' };
+    if (params.sends.length >= 12) return { error: '已记满 12 条，先撤销或还原再试' };
     const np = { ...params, sends: [...params.sends, next] };
     const m = bridgeModel(np);
     return {
@@ -297,10 +297,10 @@ export default {
                 { class: mac === m.learned ? 'ka-model-row-new' : null },
                 h('td', { class: 'ka-model-mono', text: mac }),
                 h('td', { class: 'ka-model-mono', text: PORT[port] }),
-                h('td', { text: mac === m.learned ? '本帧新学习' : '已学习' })
+                h('td', { text: mac === m.learned ? '这帧新学到' : '已学习' })
               )
             )
-          : h('tr', null, h('td', { colspan: '3', text: '空：还没有学到任何源 MAC' }))
+          : h('tr', null, h('td', { colspan: '3', text: '还没学到源 MAC，表中暂无记录' }))
       )
     );
     const controls = [
@@ -331,7 +331,7 @@ export default {
       wide: draw(R, 'w', m),
       narrow: draw(R, 'n', m),
       legend: legend([
-        { line: 'forward', text: '入端口与单播转发' },
+        { line: 'forward', text: '入端口和单播方向' },
         { line: 'flood', text: '泛洪或广播' },
         { line: 'fail', text: '入端口停用' },
         { tone: 'green', text: '端口启用' },
@@ -355,7 +355,7 @@ export default {
       ],
       extra: R.projected && R.ctx.lessonStep === 0 ? null : table,
       boundary:
-        '只模拟动态学习、单播、泛洪与端口停用；不含 STP、VLAN 过滤、老化计时与 hairpin。端口停用时清除该端口的动态表项。MAC 为本地管理地址示例。',
+        '发一帧，看网桥怎样学习源 MAC，再单播或泛洪。停用端口会清除这个端口的动态表项。模型不含 STP、VLAN 过滤、老化计时与 hairpin，MAC 采用本地管理地址示例。',
     };
   },
 };

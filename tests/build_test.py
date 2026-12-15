@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -24,7 +25,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / "scripts"))
 import build
 from build_render import encoded
-from build_validate import Invalid, NETWORK_IDS, SPECIALIZED_IDS, SYLLABUS, load_json, validate_item
+from build_validate import Invalid, NETWORK_IDS, SPECIALIZED_IDS, SYLLABUS, load_json, normalized_command, validate_item
 
 
 def fixture_item(group, identifier, order):
@@ -185,6 +186,52 @@ class BuildTests(unittest.TestCase):
                 mutate(case)
                 with self.assertRaisesRegex(Invalid, message):
                     validate_item(case, "incidents", "fixture")
+
+    def test_optional_after_command_round_trip_and_default(self):
+        self.edit("service-selector", lambda x: x["probes"][2].update(afterCommand="printf slice-after"))
+        build.build(self.root)
+        case = next(x for x in json.loads((self.root / "web/data/incidents.json").read_text()) if x["id"] == "service-selector")
+        self.assertEqual(case["probes"][2]["afterCommand"], "printf slice-after")
+        self.assertNotIn("afterCommand", case["probes"][0])
+        body = (self.root / "docs/curriculum/service-selector.md").read_text()
+        self.assertLess(body.index("复盘：从影响追到原因"), body.index("printf slice-after"))
+        self.assertIn("printf slice", body)
+        self.assertIn("printf request", body)
+        build.build(self.root, check=True)
+
+    def test_after_command_rejects_empty_types_and_phase_collisions(self):
+        bad = ["", " \t\n", "\ufeff", None, False, 1, [], {}, "x" * 32769]
+        for value in bad:
+            case = fixture_item("incidents", "service-selector", 6)
+            case["probes"][0]["afterCommand"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(Invalid, "afterCommand"):
+                validate_item(case, "incidents", "fixture")
+        mutations = [
+            lambda x: x["probes"][0].update(afterCommand="  printf\t svc  "),
+            lambda x: x["probes"][1].update(command="printf\u00a0pods"),
+            lambda x: (x["probes"][0].update(afterCommand="printf new"), x["probes"][1].update(afterCommand="printf\tnew")),
+            lambda x: x["probes"][0].update(afterCommand="printf\ufefffix0"),
+            lambda x: x["probes"][0].update(command="printf fix1"),
+        ]
+        for n, mutate in enumerate(mutations):
+            case = fixture_item("incidents", "service-selector", 6)
+            mutate(case)
+            with self.subTest(collision=n), self.assertRaisesRegex(Invalid, "duplicate probe|fix command conflicts"):
+                validate_item(case, "incidents", "fixture")
+        case = fixture_item("incidents", "service-selector", 6)
+        case["probes"][0]["afterCommand"] = "  printf\tpods  "
+        validate_item(case, "incidents", "fixture")
+        lesson = fixture_item("kernel", "ns-handles", 1)
+        lesson["steps"][0]["afterCommand"] = "printf unsupported"
+        with self.assertRaisesRegex(Invalid, "unknown fields: afterCommand"):
+            validate_item(lesson, "kernel", "fixture")
+
+    def test_command_whitespace_matches_browser_rules(self):
+        for whitespace in ("\t", "\n", "\r", " ", "\u00a0", "\u1680", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000", "\ufeff"):
+            with self.subTest(whitespace=repr(whitespace)):
+                self.assertEqual(normalized_command(whitespace + "printf" + whitespace * 2 + "pods" + whitespace), "printf pods")
+        self.assertEqual(normalized_command("printf\u0085pods"), "printf\u0085pods")
+        self.assertEqual(normalized_command("printf\u180epods"), "printf\u180epods")
 
     def test_contrast_semantics_and_book(self):
         for mutate in (
@@ -350,6 +397,182 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "not a regular file"):
             build.build(self.root, labs_only=True)
         self.assertEqual(before, tree_state(self.root))
+
+
+def reader_sections(body):
+    """Read closed-details visibility, respecting Markdown fences and nesting."""
+    depth, fence = 0, None
+    visible, blocks = [], []
+    block, language, block_depth = [], "", 0
+    for line in body.splitlines():
+        if fence:
+            if line == fence:
+                blocks.append((language, "\n".join(block), block_depth))
+                fence = None
+            else:
+                block.append(line)
+            continue
+        match = re.fullmatch(r"(`{3,})(\w*)", line)
+        if match:
+            fence, language = match.groups()
+            block, block_depth = [], depth
+        elif line == "<details>":
+            depth += 1
+        elif line == "</details>":
+            depth -= 1
+            if depth < 0:
+                raise AssertionError("unbalanced details")
+        elif depth == 0 or line.startswith("<summary>"):
+            visible.append(line)
+    if depth or fence:
+        raise AssertionError("unclosed details or fence")
+    return "\n".join(visible), blocks
+
+
+class ReaderProjectionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.groups = {}
+        for group in build.GROUPS:
+            cls.groups[group] = sorted(
+                [json.loads(path.read_text()) for path in (PROJECT / "content" / group).glob("*.json")],
+                key=lambda item: item["order"],
+            )
+        cls.observations = [
+            item for group in build.REQUIRED_LABS
+            for item in json.loads((PROJECT / "labs" / group / "observations.json").read_text())
+        ]
+        from build_render import curriculum
+        cls.book = {path: data.decode() for path, data in curriculum(cls.groups, cls.observations, "reader-test").items()}
+
+    def test_five_incident_topologies_and_answers_are_closed(self):
+        from build_render import cell, prose
+        cases = [item for item in self.groups["incidents"] if "topology" in item]
+        self.assertEqual({item["id"] for item in cases}, {"policy-deny", "cri-timeout", "cni-fail", "dns-delay", "missing-rule"})
+        for item in cases:
+            with self.subTest(item=item["id"]):
+                body = self.book[f"docs/curriculum/{item['id']}.md"]
+                visible, blocks = reader_sections(body)
+                self.assertLess(body.index(prose(item["symptom"])), body.index("## 自由取证"))
+                self.assertIn(prose(item["impact"]), visible)
+                self.assertNotIn("| 起点 | 终点 |", visible)
+                self.assertNotIn(prose(item["debrief"]["cause"]), visible)
+                for edge in item["topology"]["edges"]:
+                    self.assertIn(cell(edge["label"]), body)
+                for option in item["hypotheses"] + item["fixes"]:
+                    self.assertNotIn(prose(option["reason"]), visible)
+                for probe in item["probes"]:
+                    self.assertTrue(any(value == probe["before"] and depth > 0 for _, value, depth in blocks))
+                    self.assertTrue(any(value == probe["after"] and depth > 0 for _, value, depth in blocks))
+                    self.assertTrue(any(value == probe["command"] and depth == 0 for _, value, depth in blocks))
+                for option in item["fixes"]:
+                    self.assertTrue(any(value == option["command"] and depth > 0 for _, value, depth in blocks))
+                for source in item["source"]["links"]:
+                    self.assertNotIn(f"[{prose(source['title'])}]", visible)
+
+    def test_all_lesson_predictions_precede_closed_outputs(self):
+        from build_render import prose
+        lessons = [item for group in build.GROUPS if group != "incidents" for item in self.groups[group]]
+        self.assertEqual(sum(len(item["steps"]) for item in lessons), 212)
+        for item in lessons:
+            body = self.book[f"docs/curriculum/{item['id']}.md"]
+            visible, blocks = reader_sections(body)
+            for step in item["steps"]:
+                with self.subTest(item=item["id"], step=step["title"]):
+                    self.assertTrue(any(value == step["output"] and depth > 0 for _, value, depth in blocks))
+                    self.assertIn(prose(step["explain"]), body)
+                    self.assertNotIn(prose(step["explain"]), visible)
+                    if "predict" in step:
+                        self.assertLess(body.index(prose(step["predict"]["prompt"])), body.index(step["output"]))
+                        self.assertNotIn(prose(step["predict"]["reason"]), visible)
+            self.assertNotIn(prose(item["quiz"]["reason"]), visible)
+
+    def test_all_measured_steps_preserve_whole_readings(self):
+        self.assertEqual(len(self.observations), 15)
+        self.assertEqual(sum(len(item["steps"]) for item in self.observations), 60)
+        for item in self.observations:
+            body = self.book[f"docs/curriculum/observation-{item['id']}.md"]
+            _, blocks = reader_sections(body)
+            for step in item["steps"]:
+                self.assertTrue(any(value == step["output"] and depth > 0 for _, value, depth in blocks))
+                self.assertTrue(any(value == step["command"] and depth == 0 for _, value, depth in blocks))
+
+    def test_phase_commands_match_outputs_and_remain_after_debrief(self):
+        from build_render import prose
+        changed = set()
+        for item in self.groups["incidents"]:
+            body = self.book[f"docs/curriculum/{item['id']}.md"]
+            before, after = body.split("## 修复后验证", 1)
+            self.assertIn("复盘：从影响追到原因", before)
+            visible, _ = reader_sections(body)
+            for probe in item["probes"]:
+                section = after.split("### " + prose(probe["label"]) + "\n", 1)[1].split("\n### ", 1)[0]
+                self.assertIn(probe.get("afterCommand", probe["command"]), section)
+                self.assertIn(probe["after"], section)
+                self.assertIn(prose(probe["interpret"]), section)
+                if "afterCommand" in probe:
+                    changed.add((item["id"], probe["id"]))
+                    self.assertIn(probe["command"], section)
+                    self.assertNotIn(probe["afterCommand"], before)
+                    self.assertNotIn(probe["afterCommand"], visible)
+            _, blocks = reader_sections(body)
+            for probe in item["probes"]:
+                self.assertTrue(any(value == probe.get("afterCommand", probe["command"]) and depth > 0 for _, value, depth in blocks))
+        self.assertEqual(changed, {
+            ("api-storm", "audit-ua"), ("cpu-latency", "gc"), ("pending-fit", "describe"),
+            ("probe-loop", "describe"), ("probe-loop", "logs-prev"), ("oom-restart", "describe"),
+            ("pull-fail", "events"), ("rollout-stuck", "newpod"), ("rollout-stuck", "logs"),
+        })
+
+    def test_current_logs_and_audit_sample_boundaries(self):
+        cases = {item["id"]: item for item in self.groups["incidents"]}
+        logs = next(p for p in cases["probe-loop"]["probes"] if p["id"] == "logs-prev")
+        self.assertIn("--previous", logs["command"])
+        self.assertNotIn("--previous", logs["afterCommand"])
+        self.assertIn("tail -6", logs["command"])
+        self.assertIn("tail -6", logs["afterCommand"])
+        for words in ("带 --previous 时看上一次运行，没带时看当前运行", "6 行", "Pod"):
+            self.assertIn(words, logs["interpret"])
+        self.assertIn("--type=strategic", cases["probe-loop"]["fixes"][2]["command"])
+        audit = cases["api-storm"]
+        for value in ("2026-12-15T07:24:00Z", "2026-12-15T07:41:00Z", "auditID", "集群范围", "样本假设", "命令本身只筛起点"):
+            self.assertIn(value, audit["source"]["note"])
+        self.assertIn("不能只把 6,114 除以 300 秒", audit["debrief"]["mechanism"])
+
+    def test_related_coverage_and_neighbor_links_use_current_titles(self):
+        from build_render import prose, cell
+        items = [item for group in build.GROUPS for item in self.groups[group]]
+        titles = {item["id"]: item["title"] for item in items}
+        for position, item in enumerate(items):
+            body = self.book[f"docs/curriculum/{item['id']}.md"]
+            for identifier in item["related"]:
+                self.assertIn(f"[{prose(titles[identifier])}]({identifier}.md)", body)
+                self.assertNotIn(f"[{identifier}]({identifier}.md)", body)
+            if position:
+                prior = items[position - 1]
+                self.assertIn(f"上一篇：[{prose(prior['title'])}]({prior['id']}.md)", body)
+            if position + 1 < len(items):
+                following = items[position + 1]
+                self.assertIn(f"下一篇：[{prose(following['title'])}]({following['id']}.md)", body)
+            self.assertIn(f"[{cell(item['title'])}]({item['id']}.md)", self.book["docs/curriculum/coverage.md"])
+        for observation in self.observations:
+            body = self.book[f"docs/curriculum/observation-{observation['id']}.md"]
+            for identifier in observation["related"]:
+                self.assertIn(f"[{prose(titles[identifier])}]({identifier}.md)", body)
+
+    def test_published_bookmarks_and_details_markdown(self):
+        anchors = {
+            "pid-proc": "已经是-pid-1ps-为什么还能看见别人",
+            "service-selector": "两个副本都-running首页却连不上",
+            "observation-linux-container-stack": "从-linux-机制组装一个可访问的-runc-容器",
+        }
+        for identifier, anchor in anchors.items():
+            self.assertIn(f'<a id="{anchor}"></a>', self.book[f"docs/curriculum/{identifier}.md"])
+        for body in self.book.values():
+            reader_sections(body)
+            self.assertNotIn("<!-- book-anchor:", body)
+            self.assertNotRegex(body, r"</summary>\n[^\n]")
+            self.assertNotRegex(body, r"[^\n]\n</details>")
 
 
 if __name__ == "__main__":

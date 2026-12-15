@@ -1,6 +1,10 @@
-# 运行时的 client/server 版本对照
+<a id="运行时的-clientserver-版本对照"></a>
 
-二进制版本和服务端接口版本分别能说明哪一层可用？
+# 版本命令分别问到了谁
+
+runc 和 containerd 的二进制版本，与 ctr 读到的 Client、Server 版本，分别证明了什么？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/linux-runtime-versions/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：RHEL 9.6 / Linux 5.14.0-570.25.1.el9\_6.x86\_64 / x86\_64；cgroup v2，util-linux 2.37.4，iproute2 6.11.0，Python 3.9.21；runc 1.3.3，containerd 1.7.29。
 
@@ -12,14 +16,14 @@ containerd --version
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 runc=1.3.3；OCI spec=1.2.1
 containerd=1.7.29
 ```
 
-分别读取 runc 和 containerd 二进制版本。
+runc --version 与 containerd --version 分别读取二进制版本。本次是 runc 1.3.3、containerd 1.7.29，runc 同时报告 OCI spec 1.2.1。版本输出没有创建任务，也不能证明 CRI 或应用能启动。
 
 </details>
 
@@ -30,7 +34,7 @@ ctr version
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 Client Version: v1.7.29
@@ -38,26 +42,26 @@ Server Version: v1.7.29
 rc=0
 ```
 
-只读版本接口响应，客户端与服务端版本一致；公开摘录仅保留版本行。
+ctr version 读到了 Client 和 Server，两者均为 v1.7.29，rc=0 表示这次只读版本接口调用成功。它比只读二进制版本多确认了服务端接口响应，但没有走创建容器、kubelet 或业务请求。公开摘录只保留版本行。
 
 </details>
 
 ## 适用边界
 
-未创建 containerd 任务或命名空间，未验证 CRI、kubelet 或应用生命周期。版本一致不等同业务链路验收。
+本组未创建 containerd 任务或命名空间，也未验证 CRI、kubelet 与应用生命周期。客户端和服务端版本一致，只能用于版本与接口对照。
 
 ## 清理回读
 
-版本查询没有创建运行时对象；本轮所有自有实验资源已回收，保护服务和有限健康字段与实验前一致。
+版本查询没有创建运行时对象。这组实验创建的其他资源也已回收，保护服务和有限健康字段与实验前一致。
 
 [复现包的前提、预检、执行与清理](../../labs/linux/README.md)
 
 ## 关联阅读
 
-- [shim-task](shim-task.md)
-- [cri-sandbox](cri-sandbox.md)
-- [runc-life](runc-life.md)
-- [kubelet-sync](kubelet-sync.md)
+- [沿 Task PID 找到父 shim](shim-task.md)
+- [先有 sandbox，再启动业务容器](cri-sandbox.md)
+- [create 之后，程序启动了吗？](runc-life.md)
+- [沿着 Pod UID 找到节点上的进程](kubelet-sync.md)
 
 ---
 

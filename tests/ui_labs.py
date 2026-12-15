@@ -7,6 +7,9 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 
+
+from journeys import navigate, open_output, show_model
+
 def run():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', required=True)
@@ -19,11 +22,11 @@ def run():
         page = browser.new_page(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
         page.goto(args.url)
         page.wait_for_load_state('networkidle')
-        lines = page.locator('h1').evaluate("""e=>{const n=e.firstChild,rows=new Map();for(let i=0;i<n.length;i++){if(!n.textContent[i].trim())continue;const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+1);const y=Math.round(r.getBoundingClientRect().top);rows.set(y,(rows.get(y)||'')+n.textContent[i]);}return [...rows.values()];}""")
+        lines = page.locator('h1').evaluate("""e=>{const rows=new Map(),walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=walk.nextNode())for(let i=0;i<n.length;i++){if(!n.textContent[i].trim())continue;const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+1);const y=Math.round(r.getBoundingClientRect().top);rows.set(y,(rows.get(y)||'')+n.textContent[i]);}return [...rows.values()];}""")
         assert len(lines[-1]) > 1, lines
         assert page.locator('h1').evaluate('e=>getComputedStyle(e).textWrap') == 'balance'
         page.screenshot(path=str(out / 'home-390.png'))
-        page.get_by_role('link', name='复现实验', exact=True).click()
+        navigate(page, '复现实验')
         page.locator('.lab-observation-row').first.wait_for()
         observations = page.evaluate("fetch('./data/observations.json').then(r=>r.json())")
         ids = {o['id'] for o in observations}
@@ -52,8 +55,10 @@ def run():
         page.locator(f'.lab-observation-row[href="#/labs/{selected["id"]}"]').click()
         expect(page.locator('h1')).to_have_text(selected['title'])
         assert selected['environment'] in page.locator('main').inner_text()
-        expect(page.locator('.observation-steps button')).to_have_count(len(selected['steps']))
-        assert page.get_by_role('link', name='课程地图', exact=True).count() == 1
+        expect(page.locator('.observation-steps [data-focus-key^=lab-step-]')).to_have_count(len(selected['steps']))
+        assert page.locator('#primary-navigation').get_by_role('link', name='课程地图', exact=True, include_hidden=True).count() == 1
+        navigate(page, '课程地图')
+        expect(page.locator('main')).to_have_attribute('data-screen','courses')
         browser.close()
     (out / 'labs-results.json').write_text(json.dumps({'heading_lines_390': lines, 'featured_ids': sorted(actual), 'observations': len(observations), 'status': 'pass'}, ensure_ascii=False, indent=2))
     print('PASS balanced 390 heading, actual featured IDs, grouped question rows and step counts, four sizes, reduced motion, real ZIPs and detail versions')

@@ -3,9 +3,9 @@
   "order": 9,
   "revision": 1,
   "group": "runtime",
-  "title": "CNI 创建失败，IP 地址会归还吗？",
-  "summary": "用 CNI 环境变量、结果对象和 IPAM 记录追踪网络附件的创建与回收。",
-  "question": "CNI ADD 报错后，为什么既要查接口，又要查地址分配记录？",
+  "title": "ADD 失败后，地址还占着吗？",
+  "summary": "从一次网络附件的输入和返回结果出发，追查接口、地址分配记录与 DEL 的回执。",
+  "question": "一次 CNI ADD 没有完成。接口和地址分配记录现在各是什么状态，该从哪里查？",
   "minutes": 27,
   "tags": [
     "CNI",
@@ -25,90 +25,90 @@
   ],
   "steps": [
     {
-      "title": "读取调用材料",
-      "why": "把 CNI 的容器身份、接口名和空间句柄分开。",
+      "title": "先认这次调用的附件身份",
+      "why": "把容器身份、接口名、netns 句柄与配置对应起来，后续查询都沿用同一附件。",
       "command": "# 教学调用形态；只在已定义独占资源的实验中才可执行\nCNI_COMMAND=ADD CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CONFIG\"",
       "output": "教学推演：stdin 为网络 JSON；CNI_CONTAINERID=本次附件身份；CNI_NETNS=已存在的 netns 句柄；CNI_IFNAME=eth0。",
-      "explain": "运行时先准备隔离域，再调用插件；插件不是网络命名空间本身。CNI 规范与插件二进制版本分别核对，本课采用 spec 1.0.0 与 plugins v1.5.1。使用 containerd CRI 的普通 Linux Pod 时，这个附件通常围绕 sandbox 建立。",
+      "explain": "运行时先准备隔离域，再调用插件，插件本身不是网络命名空间。本课对照 CNI spec 1.0.0 与 plugins v1.5.1，规范和插件二进制的版本要分别核对。普通 Linux Pod 使用 containerd CRI 时，附件通常围绕 sandbox 建立。",
       "focus": 0
     },
     {
-      "title": "展开网络配置",
-      "why": "定位「地址谁分配、链路谁创建」。",
+      "title": "沿配置看主插件与 IPAM",
+      "why": "先找出配置选了哪种网络插件和地址分配器，再分别检查它们负责的对象。",
       "command": "# 阅读教学配置，不执行插件\n# cniVersion=1.0.0, name=atlas-net, type=bridge\n# bridge=br-atlas, ipam.type=host-local\n# ipam.ranges=[[{subnet:192.0.2.0/24}]]",
       "output": "教学推演：bridge 插件创建 veth 并接桥；host-local 分配 192.0.2.10/24 与网关信息；插件把地址和路由配置到接口。",
-      "explain": "IPAM 返回地址与路由计划，主插件负责应用网络。host-local 的状态存放在节点本地数据目录，不是分布式全局地址控制器；多个节点若未经规划使用重叠地址池，本地成功并不保证集群地址唯一。",
+      "explain": "在这份配置中，host-local 返回地址与路由计划，bridge 主插件把网络配置应用到接口。host-local 的分配状态留在节点本地数据目录，不是分布式的全局地址控制器。多个节点若都使用未经规划的重叠地址池，各自分配成功仍可能发生集群地址重复。",
       "focus": 2,
       "predict": {
-        "prompt": "两个节点分别用 host-local，各自配置完整相同地址池，能否仅靠该插件保证不分配重复地址？",
+        "prompt": "两个节点各自运行 host-local，又配置了完整相同的地址池。仅靠该插件，能保证两边不分到重复地址吗？",
         "choices": [
-          "由 containerID 的全局唯一性保证",
-          "由 CHECK 的附件核对过程保证",
-          "由分配目录的本地加锁机制保证",
-          "还需节点之间的地址池规划或协调"
+          "containerID 的全局唯一性就足够",
+          "CHECK 的附件核对过程就足够",
+          "分配目录的本地加锁机制就足够",
+          "还需跨节点规划地址池或协调分配"
         ],
         "answer": 3,
-        "reason": "host-local 的记录和分配锁在本地，containerID 唯一不能把相同地址池自动切开。CHECK 核对已有附件，不提供跨节点地址账本；节点池不重叠或分布式分配需由相应设计保证。"
+        "reason": "host-local 的记录和锁只在本地。containerID 唯一不会自动把相同地址池分开，CHECK 也不提供跨节点分配账本。各节点使用不重叠的池，或采用分布式分配，都需要相应设计。"
       }
     },
     {
-      "title": "读 ADD 结果",
-      "why": "不把返回 JSON 误当作网络全链路健康。",
+      "title": "把 result 与 netns 里的配置对照",
+      "why": "先看返回结果引用的是哪个接口，再到对应空间读取实际地址和路由。",
       "command": "# 查看本次 ADD 返回的 result，再与空间内观察比较\nnsenter --net=\"$NETNS\" -- ip -j addr show dev eth0\nnsenter --net=\"$NETNS\" -- ip -j route",
       "output": "教学推演：result.interfaces 含桥端与容器端；ips[].interface 指向容器端下标；ips[].address=192.0.2.10/24；routes 含约定路由。",
-      "explain": "result 中 interface 是数组下标，sandbox 标明接口所在隔离域；它们不是宿主全局 ifindex。需要在 netns 内读回地址、链路和路由，再验证邻居、跨节点或用户请求。ADD 成功没有替 DNS 和 Service 做端到端检查。",
+      "explain": "ips[].interface 是 interfaces 数组的下标，sandbox 指出接口所在隔离域，不能把它们当作宿主全局 ifindex。接着在 netns 中读回地址、链路和路由，再查邻居、跨节点通信或用户请求。ADD 返回成功，不包含 DNS 和 Service 的端到端验证。",
       "focus": 4
     },
     {
-      "title": "检查附件",
-      "why": "让 CHECK 回答配置是否符合已有附件预期。",
+      "title": "按已有结果检查附件",
+      "why": "带上这次附件的配置与 prevResult，观察 CHECK 能回答哪些检查项。",
       "command": "CNI_COMMAND=CHECK CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CHECK_CONFIG\"",
       "output": "教学推演：检查接口、地址、路由及 IPAM 状态；CHECK 使用上次完整结果的 prevResult。错误说明附件检查失败。",
-      "explain": "规范不允许对尚未 ADD 或已 DEL 的附件调用 CHECK；配置可禁用 CHECK，实际运行时也未必周期执行。CHECK 是检查，不是统一自动修复协议。插件链还需遵守结果传递和执行顺序。",
+      "explain": "CHECK 用于已经 ADD 且尚未 DEL 的附件，规范不允许对尚未 ADD 或已经 DEL 的附件调用。配置可以禁用 CHECK，运行时也未必会周期执行。它负责检查，不是统一的自动修复协议。多插件链还需要遵守执行顺序与结果传递规则。",
       "focus": 1
     },
     {
-      "title": "清理同一附件",
-      "why": "把失败回滚与正常删除都关联到同一身份。",
+      "title": "用原身份执行 DEL 并读回",
+      "why": "失败回滚与正常删除都要找到原附件，再分别查接口和分配记录是否留下。",
       "command": "CNI_COMMAND=DEL CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_DELETE_CONFIG\"\n# 读取自有 IPAM 记录与接口，确认已释放",
       "output": "教学推演：同一附件 DEL 成功；再次 DEL 对已不存在的资源仍成功。netns 已消失时，IPAM 仍应按身份释放可释放记录。",
-      "explain": "同一 CNI_CONTAINERID/IFNAME 组合在未 DEL 前不应重复 ADD。DEL 需接受重复调用；插件应尽力回收已创建部分。失败时不通过删除整个共享 IPAM 目录来「重置」，而要核对配置、附件身份、残留接口与分配记录。",
+      "explain": "同一 CNI_CONTAINERID/IFNAME 在尚未 DEL 时不应重复 ADD。DEL 要接受重复调用，插件也应尽力回收已经创建的部分。如果删除失败，就核对配置、附件身份、残留接口和分配记录，不要删除整个共享 IPAM 目录来重置。",
       "focus": 2
     }
   ],
   "deep": [
     {
-      "title": "插件链是有顺序的协议",
-      "body": "CNI 规范 1.0.0 定义通过环境变量与 stdin JSON 调用插件、以 stdout JSON 返回结果和错误。多插件配置按顺序 ADD，后继接收 prevResult；删除按逆序处理以解除后加的修改。主插件也可委派 IPAM，containernetworking/plugins v1.5.1 的 bridge 与 host-local 源码分别显示链路配置和本地分配。规范版本、库发布版本和插件包版本不同，不能从一个 v1.x 字符串推断所有行为一致。"
+      "title": "插件链怎样传结果、按什么顺序退出",
+      "body": "CNI 规范 1.0.0 用环境变量和 stdin JSON 向插件传输入，用 stdout JSON 返回结果与错误。多插件配置依次执行 ADD，后继插件接收 prevResult，删除则按逆序解除后加的修改。主插件还可以委派 IPAM。containernetworking/plugins v1.5.1 的 bridge 和 host-local 源码分别展示链路配置与本地分配。规范版本、库版本、插件包版本是不同版本，不能看到一个 v1.x 就推定行为全部一致。"
     },
     {
-      "title": "部分失败需要分别核对",
-      "body": "一个 ADD 可能已拿到地址，却在创建 veth、配置路由或后续插件阶段失败。CNI 的回滚与运行时清理旨在解除已做修改，但进程中断、身份漂移和版本缺陷仍需观察。接口消失不证明地址已回收，IPAM 记录消失也不证明转发规则全无残留。由运行时保存的网络配置、附件 ID、IFNAME 与结果来定位；生产上手工再跑 CNI 会与管理器竞争，本课只给隔离阅读对照。"
+      "title": "接口和分配记录要分别验收",
+      "body": "一次 ADD 可能先获得地址，随后在创建 veth、配置路由或后续插件处失败。回滚和运行时清理会尝试解除已经完成的修改，但进程中断、身份漂移或版本缺陷仍需要检查。接口没了，不证明地址已经回收。IPAM 记录没了，也不证明转发规则没有残留。用运行时保存的网络配置、附件 ID、IFNAME 和结果关联这些对象。生产上手工再跑 CNI 会与管理器竞争，本课只提供隔离阅读对照。"
     }
   ],
   "quiz": {
-    "prompt": "ADD 返回错误，netns 随后被销毁，重试新 Pod 时提示地址池耗尽。哪组证据最能区分残留分配与真实占用？",
+    "prompt": "ADD 报错后 netns 被销毁，新 Pod 再试却提示地址池耗尽。要分清旧分配残留和地址确实在用，应查哪组材料？",
     "choices": [
-      "核对插件版本、CNI_PATH 与执行权限",
-      "核对分配记录、DEL 回执与活对象",
-      "核对 CIDR 掩码、网关与默认路由",
-      "核对 ADD 结果、接口地址与 Pod IP"
+      "插件版本、CNI_PATH 与执行权限",
+      "分配记录、DEL 回执与存活对象",
+      "CIDR 掩码、网关与默认路由",
+      "ADD 结果、接口地址与 Pod IP"
     ],
     "answer": 1,
-    "reason": "要区别残留记录与真实占用，需把分配、回收调用和存活对象按附件身份连接。版本/权限可解释调用失败，CIDR 可解释池容量，但都不能单独证明某个分配是否仍被占用。"
+    "reason": "把分配记录、DEL 调用回执与活对象按附件身份关联，才能判断某项地址仍在使用，还是只留下了记录。版本和权限有助于解释调用失败，CIDR 有助于判断池容量，但这些都不能单独证明一项分配的实际占用。"
   },
   "lab": {
-    "requires": "本课为 CNI 协议与 plugins v1.5.1 的阅读对照，未在主机运行插件。离线检查 result 中接口下标，并将 ADD/CHECK/DEL 的输入与源码对照。实际复现必须另有可丢弃 netns、独立 IPAM 数据目录、插件配置与资源所有权；条件不足即停止。",
+    "requires": "离线核对 result 的接口下标，再按 CNI 协议和 plugins v1.5.1 源码比较 ADD/CHECK/DEL 的输入。本课没有在主机执行插件。若另行复现，必须准备可丢弃 netns、独立 IPAM 数据目录和插件配置，明确资源所有权，条件不足就停止。",
     "commands": [
       "python3 - <<'PY'\nresult={'interfaces':[{'name':'host-a'},{'name':'eth0','sandbox':'teaching-netns'}], 'ips':[{'interface':1,'address':'192.0.2.10/24'}]}\nfor ip in result['ips']:\n i=ip['interface']; assert 0 <= i < len(result['interfaces'])\n print(ip['address'], 'belongs to', result['interfaces'][i]['name'])\nPY",
       "# 阅读所列 CNI SPEC 与 bridge、host-local 的 cmdAdd/cmdCheck/cmdDel，逐项对应输入、结果和回收。"
     ],
-    "expect": "离线输出地址归属 eth0；能解释同一附件的 ID/IFNAME、prevResult、逆序 DEL 与 IPAM 本地状态。",
-    "cleanup": "离线检查不创建资源。实际插件实验只能按同一配置与附件身份 DEL，确认接口、路由和自有分配记录消失；禁止清空共享 IPAM 目录。"
+    "expect": "离线程序输出地址属于 eth0。结合配置和源码，说明同一附件的 ID/IFNAME、prevResult、逆序 DEL 与 IPAM 本地记录各起什么作用。",
+    "cleanup": "离线检查不创建资源。实际插件实验要用同一配置和附件身份执行 DEL，再确认接口、路由和自有分配记录已经消失。不要清空共享 IPAM 目录。"
   },
   "source": {
     "kind": "教学推演",
-    "note": "全部终端与分配样例为教学推演；按 CNI spec 1.0.0、plugins v1.5.1 与 containerd v1.7.29 阅读。现有 Linux 实验只验证手工 veth/bridge，未运行 CNI 或 IPAM。",
+    "note": "终端和地址分配示例全部是教学推演，阅读版本为 CNI spec 1.0.0、plugins v1.5.1 与 containerd v1.7.29。已有 Linux 实验仅验证手工 veth/bridge，没有运行 CNI 或 IPAM。",
     "links": [
       {
         "title": "containernetworking/cni spec-v1.0.0: SPEC.md",
@@ -135,8 +135,8 @@
     "cni-fail"
   ],
   "contrast": {
-    "question": "接口消失，是否就证明地址已经回收？",
-    "fixed": "CNI 1.0.0、host-local v1.5.1。只看同一附件清理后的两个残留项，netns 可读，附件身份已核对，不推导其他转发规则。",
+    "question": "清理以后，接口和分配记录分别留下了吗？",
+    "fixed": "对照 CNI 1.0.0 和 host-local v1.5.1。清理后 netns 仍可读取，附件身份已核对。只检查同一附件的接口与地址记录，不据此推断其他转发规则。",
     "axes": [
       {
         "label": "附件接口",
@@ -155,32 +155,32 @@
     ],
     "cells": [
       {
-        "signal": "接口与分配记录均残留",
-        "why": "链路对象和本地地址账本是不同对象。两个都留下，不能把一次清理返回当作资源已回收。",
-        "check": "按网络名、附件身份和接口名关联接口与自有分配记录。"
+        "signal": "接口、分配记录都还在",
+        "why": "链路对象与本地地址记录分别需要回收。两项都残留时，一次清理调用返回不能证明资源已经释放。",
+        "check": "用网络名、附件身份和接口名，把接口与本次分配记录对应起来。"
       },
       {
-        "signal": "接口残留，分配记录已释放",
-        "why": "IPAM 回收不自动证明链路已移除。地址记录释放不能作为接口清理的替代证据。",
-        "check": "核对该附件接口的实际归属及对应地址记录，不查看无关分配。"
+        "signal": "地址记录已释放，接口仍在",
+        "why": "IPAM 回收完成，不能代替链路删除的证据。此时要继续确认接口本身有没有移除。",
+        "check": "核对该附件接口的实际归属及对应地址记录，只检查自有分配。"
       },
       {
-        "signal": "接口消失，地址记录仍占用",
-        "why": "链路删除与本地分配解除可在部分失败中不一致。接口不见不能排除地址池残留占用。",
-        "check": "将 DEL 回执、同一附件分配记录与活对象对应，区分残留和真实使用。"
+        "signal": "接口已消失，地址记录仍占用",
+        "why": "发生部分失败时，链路删除和本地分配释放可能没有一起完成。看不到接口，还排除不了地址池中的残留占用。",
+        "check": "将 DEL 回执和同一附件的分配记录关联到活对象，辨别残留与真实使用。"
       },
       {
-        "signal": "接口与分配记录均已清理",
-        "why": "这两个残留项已经回收，但没有覆盖插件链可能设置的全部路由或转发规则。",
-        "check": "复核同一身份的成员与分配记录，并按插件链范围另查其他自有资源。"
+        "signal": "接口和分配记录都已回收",
+        "why": "这两项清理已经完成，但检查范围没有包括插件链可能配置的全部路由和转发规则。",
+        "check": "复核同一身份的接口成员与分配记录，再按插件链的范围查其他自有资源。"
       }
     ],
     "cues": [
-      "调用对应哪个附件",
-      "链路由哪一层配置",
-      "分配记录存在哪里",
-      "句柄指向哪个空间",
-      "接口属于哪个附件"
+      "这次调用属于哪个附件",
+      "哪一层负责配置链路",
+      "地址分配记录保存在何处",
+      "netns 句柄现在指向哪里",
+      "接口怎样与附件身份对应"
     ]
   }
 }

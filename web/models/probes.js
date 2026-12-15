@@ -14,7 +14,7 @@ export function probesModel(input = {}) {
     gateFailures = 0,
     restarts = 0,
     bad = -1;
-  let last = '选择成功或失败，提交一次探测样本';
+  let last = '选一次成功或失败，看看这次探测怎样改变状态';
   const history = [];
   const reject = (i) => {
     if (bad < 0) bad = i;
@@ -38,7 +38,7 @@ export function probesModel(input = {}) {
       successes = 0;
       gateFailures = 0;
       restarts += 1;
-      last = '重启等待结束：新容器开始，探针计数清零';
+      last = '重启等待已结束，新容器开始运行，探针计数清零';
     } else if (op.startsWith('gate:')) {
       if (!running || !gated) {
         reject(i);
@@ -48,7 +48,7 @@ export function probesModel(input = {}) {
         started = true;
         gateFailures = 0;
         ready = p.probe === 'liveness';
-        last = 'startup 成功：解除门控，后续探针可以运行';
+        last = 'startup 已成功，后续探针可以开始运行';
       } else {
         gateFailures += 1;
         last = `startup 连续失败 ${gateFailures}/${p.failure}`;
@@ -111,7 +111,7 @@ export function probesLessonFrame(index, item) {
   const counts = [2, 1, 0, 2];
   const frames = counts.map((ready, i) => ({
     values: { probe: 'readiness', ops: i === 1 || i === 2 ? ['pass', 'fail', 'fail', 'fail'] : ['pass'] },
-    caption: `本步实测投影：两个后端就绪数 ${ready}/2。可调模型聚焦 web-a，合成采样次数不代表现场探针次数；图中按本步 EndpointSlice 与请求采样显示。`,
+    caption: `这一步实测查到，两个后端就绪数为 ${ready}/2。可调模型只看 web-a，合成采样次数不代表现场探针次数。图中显示的是这一步的 EndpointSlice 和请求采样。`,
     readouts: [
       r('pods', '两个容器', 'web-a / web-b：Running；restarts 0', 'green'),
       r('ready', 'EndpointSlice 就绪数', `${ready} / 2`, ready ? 'green' : 'amber'),
@@ -126,7 +126,7 @@ export function probesLessonFrame(index, item) {
   frames.push({
     values: { probe: 'liveness', failure: 1, policy: 'Always', ops: ['fail'] },
     caption:
-      '本步命令让 crash-demo 自行 exit 1，未配置 liveness 探针；聚焦退出后进入重启退避的教学分支。控件以 liveness 触发终止作机制对照，不将其当作命令执行原因。',
+      '本步命令让 crash-demo 自行 exit 1，未配置 liveness 探针。图中采用退出后进入重启退避的教学分支，控件用 liveness 触发终止来对照机制，这并非本步命令中的退出原因。',
     readouts: [
       r('cause', '本步退出原因', 'sleep 5 后 exit 1（自行退出）'),
       r('restart', 'restartPolicy / 重启次数', 'Always；restartCount 随时间递增', 'amber'),
@@ -209,7 +209,7 @@ export default {
   lessonFrame: probesLessonFrame,
   kind: 'probes',
   ids: ['probes'],
-  title: '探针、进程与访问资格',
+  title: '探针怎样影响进程和请求',
   defaults: () => ({ ...DEFAULT, ops: [] }),
   schema: () => ({
     probe: oneOf('readiness', 'liveness', 'startup'),
@@ -239,20 +239,20 @@ export default {
   op(op, p, m) {
     if (op === 'pop')
       return p.ops.length
-        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退一次采样' }
-        : { error: '尚无可回退的采样' };
+        ? { params: { ...p, ops: p.ops.slice(0, -1) }, text: '已回退到上一次采样' }
+        : { error: '还没有采样可回退' };
     if (!ACCEPT(op)) return null;
-    if (p.ops.length >= 24) return { error: '已记录 24 步，请回退或还原' };
+    if (p.ops.length >= 24) return { error: '已记满 24 步，先回退或还原再试' };
     const next = { ...p, ops: [...p.ops, op] },
       n = probesModel(next);
     return n.bad < 0
       ? { params: next, text: n.last }
       : {
           error: !m.running
-            ? '容器已终止；Always 可推进重启等待'
+            ? '容器已终止。如果设为 Always，可以继续推进重启等待'
             : m.gated
-              ? 'startup 尚未成功，请先推进启动探针'
-              : '当前阶段不能执行此操作',
+              ? 'startup 还没成功，先运行启动探针'
+              : '这一步还不能执行这个操作',
         };
   },
   render(R) {
@@ -282,7 +282,7 @@ export default {
         ),
         R.seg(
           'probe',
-          '探针类别（改配置开始新试验）',
+          '探针类别（更改会清空本轮已记录步骤）',
           ['readiness', 'liveness', 'startup'].map((v) => ({ v, t: v }))
         ),
         R.seg(
@@ -298,7 +298,7 @@ export default {
         ),
         R.seg(
           'startup',
-          '先由 startup 门控',
+          '先等 startup 成功',
           [
             { v: false, t: '关闭' },
             { v: true, t: '开启' },
@@ -331,7 +331,7 @@ export default {
         },
       ],
       boundary:
-        '单容器、单一被测探针；未配置 readiness 时启动完成即视为 Ready。每步为一次已完成采样，省略 initialDelay、周期、宽限期及端点传播延迟；Always 的退避结束需手动推进，Never 保持终止。直连假设运行中的进程始终响应；Service 采用默认就绪筛选。',
+        '这里只设一个容器和一种被测探针，没有配置 readiness 时，启动完成就视为 Ready。每步代表一次已完成的采样，省略 initialDelay、周期、宽限期与端点传播延迟。Always 需要手动推进到退避结束，Never 则保持终止。模型假设进程运行时始终响应直连，Service 按默认条件筛选就绪后端。',
     };
   },
 };

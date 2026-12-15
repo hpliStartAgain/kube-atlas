@@ -17,6 +17,7 @@ from functools import partial
 import hashlib
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 import json
+import re
 from pathlib import Path
 import signal
 import sys
@@ -40,6 +41,31 @@ STEP_MODELS = set((
     'veth-pair bridge-fdb pod-journey controllers scheduler probes etcd-watch service-path rollout'
 ).split())
 
+
+
+def navigate(page, name):
+    """Open the actual main navigation, including its compact menu."""
+    anchor = page.locator('#primary-navigation').get_by_role('link', name=name, exact=True)
+    if not anchor.is_visible():
+        page.locator('#mobile-nav-toggle').click()
+    anchor.click()
+
+
+def open_output(page):
+    raw = page.locator('.raw-output')
+    if raw.count() and raw.get_attribute('open') is None:
+        raw.locator('summary').click()
+
+
+def show_model(page):
+    canvas = page.locator('[data-focus-key="canvas-principle"]')
+    if canvas.count() and canvas.get_attribute('aria-pressed') != 'true':
+        expect(canvas).to_be_visible()
+        canvas.press("Enter")
+    graph = page.locator('.graph-details')
+    if graph.count() and graph.get_attribute('open') is None:
+        graph.locator('summary').click()
+    page.locator('.ka-model').wait_for(state='visible')
 
 def require(condition, message):
     if not condition:
@@ -160,14 +186,16 @@ class Journey:
 
     def incomplete(self):
         expect(self.page.locator('.completion')).to_have_count(0)
-        expect(self.page.locator('.page-heading .status')).not_to_have_text('✓ 已验证')
+        expect(self.page.locator('.page-heading .status')).not_to_have_text('已完成')
 
     def complete(self):
         expect(self.page.locator('.completion')).to_have_count(1)
-        expect(self.page.locator('.page-heading .status')).to_have_text('✓ 已验证')
+        expect(self.page.locator('.page-heading .status')).to_have_text('已完成')
 
     def output(self, text):
-        expect(self.page.locator('.terminal-result pre')).to_have_count(1)
+        open_output(self.page)
+        expect(self.page.locator('.terminal-result pre')).to_be_visible()
+        open_output(self.page)
         require(self.page.locator('.terminal-result pre').inner_text().replace('\r\n', '\n') == text.replace('\r\n', '\n'), 'Terminal result differs from published observation')
 
     def lesson(self, item):
@@ -182,8 +210,7 @@ class Journey:
             expect(page.locator('.action-body h2')).to_have_text(step['title'])
             if step.get('predict'):
                 def blocked():
-                    page.get_by_test_id('run-step').click()
-                    expect(page.locator('#notice')).to_contain_text('先给出预测')
+                    expect(page.get_by_test_id('run-step')).to_be_disabled()
                     self.incomplete()
                     require(page.locator('.step-explanation').count() == 0, 'Unanswered prediction yielded step explanation')
                 self.action(f'step {index + 1}: prediction required', blocked)
@@ -197,13 +224,14 @@ class Journey:
                 require(bool(frame.inner_text().strip()), 'Missing classroom observation context')
                 require(page.locator('.ka-model-svg:visible').count() == 1, 'No active scene for the executed step')
                 require(not page.locator('.mode-label.model-mode').count(), 'Step mistaken for a manual simulation')
-            expect(page.locator('.step-explanation')).to_be_visible()
+            page.locator('.step-explanation > summary').click()
+            expect(page.locator('.step-explanation > .prose > p')).to_have_text(re.split(r'\n\s*\n', step['explain']))
             self.incomplete()
         quiz = item['quiz']
         wrong = (quiz['answer'] + 1) % len(quiz['choices'])
         self.action('wrong transfer answer', lambda: self.button(quiz['choices'][wrong], page.locator('#quiz')).click())
         self.incomplete()
-        expect(page.locator('#quiz .feedback')).to_contain_text('再核对一次')
+        expect(page.locator('#quiz .feedback')).to_contain_text('再看看题目里的条件')
         self.action('correct transfer answer', lambda: self.button(quiz['choices'][quiz['answer']], page.locator('#quiz')).click())
         self.complete()
         self.results.append({'id': item['id'], 'group': item['group'], 'revision': item['revision'], 'status': 'pass', 'steps': len(item['steps']), 'predictions': sum(bool(s.get('predict')) for s in item['steps']), 'transfer': 'wrong rejected; correct completed'})
@@ -213,9 +241,10 @@ class Journey:
     def probe(self, item, probe_id, after=False):
         p = next(p for p in item['probes'] if p['id'] == probe_id)
         def run():
-            self.page.locator('#probe-select').select_option(probe_id)
+            self.page.locator(f'.probe-list [data-probe-id=\"{probe_id}\"]').click()
             self.page.get_by_test_id('run-probe').click()
             self.output(p['after' if after else 'before'])
+            expect(self.page.locator('.terminal-command')).to_have_text('$ ' + (p.get('afterCommand', p['command']) if after else p['command']))
         self.action(('verify ' if after else 'collect ') + probe_id, run)
 
     def choose(self, phase, index):
@@ -235,28 +264,28 @@ class Journey:
                 self.incomplete()
         hypothesis = next(i for i, x in enumerate(item['hypotheses']) if x['correct'])
         fix = next(i for i, x in enumerate(item['fixes']) if x['correct'])
-        self.choose('诊断', hypothesis)
+        self.choose('判断', hypothesis)
         self.choose('修复', fix)
-        expect(page.locator('.feedback')).to_contain_text('取证不足，处置未生效')
+        expect(page.locator('.feedback')).to_contain_text('关键检查还没齐，尚未改动')
         self.incomplete()
-        self.action('return to evidence', lambda: self.button('取证', page.locator('.stage-tabs')).click())
+        self.action('return to evidence', lambda: self.button('检查', page.locator('.stage-tabs')).click())
         self.probe(item, withheld)
-        expect(page.locator('.workbench-bottom')).to_contain_text(f'关键证据 {len(item["required"])} / {len(item["required"])}')
-        self.choose('诊断', hypothesis)
+        expect(page.locator('.workbench-bottom')).to_contain_text(f'关键检查 {len(item["required"])} / {len(item["required"])}')
+        self.choose('判断', hypothesis)
         self.choose('修复', fix)
-        expect(page.locator('.stage-tabs button.active')).to_have_text('验证')
-        expect(page.locator('.verification-status')).to_have_text(f'新的验证 0 / {len(item["verify"])}')
+        expect(page.locator('.stage-tabs button.active')).to_have_text('复查')
+        expect(page.locator('.verification-status')).to_contain_text(f'已复查 0 / {len(item["verify"])}')
         self.incomplete()
         for i, probe_id in enumerate(item['verify']):
             self.probe(item, probe_id, after=True)
-            expect(page.locator('.verification-status')).to_have_text(f'新的验证 {i + 1} / {len(item["verify"])}')
+            expect(page.locator('.verification-status')).to_contain_text(f'已复查 {i + 1} / {len(item["verify"])}')
             if i < len(item['verify']) - 1:
                 self.incomplete()
         self.complete()
-        self.action('read completed debrief', lambda: self.button('查看结案复盘 →').click())
+        self.action('read completed debrief', lambda: self.button('看复盘 →').click())
         expect(page.locator('.debrief')).to_have_attribute('open', '')
-        expect(page.locator('.debrief')).to_contain_text(item['debrief']['cause'])
-        self.action('return to completed scene', lambda: self.button('返回当前操作 →').click())
+        expect(page.locator('.debrief section').filter(has=page.get_by_role('heading', name='故障原因', exact=True)).locator('.prose > p')).to_have_text(re.split(r'\n\s*\n', item['debrief']['cause']))
+        self.action('return to completed scene', lambda: self.page.locator('[data-focus-key=reading-return]').click())
         self.complete()
         self.results.append({'id': item['id'], 'group': item['group'], 'revision': item['revision'], 'status': 'pass', 'required': item['required'], 'verify': item['verify'], 'missing_evidence_fix': 'rejected', 'fresh_verification': 'required'})
         write_json(self.out / 'items.json', self.results)
@@ -271,7 +300,7 @@ class Journey:
         for item in items:
             row = self.page.locator('.record-row').filter(has=self.page.get_by_role('heading', name=item['title'], exact=True))
             expect(row).to_have_count(1)
-            expect(row.locator('.status')).to_have_text('✓ 已验证')
+            expect(row.locator('.status')).to_have_text('已完成')
         return {'completed': len(items), 'practiced': len(items), 'attempts': len(items)}
 
     def export(self, name):
@@ -340,10 +369,10 @@ def execute(args, evidence):
             j.action('open empty profile at alternate path', lambda: j.open('#/records'))
             expect(restored.locator('.record-count b').nth(0)).to_have_text('0')
             expect(restored.locator('.record-row')).to_have_count(0)
-            j.action('open import', lambda: j.button('导入档案').click())
-            j.action('choose downloaded archive', lambda: restored.get_by_label('选择 JSON 档案', exact=True).set_input_files(str(archive_path)))
-            expect(restored.get_by_role('dialog')).to_contain_text('预检通过。')
-            expect(restored.get_by_role('dialog')).to_contain_text(f'本机已有 0 次尝试')
+            j.action('open import', lambda: j.button('导入记录').click())
+            j.action('choose downloaded archive', lambda: restored.get_by_label('选择 JSON 记录文件', exact=True).set_input_files(str(archive_path)))
+            expect(restored.get_by_role('dialog')).to_contain_text('文件检查通过。')
+            expect(restored.get_by_role('dialog')).to_contain_text(f'本机已有 0 次练习')
             expect(restored.locator('.record-row')).to_have_count(0)
             j.action('confirm archive restoration', lambda: j.button('确认恢复').click())
             expect(restored.locator('dialog')).to_have_count(0)
@@ -358,9 +387,9 @@ def execute(args, evidence):
                 j.complete()
                 j.action('reload alternate deep link', lambda: restored.reload(wait_until='load'))
                 j.complete()
-                j.action('read restored timeline', lambda: restored.get_by_role('tab', name='本次记录', exact=True).click())
+                j.action('read restored timeline', lambda: restored.get_by_role('tab', name='查看本次记录', exact=True).click())
                 expect(restored.locator('.timeline-event')).not_to_have_count(0)
-                expect(restored.locator('.timeline-heading .status')).to_have_text('✓ 已验证')
+                expect(restored.locator('.timeline-heading .status')).to_have_text('已完成')
             clean.close()
             require(not evidence['blocked_requests'], 'Application attempted external or write requests')
             require(not evidence['page_errors'], 'JavaScript page errors')

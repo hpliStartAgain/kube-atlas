@@ -1,6 +1,10 @@
-# Service 选择条件改变时，端点和请求如何变化
+<a id="service-选择条件改变时端点和请求如何变化"></a>
 
-Pod 全部 Ready，Service 为什么仍然失败？
+# 两个 Pod 都 Ready，再看 Service 选中了谁
+
+后端仍在运行时，改变 Service selector 会怎样影响端点与同一客户端的请求？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/k8s-service-selector/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点测试集群
 
@@ -14,7 +18,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -77,7 +81,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 }
 ```
 
-健康基线：app=web 匹配两个后端，targetPort=8080，请求返回正文。
+先留住健康基线：selector 为 app=web，targetPort 为 8080，两个 webPods 都是 Running、ready=true、restarts=0。slices 中两个目标也都 ready=true。最后单独读 request 的 rc=0 和 atlas-web-a，确认本次通过 Service 收到了预期正文，direct 则记录两条直连结果。
 
 </details>
 
@@ -92,7 +96,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -140,7 +144,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 }
 ```
 
-仅 selector 改为 app=api。Pod 仍 Ready，直连返回各自正文；端点归零且 Service 请求失败，rc=1。
+本步只把 selector 改为 app=api。先对照 webPods，两个后端仍 Ready 且没有重启，direct 也仍能取到各自正文。再看 slices 的空 endpoints、selected=0 和 available=0，Service 请求此时 rc=1、正文为空。这些读数把未选中后端与后端退出区分开，EndpointSlice 本身不是转发请求的设备。
 
 </details>
 
@@ -155,7 +159,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -218,7 +222,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 }
 ```
 
-修回 app=web 后重新采证：两个 Ready 端点恢复，Service 再次返回正文。
+把 selector 改回 app=web 后重新读取配置、Pod、端点和请求。两个 Ready 端点恢复，request 的 rc 再次为 0，正文为 atlas-web-a。恢复判断依赖新的端点与请求读数，不能只看 patch 是否成功。
 
 </details>
 
@@ -229,7 +233,7 @@ lab.py: cleanup() → get namespace --ignore-not-found
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 {
@@ -239,25 +243,25 @@ lab.py: cleanup() → get namespace --ignore-not-found
 }
 ```
 
-核对 Namespace 与对象 UID 后精确清理；再次查询为空。
+清理前先核对本次 Namespace 与对象 UID，再精确删除。namespaceRemaining、podsRemaining、servicesRemaining 都为 0，是删除后再次查询的结果。节点侧 task、cgroup 与 CRI 元数据另有后续只读复核。
 
 </details>
 
 ## 适用边界
 
-2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。
+这些字段节选自 2026-12-15 的现场实测 JSON，真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略。命令用 $NS 和教学变量展示，省略了显式 context、kubeconfig 及 resourceVersion 保护。复现须使用完整 lab.py，不能把节选当作执行脚本。浏览器修改参数后生成的输出属于教学模拟。
 
 ## 清理回读
 
-本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均确认归零；后续只读复核中本次全部尝试的 CRI sandbox/container 元数据也归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务 active。
+本次 Namespace、Pod、Service、自有 containerd task 和 cgroup 均已确认归零。后续只读复核另确认本次全部尝试的 CRI sandbox/container 元数据归零。节点 Ready=True，Memory/Disk/PID Pressure=False，既有服务为 active。
 
 [复现包的前提、预检、执行与清理](../../labs/kubernetes/README.md)
 
 ## 关联阅读
 
-- [service-selector](service-selector.md)
-- [service-path](service-path.md)
-- [controllers](controllers.md)
+- [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md)
+- [沿 Service 查一次连接失败](service-path.md)
+- [ReplicaSet 怎样处理副本变化](controllers.md)
 
 ---
 

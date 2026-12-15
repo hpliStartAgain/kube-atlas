@@ -1,28 +1,20 @@
-# 两个进程究竟共享什么？
+<a id="两个进程究竟共享什么"></a>
 
-从 Namespace 句柄、NSpid、PPid 与 UID 数值开始，分清视图、身份、资源限额和对象生命周期。
+# 先查两个进程共享哪些 Namespace
 
-从进程到文件系统 · 第 1 项 · 预计 25 分钟 · 内容修订 1
-
-[在线练习](https://hplistartagain.github.io/kube-atlas/#/learn/ns-handles) · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
-## 系统对象与关系
-
-| 对象 | 观察线索 |
-| --- | --- |
-| 普通进程 | 在哪个空间采样 |
-| Namespace 句柄 | 比较哪类句柄 |
-| 容器进程 | 对应哪个实际任务 |
-| UID 映射 | 映射到哪个外层身份 |
-| 资源层级 | 使用哪条资源路径 |
+逐类比较容器进程和宿主进程的 Namespace 句柄。NSpid、UID 映射与 cgroup 路径各回答一个问题，把它们放在一起核对隔离范围。
 
 ## 本课问题
 
-容器进程与宿主机的 user 和 cgroup 句柄相同，还算隔离吗？
+user 和 cgroup 句柄相同，能说明容器与宿主机没有隔离吗？
 
-## 步骤 1：枚举自身句柄
+[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/ns-handles) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-先确定系统实际暴露的类型，不预设固定数目。
+<a id="步骤-1枚举自身句柄"></a>
+
+## 步骤 1：列出当前系统的句柄
+
+先看这台内核提供哪些入口，再比较进程，避免把历史系统的类型数当成固定规则。
 
 ### 操作
 
@@ -32,30 +24,32 @@ ls -l /proc/$$/ns/
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 历史 4.9 样本：cgroup、ipc、mnt、net、pid、user、uts 共 7 类
 各链接形如 pid:[<namespace-inode>]
 ```
 
-原笔记 7 类句柄已去掉 inode 和文件时间。新系统可能另有 time、time\_for\_children、pid\_for\_children 等入口；句柄文件数不等于 Namespace 类型数。Time Namespace 自 Linux 5.6 引入，配置和权限仍需检查。
+Linux 4.9 样本列出了 cgroup、ipc、mnt、net、pid、user、uts 共 7 类，链接中的 inode 和文件时间未在节选中展开。这个列表描述的是采样内核，换一台机器时要重新核对它实际提供的入口。
 
-证据说明：原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。
+证据说明：2026-12-14，Linux 4.9 句柄枚举实录，节选不展示 inode 与文件时间。
 
 </details>
 
-## 步骤 2：按类型比较两个进程
+<a id="步骤-2按类型比较两个进程"></a>
 
-用相等关系替代「容器全都不同」的猜测。
+## 步骤 2：逐类比较两个进程
+
+看见一个容器进程后，先逐类判定它与当前进程是否共享对象，再讨论隔离了什么。
 
 ### 先预测
 
-同一主机同时采样，A、B 的 user 句柄相同；只读到 A 的 Uid 四个值均为 999。哪项已得到证据支持？
+同一主机上同时读取 A、B，二者的 user 句柄相同。目前只读到 A 的 Uid 四个值都是 999，B 的 status 还没读。现在能确认哪一项？
 
-1. UID 映射相同
-2. 有效 UID 相同
-3. 资源组与内存上限相同
+1. 两进程共享 UID 映射
+2. 两进程的有效 UID 相同
+3. 两进程的资源组和内存上限相同
 
 ### 操作
 
@@ -65,7 +59,7 @@ for n in cgroup ipc mnt net pid user uts; do readlink "/proc/$$/ns/$n"; readlink
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 历史对照（伪名化）
@@ -73,19 +67,23 @@ ipc/mnt/net/pid/uts: different
 user/cgroup: same
 ```
 
-比较必须在同一主机、同一类型和有效进程上进行；拒绝访问不能记成不同。五种视图隔离不要求其余两种都隔离。cgroup Namespace 改变路径呈现，资源控制仍由实际层级和控制器决定。
+ipc/mnt/net/pid/uts 的标识不同，user/cgroup 相同。这五类空间各自独立，不要求 user 与 cgroup 也必须不同。比较要在同一主机上针对同一类型，并确认进程仍然有效。读取被拒绝时，记录拒绝结果，不把它记成标识不同。
+
+cgroup Namespace 改变路径的呈现，资源控制仍要看实际层级与控制器。
 
 答案：第 1 项。
 
-同一类型的 user 句柄判等支持共享 User Namespace，因此共享其 UID 映射。有效 UID 属于各进程凭据，仍需读取 B 的 status；同一 User Namespace 内可以运行不同 UID。资源组归属和内存上限需要分别读取 cgroup 路径与控制文件，不能从 user 句柄推出。
+同类型的 user 句柄相同，支持两进程共享 User Namespace，也就共享这个空间的 UID 映射。有效 UID 属于各进程的凭据，同一 User Namespace 内可以有不同 UID，需要继续读 B 的 status。资源组与内存上限还要分别查 cgroup 路径和控制文件，user 句柄不能回答这两个问题。
 
-证据说明：原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。
+证据说明：同次 Linux 4.9 实录中的容器与宿主句柄对照。
 
 </details>
 
-## 步骤 3：对照身份与父进程
+<a id="步骤-3对照身份与父进程"></a>
 
-把容器内 PID 1 与外层任务连到同一个对象。
+## 步骤 3：把内外两层 PID 对起来
+
+句柄给出共享关系，接着读 status，把容器里的 PID 1 与外层实际任务对应起来。
 
 ### 操作
 
@@ -94,7 +92,7 @@ grep -E '^(Name|Uid|Gid|Pid|PPid|NSpid):' "/proc/$P/status"
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 Name: lab-worker
@@ -105,15 +103,19 @@ Gid: 999 999 999 999
 NSpid: <outer-pid> 1
 ```
 
-名称和 PID 已替换；保留 UID 与两级编号的关系。宿主用户名来自宿主自己的账号表，不能证明容器使用同名账号。父进程是 shim 仅支持这个样本的进程关系；确认 shim 职责需要运行时版本和生命周期证据。
+看 NSpid 的两个值：同一个任务在外层用 &lt;outer-pid&gt; 编号，在子空间内是 1。Uid 和 Gid 的四个值均保留为 999，名称和 PID 已替换。
 
-证据说明：原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。
+宿主机把数字解析成什么用户名，取决于宿主自己的账号表，不能据此断言容器里存在同名账号。PPid 指向 shim 只证明这个样本的父子关系。要解释 shim 做了哪些工作，还需要运行时版本与生命周期证据。
+
+证据说明：同次实录的目标进程 status，保留 UID/GID 与两层 PID 关系。
 
 </details>
 
-## 步骤 4：只改变 UTS 做单变量对照
+<a id="步骤-4只改变-uts-做单变量对照"></a>
 
-检查改主机名是否同时改变 PID、Mount 或 Network。
+## 步骤 4：单独改变一次 UTS
+
+把主机名的变化与其他视图分开看，检查 UTS 的影响范围。
 
 ### 操作
 
@@ -124,7 +126,7 @@ hostname
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 inside=atlas-uts
@@ -132,15 +134,19 @@ outside=<unchanged-hostname>
 UTS changed；PID/Mount unchanged
 ```
 
-旧笔记只修改 UTS，外层主机名不变。UTS 不管理 IP、路由或 DNS 记录；更改 hostname 不能验证网络隔离。复现前需要可丢弃环境，权限拒绝时直接停止，不向现用主机增加能力。
+子空间显示 atlas-uts，外层 hostname 保持不变，PID 与 Mount 也未改变。UTS 不管理 IP、路由或 DNS 记录，主机名变化没有验证网络隔离。
 
-证据说明：原笔记实录，2026-12-14（Namespace 实验期为 2026-12-11 至 2026-12-14）；RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径、Namespace 标识用中性伪名或相等关系替换；本轮未重跑此步骤。
+这条命令用于历史回放。文末练习采用不写主机名的探针。若另行复现，先准备可丢弃环境，权限被拒绝就停止，不给现用主机增加能力。
+
+证据说明：2026-12-14 的 UTS 单变量对照，仅回放这次主机名变化。
 
 </details>
 
-## 步骤 5：读取映射和资源路径
+<a id="步骤-5读取映射和资源路径"></a>
 
-为同一句「容器 root」补齐映射和限额两个维度。
+## 步骤 5：再读 UID 映射和资源路径
+
+同样是 UID 0，外层身份和资源限额可能不同。句柄看完后，用映射与资源路径继续核对。
 
 ### 操作
 
@@ -151,7 +157,7 @@ cat /proc/self/cgroup
 ```
 
 <details>
-<summary>展开观察、解释与预测答案</summary>
+<summary>看输出与解释</summary>
 
 ```text
 教学示例：UID 映射可为 0 100000 65536
@@ -159,40 +165,74 @@ v1 行形如 2:cpu,cpuacct:/atlas-demo
 v2 行形如 0::/atlas-demo
 ```
 
-映射示例未实测。UID 0 可以映射到外层非 0 UID，但这不能证明所有 Namespace、挂载或权限边界都合适。v1 多树与 v2 统一树按实际挂载识别，资源路径短也可能是 cgroup Namespace 虚拟化后的结果。
+这里的 0 100000 65536 是未实测的 UID 映射示例。空间内的 UID 0 可以映射到外层非 0 UID，但还不能由此断言其他 Namespace、挂载和权限边界都合适。
 
-证据说明：教学模拟；为解释输入与结果构造的示例，未作为现场采样。
+资源路径也要结合挂载来看。v1 使用多树，v2 使用统一树，不能只按行的长短判断。cgroup Namespace 虚拟化后，呈现的路径也可能变短。
+
+证据说明：教学示例，用于说明 UID 映射与 v1/v2 路径格式。
 
 </details>
 
 ## 原理深读
 
-### 句柄对应对象，打开句柄也是引用
+<details>
+<summary>沿着观察继续读</summary>
 
-/proc/PID/ns 下的链接指向 nsfs Namespace 对象。对同类型链接解引用后的设备号和 inode 进行比较，可确认是否为同一对象；实际诊断还需处理 PID 重用和采样期间退出。内核 nsproxy 聚合部分 Namespace 引用，User Namespace 由凭据相关结构关联，PID 归属另有编号对象，不能把所有类型都想成一个统一容器字段。
+<a id="句柄对应对象打开句柄也是引用"></a>
 
-打开 Namespace 文件描述符或保留相应 bind mount 可以延长对象生命周期；对象仍存在不等于里面仍有活进程。反例是已经退出的网络空间仍被句柄持有。日常诊断先查进程和句柄归属，再决定是活动工作负载还是残留引用，不删除来源不明的持久句柄。
+### 句柄留住了对象，不一定留住进程
 
-### 八种边界各自回答一个问题
+/proc/PID/ns 下的链接指向 nsfs Namespace 对象。要确认两个进程是否共享对象，可以解引用同类型链接，比较设备号和 inode。采样时还要确认任务没有退出，也没有发生 PID 重用，否则两次读取可能已经指向不同任务。
 
-PID 隔离编号；UTS 隔离主机名与 NIS 域名；IPC 隔离 System V IPC 与 POSIX 消息队列；Mount 隔离挂载列表；Network 隔离接口、协议栈和端口；User 管理 UID/GID 映射及能力作用域；Cgroup 隔离层级根视图；Time 虚拟化部分时钟偏移。Time 不负责让每个容器拥有任意独立的墙钟。
+内核并没有一个囊括所有类型的统一容器字段。nsproxy 聚合部分 Namespace 引用，User Namespace 通过凭据相关结构关联，PID 归属还涉及独立的编号对象。读某一种句柄，只能回答这种对象是否相同。
 
-这些视图并不提供 CPU、内存或任务数上限。反例是 user/cgroup 句柄相同的旧容器仍可能加入独立资源组，而 UTS 独立的进程仍能耗尽共享 CPU。转向排障时，把「共享哪一个对象」「以什么凭据访问」「被哪个祖先资源组约束」作为三组问题。
+打开 Namespace 文件描述符，或保留相应 bind mount，会延长对象的生命周期。对象存在不等于里面还有活进程：网络空间内的任务已经退出，空间仍可能被句柄持有。诊断时先核对进程和句柄的归属，再区分活动工作负载与残留引用。来源不明的持久句柄不要直接删除。
+
+<a id="八种边界各自回答一个问题"></a>
+
+### 视图、凭据和资源限额要分别查
+
+PID 隔离进程编号，UTS 隔离主机名与 NIS 域名。IPC 管理 System V IPC 与 POSIX 消息队列的视图，Mount 管理挂载列表，Network 管理接口、协议栈和端口。User 管理 UID/GID 映射与能力的作用域，Cgroup 改变层级根的视图，Time 虚拟化部分时钟偏移。Time 并不让每个容器拥有任意独立的墙钟。
+
+这些视图本身不提供 CPU、内存或任务数上限。旧容器即使与宿主共享 user/cgroup 句柄，也仍可能加入独立资源组。另一个反例是 UTS 已独立的进程，它仍能耗尽共享 CPU。
+
+带到排障现场时，分三次问：进程共享哪个对象，以什么凭据访问，又受哪个祖先资源组约束。每个问题都需要自己的证据。
+
+不同版本的入口还会有差异。新系统可能出现 time、time\_for\_children、pid\_for\_children 等文件，句柄文件数不等于 Namespace 类型数。Time Namespace 自 Linux 5.6 引入，是否可用还要核对内核配置与权限。
+
+</details>
+
+<details>
+<summary>看系统对象与关系</summary>
+
+## 系统对象与关系
+
+| 对象 | 观察线索 |
+| --- | --- |
+| 普通进程 | UID 在哪个空间读取 |
+| Namespace 句柄 | 句柄是否属于同一类型 |
+| 容器进程 | 采到的是哪个实际任务 |
+| UID 映射 | UID 映射到外层是多少 |
+| 资源层级 | 资源控制路径是哪一条 |
+
+</details>
 
 ## 迁移练习
 
-同一 Pod 的两个容器 net 句柄相同、pid 句柄不同。要区分「按配置保留独立 PID 空间」与「采样时对应错了任务」，先取哪组证据？
+换一个场景，再用刚才的机制判断一次。
 
-1. 容器内 hosts 与监听端口
+同一 Pod 的两个容器，net 句柄相同、pid 句柄不同。可能是配置要求独立 PID 空间，也可能采样对应错了任务。先取哪组证据区分？
+
+1. 容器的 hosts 内容与监听端口
 2. 容器的数字身份与网络统计
-3. Pod 进程共享配置与容器到任务的映射
+3. Pod 的进程共享配置与容器到任务的映射
 
 <details>
-<summary>展开迁移题答案</summary>
+<summary>看答案与理由</summary>
 
 答案：第 3 项。
 
-shareProcessNamespace 等配置给出期望关系，运行时容器到当前宿主 PID 的映射、启动时间和句柄给出实际关系，二者合起来能检验这两个候选。hosts 和监听端口有助于解释网络使用方式，却不能确认采样 PID 是否对应当前容器；UID/GID 与流量统计同样不标识 PID Namespace。若任务映射正确而配置与句柄矛盾，再查运行时创建过程。
+先用 shareProcessNamespace 等配置确定期望关系，再用运行时映射确认容器对应的当前宿主 PID、启动时间与句柄，才能区分配置结果和采样错误。hosts、监听端口能解释网络使用方式，却不能证明采到的 PID 属于当前容器。UID/GID 与流量统计也不能标识 PID Namespace。任务映射正确而配置与句柄仍矛盾时，再追查运行时创建过程。
 
 </details>
 
@@ -201,22 +241,22 @@ shareProcessNamespace 等配置给出期望关系，运行时容器到当前宿�
 <details>
 <summary>展开四种组合与验证方法（教学推演）</summary>
 
-同样显示 UID 0，能推断相同的外层身份吗？
+两个进程都显示 UID 0，外层身份也一定相同吗？
 
-Linux，以初始 User Namespace 为外层基准。UID 在目标所属空间中读取。句柄已按同类型判等，未提供映射及能力集。
+以 Linux 初始 User Namespace 作为外层基准，在目标所属空间读取 UID。同类型句柄已完成判等，尚未提供 UID 映射与能力集。
 
 | 组别 | User Namespace | 空间内有效 UID | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 共享初始空间 | 0 | 初始空间中的 UID 0 | 共享初始 User Namespace，数值 0 使用同一映射。它没有同时证明能力集、挂载和资源限制相同。 | 读目标有效 UID、user 句柄与能力集，再分别核对资源组归属。 |
-| B | 共享初始空间 | 999 | 初始空间中的 UID 999 | 共享映射不要求两个任务使用相同凭据。999 仍可与其他进程的 UID 不同，也不能据此推导资源限额。 | 对照两进程有效 UID 与 user 句柄，另读各自资源控制路径。 |
-| C | 独立子空间 | 0 | 子空间 UID 0，外层身份待查 | 子空间中的 0 需经 UID 映射转换，不能仅凭该数字认定外层也为 0。能力还具有空间作用域。 | 沿目标 UID 映射核对到初始空间，并查看目标资源由哪个 User 空间管理。 |
-| D | 独立子空间 | 999 | 子空间 UID 999，外层身份待查 | 999 也是子空间编号。外层数值仍取决于映射。与共享空间中同为 999 的任务，未必对应同一外层身份。 | 读取目标映射及外层观察到的凭据，核对采样是否属于同一存活任务。 |
+| A | 共享初始空间 | 0 | 初始空间里的 UID 0 | 共享初始 User Namespace 时，0 使用同一套映射。这个读数还没有说明两者的能力集、挂载与资源限制是否相同。 | 读取目标有效 UID、user 句柄和能力集，再检查各自的资源组归属。 |
+| B | 共享初始空间 | 999 | 初始空间里的 UID 999 | 共享映射不等于共享凭据。一个任务使用 999，另一个任务仍可使用其他 UID，资源限额也不能由这个数推出。 | 比较两进程的有效 UID 与 user 句柄，另读各自的资源控制路径。 |
+| C | 独立子空间 | 0 | 子空间里的 UID 0，需查外层映射 | 子空间的 0 需要经过 UID 映射，不能直接当作外层的 0。能力同样有空间作用域。 | 沿目标 UID 映射核对到初始空间，并查清目标资源由哪个 User 空间管理。 |
+| D | 独立子空间 | 999 | 子空间里的 UID 999，需查外层映射 | 这里的 999 是子空间编号，外层数值取决于映射。它与共享空间中同为 999 的任务，未必是同一外层身份。 | 读取目标映射和外层观察到的凭据，并确认采样对应同一个存活任务。 |
 
 </details>
 
 ## 独立复现与预检
 
-普通 Linux 终端、procfs、Python 3；只创建自己的一次短子进程。读取受限或 procfs 不存在时停止。
+在普通 Linux 终端运行，需要 procfs 和 Python 3。探针只创建自己的一次短子进程。procfs 不存在或读取受限时就停止。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -237,20 +277,26 @@ cat /proc/self/uid_map
 cat /proc/self/cgroup
 ```
 
-预期与验证：普通 fork/exec 子进程通常继承父进程的 Namespace，相等关系应能复核；这只验证继承，不创建容器。历史五异两同是另一组配置。
+预期与验证：普通 fork/exec 子进程通常继承父进程的 Namespace，可以用打印的相等关系核对。这个练习只检查继承，没有创建容器。课中的容器句柄对照使用另一组配置。
+
 
 ## 清理
 
-子进程在 finally 中终止并 wait，未创建挂载或文件；权限不足时保留错误，不检查他人进程。
+finally 会终止本次子进程并 wait，没有创建挂载或文件。若权限不足，保留错误，不改为检查他人的进程。
 
 ## 关联实测
 
-- [PID 1 与 procfs 的两个视图](observation-linux-pid-proc.md)：本轮验证 PID 与 procfs 的可见视图；没有测试 PID 1 信号处理、孤儿回收或退出后的 ENOMEM。Namespace inode 与真实宿主 PID 仅保留相等关系。
-- [一个进程的线程数怎样进入 pids 计数](observation-linux-pids-count.md)：本例为 cgroup v2 的普通 domain 叶组，一个进程及 3 个等待线程。pids.current 具有子树语义，本例没有更深子组。没有制造耗尽、EAGAIN 或线程竞争；数值比较来自握手阶段的组外快照。
+- [进程成了 PID 1，/proc 变了吗](observation-linux-pid-proc.md)：本次只比较 PID 编号与 procfs 视图。PID 1 的信号处理、孤儿回收和退出后的 ENOMEM 都未测试。公开文件不保留 Namespace inode 或真实宿主 PID，只保留相等关系。
+- [只有一个进程，pids.current 在数什么](observation-linux-pids-count.md)：本例使用 cgroup v2 普通 domain 叶组，只包含一个进程及 3 个等待线程。pids.current 包含后代组任务，本例没有更深子组。读数来自固定握手阶段的组外快照，未制造耗尽、EAGAIN 或线程竞争。
 
 ## 来源
 
-笔记实测：2026-12-11 至 2026-12-14 的句柄、身份和 UTS 历史观察经伪名化改编。User 映射和 v2 路径是教学示例。
+<details>
+<summary>看来源、版本与改编范围</summary>
+
+笔记实测：句柄、身份与 UTS 观察取自 2026-12-14 实录，实验期为 2026-12-11 至 2026-12-14，完整版本见实测环境。上述历史步骤未在 2026-12-15 重新采样。公开文本保留数值，进程、路径与 Namespace 标识采用中性名称或相等关系。User 映射及 v2 路径是教学示例。
+
+内容修订：1。
 
 事实日期：2026-12-14
 
@@ -260,11 +306,15 @@ cat /proc/self/cgroup
 - [User Namespace 与 UID 映射](<https://man7.org/linux/man-pages/man7/user_namespaces.7.html>)
 - [Time Namespace 的时钟范围](<https://man7.org/linux/man-pages/man7/time_namespaces.7.html>)
 
+</details>
+
 ## 关联课程与演练
 
-- [pid-proc](pid-proc.md)
-- [capabilities](capabilities.md)
-- [cpu-quota](cpu-quota.md)
+- [PID 是 1，进程列表却像在宿主机](pid-proc.md)
+- [能力集和 Seccomp，分别怎样核对？](capabilities.md)
+- [机器有空闲 CPU，任务却在等配额](cpu-quota.md)
+
+下一篇：[PID 是 1，进程列表却像在宿主机](pid-proc.md)
 
 ---
 

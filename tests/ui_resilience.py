@@ -4,8 +4,79 @@
 import argparse
 import json
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
+
+
+from journeys import navigate, open_output, show_model
+
+
+def archive_rejections(browser, url, out):
+    ctx = browser.new_context(accept_downloads=True)
+    page = ctx.new_page()
+    page.set_default_timeout(6000)
+    page.goto(url)
+    page.wait_for_load_state('networkidle')
+    page.get_by_test_id('run-probe').click()
+    navigate(page, '学习记录')
+    page.locator('#theme-toggle').click()
+    expect(page.locator('html')).to_have_attribute('data-theme','light')
+    key=page.evaluate("'kube-atlas:v1:'+new URL('.',location.href).pathname")
+    before=page.evaluate('k=>localStorage.getItem(k)',key)
+    base=json.loads(before)
+    variants=[]
+    def changed(name, edit, message):
+        data=json.loads(json.dumps(base));edit(data)
+        variants.append((name,json.dumps(data).encode(),message))
+    changed('version',lambda d:d.update(version=999),'文件格式或版本与本站不兼容。本机记录没有改动。')
+    changed('top-field',lambda d:d.update(unrecognized=True),'文件格式或版本与本站不兼容。本机记录没有改动。')
+    changed('unknown-id',lambda d:d['attempts'][0].update(itemId='unknown-item'),'文件含有本站没有的课程或演练。')
+    changed('revision',lambda d:d['attempts'][0].update(revision=999),'这份记录使用了不同的课程修订，暂时无法恢复。')
+    changed('attempt-field',lambda d:d['attempts'][0].update(unrecognized=True),'这次练习的字段不完整，或含有本版不认识的字段。')
+    changed('unknown-event',lambda d:d['attempts'][0]['events'][0].update(type='unrecognized'),'文件含有本版不认识的操作：')
+    changed('event-order',lambda d:d['attempts'][0]['events'][0].update(seq=999),'操作顺序或时间不正确，无法恢复这份记录。')
+    changed('notes-limit',lambda d:d['attempts'][0].update(notes='x'*12001),'记录中的时间或笔记格式不正确。')
+    changed('attempts-limit',lambda d:d.update(attempts=d['attempts']*301),'文件结构不正确，或练习次数超过 300。')
+    changed('active-reference',lambda d:d['active'].update({'service-selector':'missing-attempt'}),'文件指定的当前练习不存在。')
+    variants += [('malformed',b'{','文件不是有效的 JSON。本机记录没有改动。'),
+                 ('bytes-limit',b' '*(2*1024*1024+1),'文件超过 2 MiB，没有读取。本机记录没有改动。')]
+    checked=[]
+    for name,body,message in variants:
+        page.get_by_role('button',name='导入记录',exact=True).click()
+        dialog=page.get_by_role('dialog')
+        dialog.locator('input[type=file]').set_input_files({'name':name+'.json','mimeType':'application/json','buffer':body})
+        expect(dialog).to_contain_text(message)
+        assert not dialog.locator('.import-summary').count()
+        dialog.get_by_role('button',name='确认恢复',exact=True).click()
+        expect(dialog).to_contain_text('先选择一个检查通过的记录文件。')
+        assert page.evaluate('k=>localStorage.getItem(k)',key)==before
+        dialog.get_by_role('button',name='关闭',exact=True).click()
+        checked.append(name)
+    incoming=json.loads(json.dumps(base));incoming['attempts'][0]['notes']='same attempt, different note'
+    page.get_by_role('button',name='导入记录',exact=True).click()
+    dialog=page.get_by_role('dialog')
+    dialog.locator('input[type=file]').set_input_files({'name':'conflict.json','mimeType':'application/json','buffer':json.dumps(incoming).encode()})
+    expect(dialog).to_contain_text('文件检查通过。')
+    dialog.get_by_role('button',name='确认恢复',exact=True).click()
+    expect(dialog).to_contain_text('同一次练习在文件和本机有不同内容，无法合并。')
+    assert page.evaluate('k=>localStorage.getItem(k)',key)==before
+    dialog.get_by_role('combobox',name='恢复策略').select_option('replace')
+    dialog.get_by_role('button',name='确认恢复',exact=True).click()
+    expect(page.locator('dialog')).to_have_count(0)
+    restored=page.evaluate('k=>JSON.parse(localStorage.getItem(k))',key)
+    assert restored['attempts']==incoming['attempts'] and restored['active']==incoming['active']
+    expect(page.locator('html')).to_have_attribute('data-theme','light')
+    with page.expect_download() as pending:
+        page.get_by_role('button',name='导出 JSON',exact=True).click()
+    target=out/'after-explicit-replace.json';pending.value.save_as(str(target))
+    assert set(json.loads(target.read_text()))=={'format','version','exportedAt','attempts','active','lastRoute'}
+    page.get_by_role('button',name='清理本站此路径的记录',exact=True).click()
+    page.get_by_role('button',name='确认清理',exact=True).click()
+    expect(page.locator('dialog')).to_have_count(0)
+    expect(page.locator('html')).to_have_attribute('data-theme','light')
+    assert not page.evaluate('k=>JSON.parse(localStorage.getItem(k)).attempts',key)
+    (out/'archive-rejections.json').write_text(json.dumps({'rejected':checked,'merge_conflict':'preserved','explicit_replace':'pass','theme_after_replace_and_clear':'light'},indent=2))
+    ctx.close()
 
 def run():
     parser = argparse.ArgumentParser()
@@ -23,7 +94,7 @@ def run():
             page.wait_for_load_state('networkidle')
 
         def export(page, name):
-            page.get_by_role('link', name='学习记录', exact=True).click()
+            navigate(page, '学习记录')
             page.get_by_role('button', name='导出 JSON', exact=True).wait_for()
             with page.expect_download() as result:
                 page.get_by_role('button', name='导出 JSON', exact=True).click()
@@ -38,6 +109,7 @@ def run():
                 script += "Storage.prototype.getItem=function(){throw new DOMException('test','SecurityError')};"
             ctx.add_init_script(script)
             page = ctx.new_page()
+            page.set_default_timeout(6000)
             ready(page)
             page.get_by_test_id('run-probe').click()
             assert not page.locator('#storage-warning').is_hidden()
@@ -51,29 +123,30 @@ def run():
           if(!sessionStorage.getItem('seeded')){localStorage.setItem(k,'{"version":999}');sessionStorage.setItem('seeded','1');}
           localStorage.setItem('unrelated-site:sentinel','protected');localStorage.setItem('kube-atlas:v1:/other/','other-path');""")
         page = ctx.new_page()
+        page.set_default_timeout(6000)
         ready(page)
         key = page.evaluate("'kube-atlas:v1:'+new URL('.',location.href).pathname")
         page.get_by_test_id('run-probe').click()
         assert page.evaluate('k=>localStorage.getItem(k)', key) == '{"version":999}'
         data = export(page, 'preserved-new-memory.json')
-        page.get_by_role('button', name='下载保留的原档', exact=True).wait_for()
+        page.get_by_role('button', name='下载原文件', exact=True).wait_for()
         with page.expect_download() as result:
-            page.get_by_role('button', name='下载保留的原档', exact=True).click()
+            page.get_by_role('button', name='下载原文件', exact=True).click()
         old = out / 'preserved-original.json'
         result.value.save_as(str(old))
         assert old.read_text() == '{"version":999}'
-        page.get_by_role('button', name='导入档案', exact=True).click()
+        page.get_by_role('button', name='导入记录', exact=True).click()
         page.locator('input[type=file]').set_input_files({'name': 'oversize.json', 'mimeType': 'application/json', 'buffer': b' ' * (2 * 1024 * 1024 + 1)})
-        page.get_by_text('文件超出 2 MiB，未读取。', exact=False).wait_for()
+        page.get_by_text('文件超过 2 MiB，没有读取。本机记录没有改动。', exact=False).wait_for()
         assert page.evaluate('k=>localStorage.getItem(k)', key) == '{"version":999}'
         page.locator('input[type=file]').set_input_files(str(out / 'preserved-new-memory.json'))
-        page.get_by_text('预检通过。', exact=False).wait_for()
+        page.get_by_text('文件检查通过。', exact=False).wait_for()
         page.get_by_role('combobox', name='恢复策略').select_option('replace')
         page.get_by_role('button', name='确认恢复', exact=True).click()
         page.locator('dialog').wait_for(state='detached')
         assert json.loads(page.evaluate('k=>localStorage.getItem(k)', key))['version'] == 1
         results.append('corrupt archive preserved; oversize rejected; explicit replacement recovers')
-        page.get_by_role('button', name='清理此路径的学习记录', exact=True).click()
+        page.get_by_role('button', name='清理本站此路径的记录', exact=True).click()
         page.get_by_role('button', name='确认清理', exact=True).click()
         page.locator('dialog').wait_for(state='detached')
         assert page.evaluate("localStorage.getItem('unrelated-site:sentinel')") == 'protected'
@@ -85,6 +158,7 @@ def run():
         # Bookmark navigation must leave saved work usable across reload and JSON transfer.
         ctx = browser.new_context(accept_downloads=True)
         page = ctx.new_page()
+        page.set_default_timeout(6000)
         ready(page)
         page.get_by_test_id('run-probe').click()
         page.get_by_role('button', name='记笔记', exact=True).click()
@@ -109,10 +183,11 @@ def run():
         ctx.close()
         ctx = browser.new_context(accept_downloads=True)
         page = ctx.new_page()
+        page.set_default_timeout(6000)
         ready(page, '#/records')
-        page.get_by_role('button', name='导入档案', exact=True).click()
+        page.get_by_role('button', name='导入记录', exact=True).click()
         page.locator('input[type=file]').set_input_files(str(out / 'bookmarks.json'))
-        page.get_by_text('预检通过。', exact=False).wait_for()
+        page.get_by_text('文件检查通过。', exact=False).wait_for()
         page.get_by_role('button', name='确认恢复', exact=True).click()
         page.locator('dialog').wait_for(state='detached')
         restored = export(page, 'bookmarks-restored.json')
@@ -139,6 +214,7 @@ def run():
         # Deep route resources also load at the server root; reduced motion keeps the same actions.
         ctx = browser.new_context(reduced_motion='reduce', viewport={'width': 360, 'height': 800})
         page = ctx.new_page()
+        page.set_default_timeout(6000)
         ready(page, '#/learn/pid-proc')
         page.get_by_test_id('run-step').wait_for()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -150,20 +226,24 @@ def run():
 
         ctx = browser.new_context()
         page = ctx.new_page()
+        page.set_default_timeout(6000)
         page.route('**/data/kernel.json', lambda route: route.fulfill(status=200, content_type='application/json', body='{'))
         ready(page)
         assert '部分课程数据载入失败' in page.locator('.data-warning').inner_text()
         command = page.evaluate("fetch('./data/incidents.json').then(r=>r.json()).then(rows=>rows.find(x=>x.id==='service-selector').probes[0].command)")
         page.locator('#command-input').fill(command)
         page.locator('#command-input').press('Enter')
+        open_output(page)
         assert page.locator('.terminal-result pre').inner_text()
-        page.get_by_role('link', name='从 PID 实验开始 →', exact=True).click()
-        page.get_by_role('heading', name='当前课程或演练未载入。', exact=True).wait_for()
+        ready(page, '#/learn/pid-proc')
+        page.get_by_role('heading', name='这个课程或演练暂时没有载入。', exact=True).wait_for()
         page.unroute('**/data/kernel.json')
-        page.get_by_role('button', name='重新读取数据', exact=True).click()
+        page.get_by_role('button', name='重新载入页面', exact=True).click()
         page.get_by_test_id('run-step').wait_for()
         results.append('malformed content has explicit failure and working retry; Enter executes only listed command')
         ctx.close()
+        archive_rejections(browser, args.url, out)
+        results.append('12 invalid archives preserve bytes; merge conflict, explicit replacement and independent theme')
         browser.close()
     (out / 'resilience-results.json').write_text(json.dumps({'passed': results}, ensure_ascii=False, indent=2))
     for result in results:

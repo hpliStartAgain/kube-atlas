@@ -1,6 +1,10 @@
-# 区分匿名映射和小文件的内存记账
+<a id="区分匿名映射和小文件的内存记账"></a>
 
-相同的 8 MiB 动作分别使 memory.stat 的 anon、file 和 shmem 怎样变化？
+# 同样 8 MiB，anon 和 file 怎么记账
+
+向私有匿名映射逐页写入，再向 ext4 上的普通文件写入，memory.stat 里哪些数会变？
+
+[回放这组实测](https://hplistartagain.github.io/kube-atlas/#/labs/linux-memory-kinds/0) · [实测目录](README.md#实测回放)
 
 实测日期：2026-12-15。环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64，x86\_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。
 
@@ -12,7 +16,7 @@ baseline = memory(leaf)
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 阶段=基线
@@ -22,7 +26,7 @@ shmem=0
 memory.current=8007680
 ```
 
-基线包含 Python 解释器及其运行开销。各字段分别读取，并非一个原子快照。
+受测进程刚就绪，anon 已为 6680576，因为 Python 解释器和运行开销也在组内。先把这组值留作基线。memory.stat 与 memory.current 分别读取，不能要求两次读取构成原子快照，也不能把 anon 单独当作全部内存。
 
 </details>
 
@@ -36,7 +40,7 @@ for offset in range(0, 8 * 1024 * 1024, mmap.PAGESIZE):
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 阶段=匿名映射逐页轻触后
@@ -47,7 +51,7 @@ memory.current=16396288
 相对基线：Δanon=9400320，Δfile=0，Δshmem=0
 ```
 
-匿名阶段主要表现为 anon 增长，file 和 shmem 保持 0。anon 增量大于申请的 8388608 字节；采样窗口与解释器活动未进一步分解，不能把整个差值视为映射的精确大小。
+脚本向私有匿名映射的每一页写入一个字节后，anon 增加 9400320，file 和 shmem 增量都为 0，支持本阶段的匿名来源判断。申请量为 8388608 字节，anon 增量更大。本次未进一步分离解释器活动和采样窗口的影响，不能把整个增量写成映射的精确大小。
 
 </details>
 
@@ -59,7 +63,7 @@ allocation.close()
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 阶段=关闭匿名映射
@@ -69,7 +73,7 @@ shmem=0
 memory.current=8003584
 ```
 
-关闭映射后，anon 和 memory.current 下降；该阶段作为接下来文件动作的基线。
+关闭映射后，anon 降到 7692288，memory.current 也下降。两者并未恢复到最初读数，接下来文件阶段应与本步比较，避免把先前匿名映射造成的变化一起算入文件增量。
 
 </details>
 
@@ -85,7 +89,7 @@ os.close(fd)
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 阶段=8 MiB 文件写入并 fsync 后
@@ -96,7 +100,7 @@ memory.current=16654336
 相对映射释放阶段：Δanon=61440，Δfile=8388608，Δshmem=0
 ```
 
-本次 ext4 文件动作使 file 增长 8 MiB，shmem 未增长，anon 只出现较小变化。fsync 完成时 file 仍然记账，说明写回不等同于页缓存消失。
+文件以 O\_EXCL 在独占目录中新建，固定写入 8 MiB，fsync 并关闭后采样。相对上一步，file 增加 8388608，shmem 不变，anon 只增加 61440。结合已核对的 ext4，这支持普通文件页缓存的解释。fsync 后 file 仍在记账，写回完成不表示缓存已消失。
 
 </details>
 
@@ -108,7 +112,7 @@ file.unlink()
 ```
 
 <details>
-<summary>展开实测输出与解释</summary>
+<summary>看实测输出与解释</summary>
 
 ```text
 阶段=文件 unlink 后
@@ -123,25 +127,25 @@ workerExitCode=0
 所有 memory.events 与 pids.events 增量=0
 ```
 
-本样本删除独占文件后 file 降为 0；进程退出后 anon 也降为 0。无任务后仍有少量内核记账，memory.current 不要求立即精确为 0。
+unlink 独占文件后，本次 file 降为 0。随后进程实际退出，workerExitCode=0，anon、file、shmem 均归零，但 memory.current 仍为 57344，包含仍在记账的内核开销。是否还有用户进程需看任务状态，不能单靠总内存非零判断。所有 memory.events 与 pids.events 增量均为 0。
 
 </details>
 
 ## 适用边界
 
-只申请 8 MiB 私有匿名映射和写入 8 MiB 自有普通文件；没有 OOM、耗尽、drop\_caches、主动回收或压力测试。memory.stat.file 包含 tmpfs/shared memory，本例通过 ext4 与 shmem=0 限定解释；各字段非原子快照，不能用 anon+file 作为完整总内存。
+只申请 8 MiB 私有匿名映射、写入 8 MiB 自有普通文件，没有 OOM、耗尽、drop\_caches、主动回收或压力测试。memory.stat.file 也包含 tmpfs/shared memory，本次用 ext4 与 shmem=0 限定解释。各字段不是原子快照，anon+file 也不是完整总内存。
 
 ## 清理回读
 
-匿名映射已关闭，独占文件已 unlink，受测进程退出，任务为 0；自有 cgroup 与唯一目录已删除，宿主相关挂载为 0，独立健康回读通过。
+匿名映射已关闭，独占文件已 unlink，受测进程已退出且任务数为 0。自有 cgroup 与唯一目录已删除，宿主相关挂载数为 0，独立健康回读通过。
 
 [复现包的前提、预检、执行与清理](../../labs/linux/README.md)
 
 ## 关联阅读
 
-- [page-cache](page-cache.md)
-- [memory-oom](memory-oom.md)
-- [pids-limit](pids-limit.md)
+- [文件写了 80 MiB，内存只限 50 MiB](page-cache.md)
+- [进程以 137 结束，从哪里查原因](memory-oom.md)
+- [一个进程，占了几个任务名额](pids-limit.md)
 
 ---
 

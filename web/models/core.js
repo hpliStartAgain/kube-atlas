@@ -403,7 +403,7 @@ function lessonPreview(svg, def, item) {
   if (!svg) return svg;
   const labels = new Set(def.previewLabels || item.nodes || []);
   const placeholder = (text) => def.previewText?.[text] ?? (labels.has(text) ? text : '待观察');
-  svg.setAttribute('aria-label', '机制示意：保留模型结构，课堂观察待操作。控件可用于独立算例。');
+  svg.setAttribute('aria-label', '图中读数还未观察。运行这一步后看结果，也可试改条件单独推演。');
   for (const node of svg.querySelectorAll('text')) {
     if (!labels.has(node.textContent)) {
       if (node.querySelector('tspan')) {
@@ -501,6 +501,7 @@ export function mountWith(def, el, ctx = {}) {
                 'data-ka-set': key,
                 'data-ka-val': JSON.stringify(op.v),
                 'data-ka-say': `${label}：${op.t}`,
+                title: op.title || op.t,
               },
               op.t
             );
@@ -532,12 +533,12 @@ export function mountWith(def, el, ctx = {}) {
     view.wide = lessonPreview(view.wide, def, item);
     view.narrow = lessonPreview(view.narrow, def, item);
     view.legend = legend([
-      { line: 'view', text: '机制结构' },
-      { tone: 'unknown', dash: true, text: '待操作' },
+      { line: 'view', text: '对象与关系' },
+      { tone: 'unknown', dash: true, text: '还未运行' },
     ]);
-    view.readouts = [{ k: 'observation', label: '课堂观察', value: '待操作', tone: 'gray' }];
+    view.readouts = [{ k: 'observation', label: '本步结果', value: '还未运行', tone: 'gray' }];
     view.extra = null;
-    view.boundary = '机制图展示课文对象。操作课堂步骤后显示对应观察；调整控件可计算独立的模型对照。';
+    view.boundary = '运行这一步后，图中会显示对应结果。试改条件可单独推演，实验进度不变。';
   }
   const root = h('div', {
     class: `ka-model ka-model-k-${def.kind}`,
@@ -552,17 +553,17 @@ export function mountWith(def, el, ctx = {}) {
     : modified || ctx.mode === 'model'
       ? { t: '模型推演', tone: 'amber' }
       : waiting
-        ? { t: '机制示意', tone: 'blue' }
+        ? { t: '简化示意', tone: 'blue' }
         : projected
-          ? { t: frame.schematic ? '机制示意' : '课堂投影', tone: 'blue' }
-          : view.badge || { t: '教学模型', tone: 'blue' };
+          ? { t: frame.schematic ? '简化示意' : '本步结果', tone: 'blue' }
+          : view.badge || { t: '推演示例', tone: 'blue' };
   root.append(
     h(
       'div',
       { class: 'ka-model-head' },
       h('span', { class: 'ka-model-title', text: view.title || def.title }),
       h('span', { class: `ka-model-badge ka-model-badge-${badge.tone}`, text: badge.t }),
-      fname ? h('span', { class: 'ka-model-focus', text: `当前步骤关注：${fname}` }) : null,
+      fname ? h('span', { class: 'ka-model-focus', text: `看这里：${fname}` }) : null,
       h('span', { class: 'ka-model-sp' }),
       h(
         'button',
@@ -572,9 +573,9 @@ export function mountWith(def, el, ctx = {}) {
           'data-ka-key': 'op:reset',
           'data-ka-op': 'reset',
           disabled: !modified,
-          'aria-label': '还原默认条件',
+          'aria-label': frame ? '还原本步条件' : '还原默认条件',
         },
-        '↺ 还原'
+        '↺ 还原条件'
       )
     )
   );
@@ -584,9 +585,9 @@ export function mountWith(def, el, ctx = {}) {
       h('p', {
         class: 'ka-model-frame',
         text: modified
-          ? `对照起点：${frame.caption} 当前图与计算值采用可调条件。`
+          ? `本步结果：${frame.caption} 条件已改动，图中读数为推演结果。`
           : ctx.mode === 'model'
-            ? `对照起点：${frame.caption} 当前条件与课堂一致。`
+            ? `本步结果：${frame.caption} 这次沿用本步条件，图中读数为推演结果。`
             : frame.caption,
       })
     );
@@ -596,7 +597,7 @@ export function mountWith(def, el, ctx = {}) {
       h('p', {
         class: 'ka-model-warn',
         role: 'alert',
-        text: '导入的模型参数无法识别，已按默认条件显示，原记录未改动。',
+        text: '这组条件无法使用，现显示起始条件。原记录仍保留。',
       })
     );
   }
@@ -611,10 +612,6 @@ export function mountWith(def, el, ctx = {}) {
         view.legend ? h('figcaption', null, view.legend) : null
       )
     );
-  }
-
-  if (view.controls && view.controls.length) {
-    root.append(h('div', { class: 'ka-model-controls' }, view.controls));
   }
 
   // 读数：与上一版比较，标记变化项
@@ -646,6 +643,22 @@ export function mountWith(def, el, ctx = {}) {
     );
   }
 
+  if (view.controls && view.controls.length) {
+    root.append(
+      h(
+        'div',
+        { class: 'ka-model-controls' },
+        h(
+          'div',
+          { class: 'ka-model-controls-heading' },
+          h('b', { text: ctx.inspecting ? '沿图看关系' : '试改条件' }),
+          h('span', { text: ctx.inspecting ? '点对象，查看对应操作' : '推演结果，进度不变' })
+        ),
+        view.controls
+      )
+    );
+  }
+
   for (const x of [].concat(view.extra || [])) if (x) root.append(x);
 
   const fresh = me.text && Date.now() - me.textAt < 4000;
@@ -653,7 +666,7 @@ export function mountWith(def, el, ctx = {}) {
     h('p', { class: 'ka-model-status', role: 'status', 'aria-live': 'polite', text: fresh ? me.text : '' })
   );
   if (view.boundary)
-    root.append(h('p', { class: 'ka-model-bound' }, h('b', { text: '模型边界' }), ' ', view.boundary));
+    root.append(h('p', { class: 'ka-model-bound' }, h('b', { text: '适用范围' }), ' ', view.boundary));
 
   // 事件
   const rerender = () => {
@@ -691,7 +704,7 @@ export function mountWith(def, el, ctx = {}) {
     }
     const op = btn.getAttribute('data-ka-op');
     if (op === 'reset') {
-      emit({ ...defaults }, '已还原默认条件', 'op:reset');
+      emit({ ...defaults }, frame ? '已还原本步条件' : '已还原默认条件', 'op:reset');
       return;
     }
     const res = def.op ? def.op(op, params, state, item) : null;

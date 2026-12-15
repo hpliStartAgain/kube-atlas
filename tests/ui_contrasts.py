@@ -8,6 +8,9 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 
+
+from journeys import navigate, open_output, show_model
+
 def deep(item):
     return '#/' + ('case/' if item['group'] == 'incidents' else 'learn/') + item['id']
 
@@ -27,20 +30,23 @@ def exercise(page, base, item, width, out, sample):
     page.goto(base + deep(item))
     expect(page.locator('main h1')).to_have_text(item.get('question', item['title']))
     start = page.get_by_test_id('open-comparison')
+    show_model(page)
     expect(page.locator('.ka-model')).to_have_count(1)
     if item['group'] == 'incidents':
         for key in item['required']:
             assert start.count() == 0
             assert source['question'] not in page.locator('main').inner_text()
-            page.locator('#probe-select').select_option(key)
+            page.locator(f'.probe-list [data-probe-id=\"{key}\"]').click()
             page.get_by_test_id('run-probe').click()
     else:
         page.locator('.lesson-progress button').nth(1).click()
     expect(start).to_be_visible()
     fit(page)
-    evidence = page.locator('.terminal-result').inner_text()
+    open_output(page)
+    evidence = page.locator('.terminal-result').all_inner_texts()
     progress = page.locator('.workbench-bottom').inner_text()
-    start.click()
+    expect(start).to_be_visible()
+    start.press('Enter')
     expect(page.locator('#compare-title')).to_have_text(source['question'])
     assert not page.locator('.terminal, .completion, .lesson-panel').count()
     expect(page.locator('.compare-matrix th[scope="row"]')).to_have_text(source['axes'][0]['choices'])
@@ -74,11 +80,13 @@ def exercise(page, base, item, width, out, sample):
     page.get_by_test_id('close-comparison').click()
     expect(start).to_be_focused()
     assert progress == page.locator('.workbench-bottom').inner_text()
-    assert evidence == page.locator('.terminal-result').inner_text()
+    open_output(page)
+    assert evidence == page.locator('.terminal-result').all_inner_texts()
     if item['group'] != 'incidents':
-        expect(page.locator('.lesson-step-head')).to_contain_text('STEP 02')
+        expect(page.locator('.lesson-step-head')).to_contain_text('第 2 步')
     assert not page.locator('.completion').count()
-    start.click()
+    expect(start).to_be_visible()
+    start.press('Enter')
     page.locator('#combination-3').click()
     page.locator('#compare-pin').click()
     page.locator('#combination-1').click()
@@ -129,9 +137,9 @@ def run():
         page.context.close()
         clean = profile()
         clean.goto(base + '#/records')
-        clean.get_by_role('button', name='导入档案', exact=True).click()
-        clean.get_by_label('选择 JSON 档案', exact=True).set_input_files(str(archive))
-        expect(clean.get_by_role('dialog')).to_contain_text('预检通过')
+        clean.get_by_role('button', name='导入记录', exact=True).click()
+        clean.get_by_label('选择 JSON 记录文件', exact=True).set_input_files(str(archive))
+        expect(clean.get_by_role('dialog')).to_contain_text('文件检查通过')
         clean.get_by_role('button', name='确认恢复', exact=True).click()
         expect(clean.locator('.record-row')).to_have_count(39)
         for item in items:

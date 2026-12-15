@@ -3,10 +3,10 @@
   "order": 2,
   "revision": 1,
   "group": "incidents",
-  "title": "清晨一批节点陆续失联",
-  "summary": "06:00 到 07:00 UTC 之间，一批运行了 41 天的节点陆续 NotReady，新建节点却一切正常。主路由表看起来没有变化，需要换一个层次寻找丢失的状态。",
-  "symptom": "06:18 UTC 起，node-b、node-c、node-e 先后变为 NotReady，节点上的 Pod 无法访问；node-a 和 06:34 自动补建的 node-f 正常。通过云平台带外控制台可以登录失联节点，主机网卡为 UP。",
-  "impact": "失联节点上的工作负载全部中断，控制面无法与这些节点的 kubelet 通信。自动伸缩开始用新节点替换失联实例，本地盘数据随实例删除而丢失。",
+  "title": "清晨一批节点接连失联，新补的节点却没事",
+  "summary": "06:18 UTC 起，3 个运行了 41 天的老节点接连 NotReady，06:34 新补的节点却正常。",
+  "symptom": "06:18 UTC 起，node-b、node-c、node-e 先后变为 NotReady，这些节点上的 Pod 都访问不到。node-a 和 06:34 自动补建的 node-f 正常。失联节点还能通过云平台的带外控制台登录，主机网卡是 UP。",
+  "impact": "失联节点上的工作负载全部中断，控制面联系不上这些节点的 kubelet。自动伸缩已经开始用新节点替换失联实例，本地盘上的数据会随实例删除一起丢失。",
   "level": "挑战",
   "scene": "network",
   "minutes": 35,
@@ -86,114 +86,114 @@
   "probes": [
     {
       "id": "nodes",
-      "label": "查看节点就绪状态与创建时间",
+      "label": "看节点就绪状态和创建时间",
       "command": "kubectl get nodes -o custom-columns='NAME:.metadata.name,READY:.status.conditions[?(@.type==\"Ready\")].status,CREATED:.metadata.creationTimestamp'",
       "before": "NAME     READY     CREATED\nnode-a   True      2023-03-08T03:41:09Z\nnode-b   Unknown   2023-01-26T02:10:44Z\nnode-c   Unknown   2023-01-26T02:10:47Z\nnode-d   True      2023-01-26T02:10:51Z\nnode-e   Unknown   2023-01-26T02:11:02Z\nnode-f   True      2023-03-08T06:34:20Z",
       "after": "NAME     READY   CREATED\nnode-a   True    2023-03-08T03:41:09Z\nnode-b   True    2023-01-26T02:10:44Z\nnode-c   True    2023-01-26T02:10:47Z\nnode-d   True    2023-01-26T02:10:51Z\nnode-e   True    2023-01-26T02:11:02Z\nnode-f   True    2023-03-08T06:34:20Z",
       "focus": 1,
-      "interpret": "Ready 为 Unknown 表示控制面已经收不到这些节点的心跳。失联的都是运行了较长时间的节点；当天新建的 node-a、node-f 正常，node-d 暂时正常。这种「老节点陆续出问题、新节点没事」的分布提示与节点上的运行时状态或定时任务有关，而不是共享网络。"
+      "interpret": "按 NAME 对照 READY 和 CREATED，观察异常是否集中在某一批创建的节点。READY 是 Ready 条件的状态，Unknown 表示控制面无法确认当前就绪情况，CREATED 则是对象创建时间。这里没有故障发生时刻，判断是否先后失联还需查条件变更时间或监控历史。"
     },
     {
       "id": "ip-route",
-      "label": "在 node-b 带外控制台查看 main 路由表",
+      "label": "在 node-b 控制台看 main 路由表",
       "command": "ip route show table main",
       "before": "default via 192.0.2.1 dev ens5 proto dhcp src 192.0.2.21 metric 100\n192.0.2.0/24 dev ens5 proto kernel scope link src 192.0.2.21 metric 100\n192.0.2.1 dev ens5 proto dhcp scope link src 192.0.2.21 metric 100\n198.51.100.66 dev lxc5e1d scope link\n198.51.100.71 dev lxc9a40 scope link",
       "after": "default via 192.0.2.1 dev ens5 proto dhcp src 192.0.2.21 metric 100\n192.0.2.0/24 dev ens5 proto kernel scope link src 192.0.2.21 metric 100\n192.0.2.1 dev ens5 proto dhcp scope link src 192.0.2.21 metric 100\n198.51.100.66 dev lxc5e1d scope link\n198.51.100.71 dev lxc9a40 scope link",
       "focus": 1,
-      "interpret": "main 表在修复前后完全相同，默认路由、子网路由和 Pod 路由都在。只看这张表会得出「路由正常」的结论。内核在查任何路由表之前，先按策略路由规则决定查哪张表，下一步要看规则。"
+      "interpret": "把 main 表里的默认路由、节点子网路由和指向 lxc 接口的 Pod 路由分开读，核对目的网段、下一跳和设备。表项存在不代表本次报文一定使用它，策略路由规则会决定先查哪张表，实际选择需另看规则和目的路由查询。"
     },
     {
       "id": "ip-rule",
-      "label": "查看策略路由规则",
+      "label": "看策略路由规则",
       "command": "ip rule show",
       "before": "32766:\tfrom all lookup main\n32767:\tfrom all lookup default",
       "after": "10:\tfrom all fwmark 0x200/0xf00 lookup 2004\n100:\tfrom all lookup local\n110:\tfrom all to 198.51.100.64/26 lookup main\n120:\tfrom 198.51.100.64/26 lookup 11\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default",
       "focus": 2,
-      "interpret": "正常节点上，CNI 把 lookup local 从优先级 0 移到 100，并在前后插入自己的规则。node-b 上只剩 main 和 default 两条，lookup local 一并消失。没有 local 规则，内核就不会把发往本机地址的报文交给本机。"
+      "interpret": "行首数字是优先级，数值越小越先检查，后面的 from、to、fwmark 是匹配条件，lookup 指定要查的路由表。沿顺序找出哪些规则适用于目标报文，再与这个节点的 CNI 规则基线比较。Linux 的默认规则可作参照，CNI 可能调整 local 表的位置，不能只按默认编号判断缺失。"
     },
     {
       "id": "route-get",
-      "label": "询问内核如何处理发往本机地址的报文",
+      "label": "问内核怎么处理发往本机的报文",
       "command": "ip route get 192.0.2.21",
       "before": "192.0.2.21 dev ens5 src 192.0.2.21 uid 0\n    cache",
       "after": "local 192.0.2.21 dev lo table local src 192.0.2.21 uid 0\n    cache <local>",
       "focus": 3,
-      "interpret": "修复前，发往 node-b 自己地址的报文被当作普通目的地，从 ens5 送回网络；修复后命中 table local，交给本机。这条证据直接说明了「节点失联」的机制：kubelet 与 API Server 的回包、健康检查和 NodePort 流量都无法在本机终止。"
+      "interpret": "对照结果中的路由类型、dev、table 和 src，分清查询选择的是本地投递还是经接口转发。命令没有指定入接口，显示的是本机发起查询时的路由选择，不能直接代表外部报文入站的全部处理。若要追查入站流量，还需带上对应的源地址、入接口和标记核对。"
     },
     {
       "id": "journal",
-      "label": "查看软件包升级记录与网络服务日志",
+      "label": "查升级记录和 networkd 日志",
       "command": "grep -A3 'Start-Date: 2023-03-08' /var/log/apt/history.log; journalctl -u systemd-networkd --since '2023-03-08 06:00' --no-pager | tail -4",
       "before": "Start-Date: 2023-03-08  06:17:40\nCommandline: /usr/bin/unattended-upgrade\nUpgrade: systemd:amd64 (249.11-0ubuntu3.6, 249.11-0ubuntu3.7), libsystemd0:amd64 (249.11-0ubuntu3.6, 249.11-0ubuntu3.7)\nEnd-Date: 2023-03-08  06:17:52\nMar 08 06:17:49 node-b systemd[1]: Stopping Network Configuration...\nMar 08 06:17:49 node-b systemd[1]: systemd-networkd.service: Deactivated successfully.\nMar 08 06:17:49 node-b systemd[1]: Starting Network Configuration...\nMar 08 06:17:49 node-b systemd[1]: Started Network Configuration.",
       "after": "Start-Date: 2023-03-08  06:17:40\nCommandline: /usr/bin/unattended-upgrade\nUpgrade: systemd:amd64 (249.11-0ubuntu3.6, 249.11-0ubuntu3.7), libsystemd0:amd64 (249.11-0ubuntu3.6, 249.11-0ubuntu3.7)\nEnd-Date: 2023-03-08  06:17:52\nMar 08 06:17:49 node-b systemd[1]: Stopping Network Configuration...\nMar 08 06:17:49 node-b systemd[1]: systemd-networkd.service: Deactivated successfully.\nMar 08 06:17:49 node-b systemd[1]: Starting Network Configuration...\nMar 08 06:17:49 node-b systemd[1]: Started Network Configuration.",
       "focus": 2,
-      "interpret": "无人值守升级在 06:17 安装了 systemd 安全更新，安装过程重启了 systemd-networkd，时间与节点失联吻合。Ubuntu 的每日升级定时器在 06:00 后加随机延迟运行，所以各节点在一小时内陆续出问题。这项记录修复前后不变，它是原因的时间证据，不是状态复验。"
+      "interpret": "在 apt 记录里找 Start-Date、End-Date 和 Upgrade，再把 networkd 的停止、启动日志放进同一时间窗。比较节点异常时间之前，先确认日志使用的时区。时间接近只能建立关联，哪些规则曾被修改还需其他记录，这段历史也不能用来判断当前是否恢复。"
     },
     {
       "id": "networkd-conf",
-      "label": "查看 networkd 对外来规则的处理配置",
+      "label": "看 networkd 怎么处理外来规则",
       "command": "systemd-analyze cat-config systemd/networkd.conf | grep -E '^# /|^\\[|Foreign'",
       "before": "# /etc/systemd/networkd.conf\n[Network]\n#ManageForeignRoutingPolicyRules=yes\n#ManageForeignRoutes=yes",
       "after": "# /etc/systemd/networkd.conf\n[Network]\n#ManageForeignRoutingPolicyRules=yes\n#ManageForeignRoutes=yes\n# /etc/systemd/networkd.conf.d/10-keep-cni.conf\n[Network]\nManageForeignRoutes=no\nManageForeignRoutingPolicyRules=no",
       "focus": 2,
-      "interpret": "两个选项都处于默认值 yes。按 systemd 手册，ManageForeignRoutingPolicyRules 为 yes 时，networkd 启动时会删除不由它配置的策略路由规则（protocol 为 kernel 的除外）。CNI 写入的规则对 networkd 来说就是「外来」规则。修复后增加了一个保留外来规则与路由的配置片段。"
+      "interpret": "按 # / 后的文件路径区分配置来源，找出未被注释的 ManageForeignRoutingPolicyRules 和 ManageForeignRoutes 设置。注释行不生效，默认行为需核对本机 systemd 版本的手册，不能只凭注释认定。cat-config 展示的是磁盘配置，是否已被当前进程加载还要另查。"
     },
     {
       "id": "business",
-      "label": "从集群外请求 node-b 上的 NodePort 服务",
+      "label": "从集群外请求 node-b 上的 NodePort",
       "command": "curl -s -m 3 -o /dev/null -w '%{http_code}\\n' http://192.0.2.21:30080/healthz",
       "before": "000",
       "after": "200",
       "focus": 0,
-      "interpret": "000 表示 3 秒内没有建立连接。修复后返回 200，这是业务层复验。同时确认 kubectl get nodes 中 node-b 回到 True，才说明控制面通信与业务流量都已恢复。"
+      "interpret": "记录这次 NodePort 请求的状态码，和同一时段的节点状态分开判断。200 表示这次请求收到成功响应，000 表示没有拿到 HTTP 状态码，不能据此分清连接失败或等待响应失败。命令没有打印 curl 的退出码和分段耗时，定位失败阶段需要另查。"
     }
   ],
   "hypotheses": [
     {
       "label": "云厂商可用区网络故障",
       "correct": false,
-      "reason": "推翻依据：同一子网里新建的 node-a、node-f 正常；失联节点有统一的时间特征（06:00 后一小时内）和相同的升级记录，指向节点本地变化。何时再考虑：新老节点同时失联，或带外控制台显示网卡、链路异常。"
+      "reason": "三台失联节点都属于较早创建的一批，而当天新建的 node-a、node-f 正常。node-b 的升级和 networkd 重启日志给出了本地变更线索，值得先查，但这种分布本身排除不了共享网络问题。其他失联节点还要独立核对规则与日志，可用区网络则需平台侧证据。"
     },
     {
       "label": "networkd 重启清掉了策略路由规则",
       "correct": true,
-      "reason": "ip rule 只剩 main 和 default，lookup local 随之消失；ip route get 显示发往本机地址的报文不走 local；升级与 networkd 重启时间吻合，配置保持默认的清除行为。"
+      "reason": "node-b 的 ip rule 只剩 main 和 default，本机目的路由查询也没有选中 local。升级与 networkd 重启发生在同一分钟，符合本案给定的规则清除机制。配置是否已被当时进程采用，以及入站报文实际受影响的位置，仍需版本配置记录与对应流向的观察。"
     },
     {
-      "label": "main 路由表被改写",
+      "label": "main 路由表被其他程序改写",
       "correct": false,
-      "reason": "推翻依据：main 表在修复前后完全一致。报文走错是因为在查 main 之前缺少了 lookup local 规则。何时再考虑：ip rule 完整，而 main 表缺少默认路由或子网路由。"
+      "reason": "给出的 main 表前后相同，缺少它被改写的直接证据，规则列表和本机查询结果反而发生了变化。策略规则决定查哪张表，表项完整不代表每种报文都会使用它。若规则适用且 main 表确有缺项，再沿路由表变更查。"
     },
     {
       "label": "kubelet 客户端证书过期",
       "correct": false,
-      "reason": "推翻依据：证书过期只影响 kubelet 与 API Server 的认证，不会让发往节点 IP 的 NodePort 请求失败，也不会改变 ip route get 的结果。何时再考虑：节点网络正常，kubelet 日志出现 x509 或 Unauthorized。"
+      "reason": "kubelet 证书问题解释不了这里的策略规则变化，也不能单独解释外部 NodePort 失败，因此不是当前最吻合的解释。证书状态没有在这些输出里展示，不能据此宣布它正常。节点网络路径核对后，若 kubelet 日志出现 x509 或认证错误，再查证书。"
     }
   ],
   "fixes": [
     {
-      "label": "终止失联实例，由伸缩组替换",
+      "label": "终止失联实例，交给伸缩组替换",
       "command": "# 演练模拟：在云平台终止 node-b、node-c、node-e 实例",
       "correct": false,
-      "reason": "新节点启动时 networkd 早于 CNI 写入规则，看似恢复，但本地盘数据随实例删除而丢失，大规模替换还会造成调度与镜像拉取高峰。其余老节点在下一次升级时仍会出同样的问题。何时适用：节点无法登录、无法在节点内恢复，且本地盘没有需要保留的数据。"
+      "reason": "替换节点可能恢复服务，但会删除实例上的本地盘数据，批量替换还会增加调度和镜像拉取压力。本案把新节点的启动时序与老节点升级时的状态区别作为背景，不能保证任意新节点都避开问题。只有无法在节点内恢复、数据保留条件已确认时，再评估替换，并继续处理其余节点的规则风险。"
     },
     {
       "label": "在失联节点上重启 networkd",
       "command": "systemctl restart systemd-networkd",
       "correct": false,
-      "reason": "重启正是清除规则的触发点，再次重启不会恢复 CNI 规则；在健康节点上执行会把正常节点也打掉。何时适用：已写入保留外来规则的配置，并确认需要 networkd 重新应用自己的配置。"
+      "reason": "在本案给定的默认管理行为下，重启 networkd 可能再次清理外来规则，不会自动重建 CNI 规则。健康节点也可能受影响。确需重读网络配置时，要先确认保留规则设置、带外恢复能力与实际加载结果，再评估重启。"
     },
     {
       "label": "写入保留规则配置，重建 CNI 规则",
       "command": "# 在 node-b 的带外控制台逐台执行（演练模拟）\nmkdir -p /etc/systemd/networkd.conf.d\nprintf '[Network]\\nManageForeignRoutes=no\\nManageForeignRoutingPolicyRules=no\\n' > /etc/systemd/networkd.conf.d/10-keep-cni.conf\ncrictl stop $(crictl ps -q --name cni-agent)\n# kubelet 重新拉起 cni-agent 后，由它重建策略路由规则",
       "correct": true,
-      "reason": "先写配置再恢复，确保之后任何一次 networkd 重启都不再清除规则；配置在 networkd 下次启动时生效，不要为让它生效而重启 networkd。kubelet 按本地 Pod 规格重启 CNI 代理容器，不依赖与 API Server 的连接。同一配置还要下发到健康节点和节点镜像。原文的恢复方式是通过云 API 重启实例，本演练改为节点内恢复以便观察规则变化。"
+      "reason": "先写保留外来规则的配置，再让 CNI 代理重建规则，分别处理后续清除风险和当前缺失。磁盘配置要在 networkd 重新读取后才生效，不要为了应用它贸然重启网络服务。本案假设 kubelet 保有可用于恢复 CNI 代理的本地 Pod 规格，实际需确认该恢复条件。同一配置还需评估下发到健康节点和节点镜像。原复盘通过云 API 重启实例恢复，本演练采用节点内恢复以便观察。"
     },
     {
       "label": "把 systemd 包降回上一版本",
       "command": "apt-get install systemd=249.11-0ubuntu3.6 libsystemd0=249.11-0ubuntu3.6",
       "correct": false,
-      "reason": "降级同样会重启 systemd 组件，再清一次规则；还会让节点重新暴露在被补丁修复的安全问题之下。问题在默认的清除行为，而不是某个补丁版本本身。何时适用：新版本本身被证实有缺陷，且已确认降级过程不会触发同样的副作用。"
+      "reason": "降级可能触发组件重启，也会失去新补丁提供的修复，不能仅凭升级与故障同一时刻就认定补丁代码有缺陷。本案采用的是 networkd 管理外来规则的行为机制。只有另有证据定位到版本缺陷，并评估降级的网络与安全影响后，再考虑这条路径。"
     }
   ],
   "required": [
@@ -207,13 +207,13 @@
     "business"
   ],
   "debrief": {
-    "cause": "无人值守升级在 06:00 后的随机延迟窗口内安装 systemd 安全更新并重启 systemd-networkd。networkd 启动时删除了不由它配置的策略路由规则，其中包括 CNI 移到优先级 100 的 lookup local。节点不再把发往自身地址的报文当作本地流量，与控制面和外部的连接全部中断。",
-    "mechanism": "内核按 ip rule 的优先级逐条匹配，再去对应路由表查路由。CNI 为让 Pod 流量走专用表，把 lookup local 从优先级 0 移到 100，并插入自己的规则。规则被清空后只剩 main 与 default，发往本机地址的报文命中 main 表的子网或默认路由，被送回网络。main 表本身没有变化，所以只看路由表会误判。",
-    "prevention": "在节点镜像和现网统一下发 ManageForeignRoutes=no、ManageForeignRoutingPolicyRules=no；关闭或分批控制会重启网络组件的自动升级；把「ip rule 中存在 lookup local」加入节点健康检查。新建和重启的节点不会复现该问题，回归测试要覆盖「运行中重启 networkd」。",
-    "boundary": "反例：ip rule 完整而 ip route get 仍不走 local 时，应检查地址是否还在接口上；只有 Pod 流量异常而节点自身可达时，问题可能在 CNI 的 Pod 规则或专用路由表。systemd 版本不同，默认行为与可用选项不同：手册标注 ManageForeignRoutingPolicyRules 自 249 起提供。Datadog 的摘要复盘写的是删除路由，深度复盘的证据是策略路由规则，课程以深度复盘为准。"
+    "cause": "本案以无人值守升级触发 systemd-networkd 重启、清除 CNI 策略路由规则作为故障机制，其中包括被挪到优先级 100 的 lookup local。node-b 的规则列表、本机目的路由结果和升级日志支持这个解释。三台节点同时属于受影响的一批是场景背景，不能用 node-b 一台的采样替代其余节点的检查。",
+    "mechanism": "内核按策略路由规则的优先级和匹配条件选择路由表。本案给定 CNI 把 lookup local 从优先级 0 挪到 100，并插入 Pod 流量使用的规则。规则被清除后，本机地址的路由选择也可能变化，即使 main 表本身没变。\n\nnode-b 的 main 表前后相同，ip rule 从仅剩 main、default 变为包含 CNI 规则和 lookup local。本机执行 ip route get 192.0.2.21，修复前显示 dev ens5，修复后显示 local、dev lo、table local，证明这次本机查询的选择发生了变化。命令没有指定源、入接口或标记，它不能直接证明入站 NodePort、kubelet 回包和健康检查的全部路径。实际需要按流向补查适用规则和路由，配合接口上的收发记录。\n\napt 记录显示 06:17 安装 systemd 安全更新，同一分钟 networkd 停止后启动。这为触发时序提供线索，配置输出则展示了磁盘上的注释默认项与后来新增的设置。实际默认值要结合 systemd 249 的版本说明，是否已加载还需进程与配置生效记录。06:00 后带随机延迟的升级时序和其他节点受影响的经过属于案例给定背景。\n\n复验里，节点 Ready 条件都为 True，本机路由查询命中 local，外部对 node-b 的 NodePort 请求返回 200。这分别证明查询时的节点条件、本机路由选择和这一次外部请求。覆盖其他节点与业务流向，需要各自的复验，不能由一次成功外推整个网络。",
+    "prevention": "按节点实际的 systemd 版本评估并配置 ManageForeignRoutes=no、ManageForeignRoutingPolicyRules=no，确认磁盘配置与加载状态。会重启网络组件的升级应分批进行，并保留带外恢复入口。健康检查可以核对适用的 local 查询规则，但仍需真实流量验证。原事故中新建和重启过的节点没有复现，回归还应覆盖运行中重启 networkd。",
+    "boundary": "目的路由查询只回答给定查询条件下的选择，现场需区分本机发起、入站与转发报文。规则完整仍不走 local 时，再核对接口地址、源、入接口和标记。只有 Pod 流量异常时，还应查 CNI 的专用表。ManageForeignRoutingPolicyRules 从 systemd 249 起提供，不同版本的默认行为需核对。原摘要复盘写删除路由，深度复盘给出的关键证据是策略规则，本案据后者组织机制。"
   },
   "lab": {
-    "requires": "前 3 条命令只读，可在任意由 systemd-networkd 管理的 Linux 上执行。复现步骤要求 systemd 249 或更高版本（ManageForeignRoutingPolicyRules 自该版本起提供），只能在专门新建、不承担任何网络服务、可通过虚拟化平台控制台登录的一次性虚拟机中执行：重启 networkd 会删除它不管理的全部策略路由规则，并短暂影响整机网络。不要在集群节点、共享主机或经 SSH 远程登录的机器上执行。第 4 条预检必须输出 PRECHECK-OK，否则停止。网络异常时在控制台执行清理；比对不一致或无法恢复时直接销毁虚拟机，不在原机上继续排障。",
+    "requires": "前 3 条命令只读，可以在任何由 systemd-networkd 管理的 Linux 上执行。复现步骤要求 systemd 249 或更高版本（ManageForeignRoutingPolicyRules 从这个版本开始提供），而且只能在专门新建的一次性虚拟机里做：这台虚拟机不承担任何网络服务，可以通过虚拟化平台的控制台登录。重启 networkd 会删除它不管理的全部策略路由规则，整机网络也会短暂受影响。不要在集群节点、共享主机或经 SSH 远程登录的机器上执行。第 4 条预检必须输出 PRECHECK-OK，否则停止。网络出现异常时，在控制台执行清理。比对不一致或者恢复不了，直接销毁虚拟机，不要在原机上继续排障。",
     "commands": [
       "systemctl --version | head -n 1",
       "systemd-analyze cat-config systemd/networkd.conf | grep -n 'ManageForeignRoutingPolicyRules' || echo '未显式设置，使用默认值 yes'",
@@ -224,12 +224,12 @@
       "sudo mkdir -p /etc/systemd/networkd.conf.d && printf '[Network]\\nManageForeignRoutingPolicyRules=no\\n' | sudo tee /etc/systemd/networkd.conf.d/90-atlas-lab.conf",
       "sudo ip rule add from 198.51.100.0/24 lookup 32100 priority 32100 && sudo systemctl restart systemd-networkd && sleep 2 && ip rule show | grep '^32100:'"
     ],
-    "expect": "只读部分说明当前是否显式设置了 ManageForeignRoutingPolicyRules（未设置时默认 yes）。复现部分：默认配置下重启 networkd 后，优先级 32100 的规则消失；写入 ManageForeignRoutingPolicyRules=no 后再重启，规则保留。实验只复现 networkd 的规则管理行为，不包含 CNI、云厂商实例替换和大规模节点。",
+    "expect": "只读部分能看出当前有没有显式设置 ManageForeignRoutingPolicyRules（没设置时默认为 yes）。复现部分：默认配置下重启 networkd，优先级 32100 的规则会消失。写入 ManageForeignRoutingPolicyRules=no 后再重启，规则会保留下来。实验只复现 networkd 的规则管理行为，不涉及 CNI、云厂商的实例替换和大规模节点。",
     "cleanup": "在同一控制台会话中依次执行：sudo ip rule del from 198.51.100.0/24 lookup 32100 priority 32100；sudo rm -f /etc/systemd/networkd.conf.d/90-atlas-lab.conf；test -e \"$B/dir-existed\" || sudo rmdir /etc/systemd/networkd.conf.d；sudo systemctl restart systemd-networkd；sleep 2；ip rule show | diff \"$B/before.txt\" - && rm -r -- \"$B\"。只删除本次添加的规则和本次写入的文件；diff 有输出或网络未恢复时销毁虚拟机。预检未通过时没有任何写入，无需清理。"
   },
   "source": {
     "kind": "公开复盘",
-    "note": "原文事实：2023-03-08 06:00 UTC 起，Datadog 多个区域的 Ubuntu 22.04（systemd 249）节点在安装 systemd 安全补丁时重启 systemd-networkd，后者清除了 Cilium 写入的策略路由规则，节点失联；使用 systemd 245 的 Ubuntu 20.04 未受影响；新建和重启的节点不出现该问题。本演练沿用原文的日期、发行版和触发补丁包版本 249.11-0ubuntu3.7，升级前的版本号 249.11-0ubuntu3.6 为示意；单集群 6 个节点、CNI 代理名称、地址、规则编号和命令输出均为教学模拟，规则清单是简化示意，不是原文逐条复制。Kubernetes 版本原文未披露。实验命令未经课程作者在主机或集群上执行，属于未实测步骤；预期结果按官方文档与机制推演，实际输出以读者环境为准。",
+    "note": "原复盘写明的事实：2023-03-08 06:00 UTC 起，Datadog 多个区域的 Ubuntu 22.04（systemd 249）节点在安装 systemd 安全补丁时重启了 systemd-networkd，networkd 清除了 Cilium 写入的策略路由规则，节点因此失联。使用 systemd 245 的 Ubuntu 20.04 没有受影响，新建和重启过的节点也不出现这个问题。\n\n本演练沿用原文的日期、发行版和触发补丁的包版本 249.11-0ubuntu3.7。升级前的版本号 249.11-0ubuntu3.6 是示意。单集群 6 个节点、CNI 代理名称、地址、规则编号和命令输出都是教学模拟，规则清单是简化示意，不是逐条照抄原文。原文没有披露 Kubernetes 版本。\n\n实验命令没有经课程作者在主机或集群上执行，属于未实测步骤。预期结果按官方文档与机制推演，实际输出以读者环境为准。",
     "links": [
       {
         "title": "Datadog：2023-03-08 多区域基础设施连通性事故",
@@ -254,8 +254,8 @@
     "cni-fail"
   ],
   "contrast": {
-    "question": "规则存在就能保证本机地址被本地投递吗？",
-    "fixed": "目标原为附加地址，同子网主地址保留，main 表和链路不变。无替代策略或额外本地路由。仅判断该 IPv4 地址的本地投递，规则与地址可独立变化。",
+    "question": "规则还在，就能保证本机地址被本地投递吗？",
+    "fixed": "目标原本是附加地址，同子网的主地址保留，main 表和链路不变，没有替代策略或额外的本地路由。只判断这个 IPv4 地址能否本地投递，规则和地址可以分别变化。",
     "axes": [
       {
         "label": "local 表查询规则",
@@ -274,32 +274,32 @@
     ],
     "cells": [
       {
-        "signal": "可命中对应本地路由",
-        "why": "规则把查询引向 local 表，接口地址产生的本地路由可用于交付本机。网络层可投递不代表应用端口一定监听。",
-        "check": "核对接口地址、规则顺序、local 表项与该目的地址的路由查询结果。"
+        "signal": "命中对应的本地路由",
+        "why": "规则把查询引到 local 表，接口地址生成的本地路由可以把报文交给本机。网络层能投递，不代表应用端口一定在监听。",
+        "check": "核对接口地址、规则顺序、local 表项，以及这个目的地址的路由查询结果。"
       },
       {
-        "signal": "规则在，但目标不再本地",
-        "why": "规则仅决定查询哪张表，不能凭空制造接口地址。目标地址移除后，相应自动本地路由也消失，需要继续匹配后续规则。",
-        "check": "把接口地址与 local 表的目标主机路由对应，再检查最终路由类型。"
+        "signal": "规则还在，目标已不算本地",
+        "why": "规则只决定查哪张表，变不出接口地址。目标地址移除后，对应的自动本地路由也没了，查询会继续匹配后面的规则。",
+        "check": "把接口地址和 local 表里的目标主机路由一一对上，再看最终的路由类型。"
       },
       {
-        "signal": "地址仍在，却绕过 local 表",
-        "why": "没有规则引导到 local 表时，地址存在也不能保证该目标按本地路由交付。main 表未变仍可出现行为变化。",
-        "check": "对照接口地址、策略规则和目的路由结果，确认实际采用的表与类型。"
+        "signal": "地址还在，却绕过了 local 表",
+        "why": "没有规则把查询引到 local 表，地址还在也不保证按本地路由交付。main 表没变，行为照样可能变。",
+        "check": "对照接口地址、策略规则和目的路由结果，确认实际用的是哪张表、哪种路由类型。"
       },
       {
-        "signal": "规则与地址两项均不满足",
-        "why": "两项缺失均可影响本地投递，只恢复规则不足以让已移除的地址重新出现。不能把所有影响都归给一个组件重启。",
-        "check": "分别核对地址变更与规则变更的时间，再检查 local 表和最终目的路由。"
+        "signal": "规则和地址都不满足",
+        "why": "两项缺失都会影响本地投递。只恢复规则，被移除的地址也不会回来。不能把所有影响都算到一次组件重启头上。",
+        "check": "分别核对地址变更和规则变更的时间，再检查 local 表和最终的目的路由。"
       }
     ],
     "cues": [
-      "请求目的地址属于哪个接口",
-      "链路状态与地址是否分开看",
-      "按优先级查下一张表",
-      "目标是否有本地类型路由",
-      "节点流量与 Pod 流量如何区分"
+      "目的地址在哪个接口上",
+      "链路和地址分开看",
+      "按优先级找下一张表",
+      "目标有无本地类型路由",
+      "节点和 Pod 流量怎么分"
     ]
   }
 }

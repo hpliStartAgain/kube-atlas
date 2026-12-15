@@ -1,19 +1,283 @@
-# Service 请求路径
+<a id="service-请求路径"></a>
 
-沿 atlas-web 示例区分配置路径与网络路径：selector 决定端点集合，targetPort 决定连接目标，readiness 决定后端资格，kube-proxy 或替代数据面完成实际转发。
+# 沿 Service 查一次连接失败
 
-从 API 对象到请求成功 · 第 8 项 · 预计 25 分钟 · 内容修订 1
+两个 web 后端和一个 atlas-web Service，分别改变 selector 与 targetPort。对照 EndpointSlice 的地址、条件、端口，再用经 Service 和直连的请求判断哪一层发生变化。
 
-[在线练习](https://hplistartagain.github.io/kube-atlas/#/learn/service-path) · [课程目录](README.md) · [覆盖与实测](coverage.md)
+## 本课问题
+
+Pod 看起来都正常，经 Service 的请求却失败，先查哪些字段才能缩小范围？
+
+[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/service-path) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
+
+<a id="步骤-1采集健康基线"></a>
+
+## 步骤 1：把配置与成功请求放在一起
+
+先记录 Pod 标签、Service 字段、端点条件和一次请求，后面每次只改一个字段，才有可比较的基线。
+
+### 操作
+
+```bash
+kubectl -n atlas-lab get pods -l app=web -o wide
+kubectl -n atlas-lab get service atlas-web -o yaml
+kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+NAME    READY   STATUS    IP           NODE
+web-a   1/1     Running   192.0.2.11  node-1
+web-b   1/1     Running   192.0.2.12  node-1
+
+service/atlas-web: selector app=web, port 80, targetPort 8080, clusterIP 198.51.100.21
+endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
+
+atlas-web-a
+```
+
+两行 Pod 都是 1/1 Running。Service 的 selector 是 app=web，port=80、targetPort=8080，EndpointSlice 列出两个 ready=true 地址和 8080/TCP，客户端收到 atlas-web-a。配置匹配与请求成功需要分别读取，不能只看 Pod 的状态。
+
+EndpointSlice 保存控制信息。客户端请求 ClusterIP 后，由节点数据面选择后端并转发，不是把 HTTP 请求送进 API Server 或 EndpointSlice 对象。这里把现场 BusyBox wget 的访问行为渲染成 curl，地址为教学映射。正文与成功/失败保留实测含义，两个工具的退出码不能当作同一份原始值。
+
+证据说明：公开实验观察 k8s-service-selector 第 1 步，采于 2026-12-15。环境为 Kubernetes v1.34.10、containerd 1.7.29、单节点测试集群。真实 Namespace、地址与 UID 已省略，IP 作教学映射，wget 访问以 curl 命令展示，端点计数与正文保留实测值。
+
+</details>
+
+<a id="步骤-2只改-selector观察控制信息先变"></a>
+
+## 步骤 2：只把 selector 改为 app=api
+
+保持 Pod 标签、进程和监听端口不变，只改 Service selector。接着读端点并从两条访问路径发请求，比较它们各自的变化。
+
+### 先预测
+
+两个 Pod 的标签仍是 app=web，均 Ready。只把 Service selector 从 app=web 改为 app=api，待更新收敛后会看到哪组结果？
+
+1. 端点仍为 2，控制器忽略不匹配的 selector
+2. 端点归零，经 Service 失败，直连 Pod 仍成功
+3. 端点仍为 2，kube-proxy 因标签不匹配拒绝请求
+4. 端点归零，kubelet 随后重启两个 Pod
+
+### 操作
+
+```bash
+kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"selector":{"app":"api"}}}'
+kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+service/atlas-web patched
+endpointslice: endpoints []（空）
+
+curl: (7) Failed to connect（经 Service 失败）
+atlas-web-a（直连 Pod IP:8080 成功）
+```
+
+这次 EndpointSlice 的 endpoints 变为空，经 Service 的连接失败，直连 192.0.2.11:8080 仍得到 atlas-web-a。Service 要找 app=api，而两个后端仍带 app=web，控制器没有计算出匹配地址。
+
+节点数据面收到更新后，便没有这组 Service 的可用后端。空端点时具体采用拒绝还是丢弃等处理，取决于实现，不能仅凭 curl 失败定位某条内核规则。Pod 本身仍运行并就绪，selector 改动没有改 Pod 标签，也没有重启容器。
+
+patch 成功只说明对象写入完成。端点与节点规则还需异步更新，通常可见秒级变化，实际取决于队列与 WATCH 等状态，本课没有实测收敛时长。
+
+答案：第 2 项。
+
+本实验没有 app=api 的后端，按新 selector 计算出的端点集合为空，经 Service 失败。Pod 进程和监听没有改变，直连仍成功，实测 restarts=0。
+
+若马上读到的端点未变，先核对 patch 是否生效、是否尚未收敛，不能解释成控制器忽略 selector。kube-proxy 使用计算好的 Service/EndpointSlice 状态，不在每个请求中重新校验 Pod 标签。另一个端点非空却访问失败的例子是 targetPort 错误，后面会单独比较。Service 字段变更本身不触发容器重启，需用 restartCount 与退出事件核对其他原因。
+
+证据说明：公开实验观察 k8s-service-selector 第 2 步，采于 2026-12-15，Kubernetes v1.34.10。原 wget 经 Service rc=1，直连 rc=0，直连各后端的正文为 atlas-web-a/b。课文的 curl 错误属于教学呈现，Pod IP 为映射值。
+
+</details>
+
+<a id="步骤-3修回-selector-并重新采证"></a>
+
+## 步骤 3：改回 app=web，再取一组结果
+
+对象字段恢复后，重新查端点和发请求，确认匹配集合与实际访问都已跟上，而不是只看 patch 的返回。
+
+### 操作
+
+```bash
+kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"selector":{"app":"web"}}}'
+kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+service/atlas-web patched
+endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
+
+atlas-web-a
+```
+
+这次重新出现两个 ready=true 端点，端口仍为 8080，Service 请求返回 atlas-web-a。控制器重新计算匹配 Pod 并更新 EndpointSlice，节点数据面再据此维护转发。
+
+判断后端数量要查端点状态，判断某次命中了谁再看该次响应。一次拿到 atlas-web-a 只记录这次选择，后续也未必轮流命中。
+
+证据说明：公开实验观察 k8s-service-selector 第 3 步，采于 2026-12-15。端点数 2、原请求 rc=0 与正文 atlas-web-a 为实测值，地址和 curl 命令为教学渲染。
+
+</details>
+
+<a id="步骤-4只改-targetport端点仍-ready-但请求失败"></a>
+
+## 步骤 4：保持 selector，只改 targetPort
+
+把 targetPort 从 8080 改为 80，保持 Pod 与就绪检查不变。比较端点的地址、ready 和端口，再发两种路径的请求。
+
+### 操作
+
+```bash
+kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"ports":[{"port":80,"targetPort":80}]}}'
+kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+service/atlas-web patched
+endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 80/TCP
+
+curl: (7) Failed to connect（经 Service 失败）
+atlas-web-a（直连 Pod IP:8080 成功）
+```
+
+两个端点的 ready 仍为 true，但 ports 已变成 80/TCP。Service 请求失败，直连 Pod 的 8080 仍成功。这里的 readiness 检查 /work/ready 文件，并没有检查 Service 的端口映射。
+
+数据面按新端口连接 PodIP:80，而进程仍监听 8080。这组单变量对照把本次故障指向 targetPort 映射。直连检查的是 PodIP:8080，接下来应核对 Service 所选的 PodIP:80 是否有进程监听。
+
+证据说明：公开实验观察 k8s-service-targetport 第 2 步，采于 2026-12-15，Kubernetes v1.34.10。实测两个 Ready 端点、slice 端口 80，原 wget 经 Service rc=1、直连 8080 rc=0。curl 与 IP 是教学呈现。
+
+</details>
+
+<a id="步骤-5修回-targetport-并端到端验证"></a>
+
+## 步骤 5：恢复 8080，重新发起 Service 请求
+
+继续保留同样的观察项，读端点数、端口与就绪条件，再记录请求结果，验证这次恢复。
+
+### 操作
+
+```bash
+kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"ports":[{"port":80,"targetPort":8080}]}}'
+kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
+kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+service/atlas-web patched
+endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
+
+atlas-web-b
+```
+
+两个端点仍在，ready=true，端口回到 8080，客户端收到 atlas-web-b。本次返回的后端与前次不同，仍符合两个就绪后端都可被选择的条件。
+
+修复后重新取得的端点数量、slice 端口、原请求退出码和正文，各自说明一部分结果。读到 targetPort=8080 后，再用客户端的退出码与正文确认实际访问。
+
+证据说明：公开实验观察 k8s-service-targetport 第 3 步，采于 2026-12-15。正文 atlas-web-b 为实测值，一次响应仅说明该次命中的后端。
+
+</details>
+
+<a id="步骤-6区分控制信息与数据转发"></a>
+
+## 步骤 6：到节点数据面核对转发配置
+
+API 对象已经读过，若仍需解释 VIP 请求怎样转发，再先确认数据面模式，随后在授权范围内只读检查对应规则。
+
+### 操作
+
+```bash
+kubectl -n kube-system get configmap kube-proxy -o yaml
+# 仅在获准登录实验节点时执行（只读）：
+iptables-save | grep -i atlas-web
+```
+
+<details>
+<summary>看输出与解释</summary>
+
+```text
+kube-proxy configmap: mode 字段以集群实际配置为准（iptables / ipvs / nftables）
+节点侧（教学推演样例）：KUBE-SVC-* 链包含两条概率 DNAT 规则，分别指向 192.0.2.11:8080 与 192.0.2.12:8080
+```
+
+先读 kube-proxy 配置确定 mode，再选择对应检查方式。iptables 用规则选择后端并做 DNAT，IPVS 使用内核负载均衡器，nftables 使用自己的规则集。实际模式以集群配置为准。
+
+Cilium 等替代实现可接管 kube-proxy 的职责，此时不能仅因没找到预期 iptables 链就认定规则丢失。headless Service 的 clusterIP 为 None，没有这条 VIP 转发路径，DNS 返回后端地址。
+
+这里的 KUBE-SVC-\* 与概率 DNAT 描述是教学简化，未采集实际节点规则，具体链级关系需按目标实现核对。节点侧检查全程只读，不修改转发规则。
+
+</details>
+
+## 原理深读
+
+<details>
+<summary>沿着观察继续读</summary>
+
+<a id="endpointslice-控制器从-selector-到端点的控制循环"></a>
+
+### selector 改动怎样变成 EndpointSlice 更新
+
+EndpointSlice 控制器在 kube-controller-manager 中运行，调谐入口是 syncService（v1.34.0 pkg/controller/endpointslice/endpointslice\_controller.go 第 354 行）。informer 通过 LIST/WATCH 维护 Service 与 Pod，变化转成 key 进入工作队列。
+
+调谐时，控制器按 Service selector 找 Pod，再根据地址类型、端口和就绪等条件计算期望端点，与现有 slice 比较并提交差异。默认每个 slice 最多 100 个端点，--max-endpoints-per-slice 可调整，上限 1000。较大的 Service 会拆成多个 slice，减少单个对象的体积。
+
+Service key 对应的对象已经不存在时，也需要处理其名下 slice 的清理，删除同样是期望变化。对象是否存在、现有状态是否已符合期望，都要在本轮调谐中判断。
+
+targetRef 关联 Pod，ports 来自 Service targetPort 的解析。conditions.ready 表达该端点的就绪资格，不应只由地址出现来推断。通常它随 Pod 就绪变化，publishNotReadyAddresses 等配置会改变相关语义。本课使用普通 Service：selector 对照改变地址集合，targetPort 对照改变端口，两种改动都不直接修改 Pod。默认表格能看地址与端口，conditions.ready 要读 YAML、JSON 或显式字段投影。
+
+<a id="kube-proxy-与替代数据面控制信息如何变成转发"></a>
+
+### API 对象更新之后，请求由谁转发
+
+kube-proxy WATCH Service 与 EndpointSlice，在节点维护 VIP:port 到 PodIP:targetPort 的转发配置。iptables 模式可见 KUBE-SERVICES、KUBE-SVC-\* 等链，通过概率选择后端并执行 DNAT。规则规模随 Service 与端点数量增长，具体更新范围和链结构随版本实现变化，不能把教学示意当作节点实录。
+
+IPVS 将 VIP 绑定在 dummy 接口，由内核 IPVS 做调度。nftables 用集合与 verdict map 等结构组织规则。先用 kubectl -n kube-system get cm kube-proxy 确认实际模式，再查相应配置。
+
+在本课的 DNAT 模型中，conntrack 记录正向连接元组，回包再按反向关系还原，客户端看到 Service 地址。替代数据面如 Cilium 的 kube-proxy replacement 可通过 eBPF 接管转换，也可在 socket 层处理，检查方式要跟随实现，不能以 iptables 是否存在作为通用判据。
+
+externalTrafficPolicy: Local 涉及外部流量保留客户端源 IP 与本地后端选择，节点缺少本地端点时可能丢弃该类流量，应按入口方式核对。headless Service 没有 VIP 转发。端点 ready=true 也不保证目标端口正确，本课 targetPort 对照保留了这两项相互独立的条件。
+
+<a id="三层独立条件与排障顺序"></a>
+
+### 从地址、就绪条件和端口缩小范围
+
+本课普通 Service 的三个检查项是：selector 是否选到目标 Pod、targetPort 是否对应实际监听、端点是否具备就绪资格。核对这些字段后，还需检查客户端可达性、策略和数据面配置等连接前提。
+
+先读 EndpointSlice 的地址、端口与 conditions.ready。kubectl get endpointslices 的默认表不展示 ready，不能从 ENDPOINTS 一列推出后端已就绪。再直连预期监听端口，比较应用路径与 VIP 路径，必要时继续核对节点模式和规则。
+
+selector 对照中，端点集合为空而直连成功。targetPort 对照中，地址和 ready 保持，端口变化后经 Service 失败，直连 8080 仍成功。两组实验的变量不同，应按各自字段判断，并把 Pod 状态、请求与数据面配置对应到同一次排查记录。
+
+</details>
+
+<details>
+<summary>看系统对象与关系</summary>
 
 ## 系统对象与关系
 
-- 0：客户端 Pod
-- 1：节点数据面
-- 2：API Server
-- 3：EndpointSlice 控制器
-- 4：后端 web-a
-- 5：后端 web-b
+- 客户端 Pod
+- 节点数据面
+- API Server
+- EndpointSlice 控制器
+- 后端 web-a
+- 后端 web-b
 
 | 区域 | 对象 |
 | --- | --- |
@@ -31,249 +295,33 @@
 | 后端 web-a | 客户端 Pod | 返回 | 响应沿 conntrack 原路返回 |
 | 后端 web-b | 客户端 Pod | 返回 | 响应沿 conntrack 原路返回 |
 
-## 本课问题
-
-两个 Pod 都 Ready，为什么经 Service 的请求仍可能失败？
-
-## 步骤 1：采集健康基线
-
-先同时拿到配置对象与真实请求结果，后续每次只改一个条件，才能把失败归因到具体字段。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab get pods -l app=web -o wide
-kubectl -n atlas-lab get service atlas-web -o yaml
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-NAME    READY   STATUS    IP           NODE
-web-a   1/1     Running   192.0.2.11  node-1
-web-b   1/1     Running   192.0.2.12  node-1
-
-service/atlas-web: selector app=web, port 80, targetPort 8080, clusterIP 198.51.100.21
-endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
-
-atlas-web-a
-```
-
-基线包含三层事实：selector app=web 匹配两个 Pod；EndpointSlice 记录两个 ready=true 端点、端口 8080；经 Service 的请求返回正文。EndpointSlice 是控制信息，请求本身不经过 API Server，而由节点数据面转发。输出为教学渲染：现场客户端是 BusyBox wget，这里按接口约定用 curl 呈现同一行为，返回码与正文一致。
-
-证据说明：2026-12-15 现场实测节选，公开实验观察 k8s-service-selector 第 1 步；Kubernetes v1.34.10、containerd 1.7.29、单节点测试集群。真实 Namespace、地址与 UID 已省略，IP 为教学映射；wget 输出渲染为 curl，端点计数与正文保持实测值。
-
 </details>
-
-## 步骤 2：只改 selector，观察控制信息先变
-
-selector 是 Service 与 Pod 之间唯一的集合条件。只改这一个字段，可以分离『端点集合变化』与『Pod 自身状态』。
-
-### 先预测
-
-把 selector 从 app=web 改成 app=api，两个 Pod 仍 Ready。先预测：EndpointSlice 端点数与请求结果会怎样？
-
-1. 端点仍为 2，控制器忽略不匹配的 selector
-2. 端点归零，Service 请求失败，直连 Pod 仍成功
-3. 端点仍为 2，但 kube-proxy 因标签不匹配拒绝请求
-4. 端点归零，kubelet 随之重启两个 Pod
-
-### 操作
-
-```bash
-kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"selector":{"app":"api"}}}'
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-service/atlas-web patched
-endpointslice: endpoints []（空）
-
-curl: (7) Failed to connect（经 Service 失败）
-atlas-web-a（直连 Pod IP:8080 成功）
-```
-
-app=api 不匹配任何 Pod，EndpointSlice 控制器把端点清空，节点数据面随之撤掉转发规则，经 ClusterIP 的请求失败。两个 Pod 仍 Running 且 Ready，直连 Pod IP 成功：改 selector 不会重启 Pod，也不会修改 Pod 标签。控制信息的收敛是异步的，patch 返回成功不等于各节点规则已更新，通常秒级完成，具体延迟取决于控制器队列与 watch 链路，本课未实测该延迟。
-
-答案：第 2 项。
-
-selector 决定匹配集合：app=api 无匹配，控制器把端点清空，数据面没有可转发目标；Pod 生命周期不受 Service selector 影响，直连仍成功，实测 restarts=0。如何推翻其他选项：A 用 patch 后的 endpointslice 直接证伪，端点不会保持 2；若端点真的没变，先确认 patch 是否生效、观察是否早于控制器收敛，那时再考虑 A 的方向。C 的前半句在另一类故障里成立——targetPort 错误时端点保持 Ready 而请求失败（本课第 4 步），但端点数由控制器计算，kube-proxy 不校验标签，用 slice 端口字段即可区分这两种解释。D 用 restartCount 证伪；只有 liveness 失败、驱逐或手动删除才会重启，Service 字段变更不在其列。
-
-证据说明：2026-12-15 现场实测节选，公开实验观察 k8s-service-selector 第 2 步；Kubernetes v1.34.10。实测端点归零、经 Service 请求 rc=1、直连 rc=0 且正文分别为 atlas-web-a/b；课文渲染为 curl 错误文本，Pod IP 为教学映射。
-
-</details>
-
-## 步骤 3：修回 selector 并重新采证
-
-修复后必须同时验证状态与业务，不能只看对象改回来了。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"selector":{"app":"web"}}}'
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-service/atlas-web patched
-endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
-
-atlas-web-a
-```
-
-selector 恢复后控制器重新列举匹配 Pod 并写回端点，数据面恢复转发，请求再次返回正文。注意返回可能是 atlas-web-a 或 atlas-web-b：负载均衡在两个就绪端点间选择，单次请求的正文不能用来断言『只有一个后端工作』。
-
-证据说明：2026-12-15 现场实测节选，公开实验观察 k8s-service-selector 第 3 步；端点 2、请求 rc=0、正文 atlas-web-a 为实测值，IP 与客户端命令为教学渲染。
-
-</details>
-
-## 步骤 4：只改 targetPort，端点仍 Ready 但请求失败
-
-就绪探针通过不代表端口映射正确。把 targetPort 从 8080 改成 80，可以证伪『端点 Ready 就能排除端口问题』。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"ports":[{"port":80,"targetPort":80}]}}'
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-service/atlas-web patched
-endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 80/TCP
-
-curl: (7) Failed to connect（经 Service 失败）
-atlas-web-a（直连 Pod IP:8080 成功）
-```
-
-EndpointSlice 的端口跟随 targetPort 变为 80，两个端点仍 ready=true，因为就绪探针检查的是容器内 /work/ready 文件，与 Service 端口无关。数据面把请求 DNAT 到 PodIP:80，而进程监听 8080，连接失败。直连 8080 成功证明应用与 Pod 网络正常，故障被定位在端口映射这一层。
-
-证据说明：2026-12-15 现场实测节选，公开实验观察 k8s-service-targetport 第 2 步；Kubernetes v1.34.10。实测两个 Ready 端点、slice 端口 80、经 Service 请求 rc=1、直连 8080 rc=0；课文渲染为 curl，IP 为教学映射。
-
-</details>
-
-## 步骤 5：修回 targetPort 并端到端验证
-
-与 selector 实验一样，修复的验收是状态加业务两项证据。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"ports":[{"port":80,"targetPort":8080}]}}'
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-service/atlas-web patched
-endpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP
-
-atlas-web-b
-```
-
-端口恢复后请求成功，本次返回 atlas-web-b。与修复前相比，端点计数、slice 端口、请求返回码和正文四项都要重新采集；只确认对象字段改回 8080 不构成完成。
-
-证据说明：2026-12-15 现场实测节选，公开实验观察 k8s-service-targetport 第 3 步；正文 atlas-web-b 为实测值，说明负载均衡可能命中任一后端。
-
-</details>
-
-## 步骤 6：区分控制信息与数据转发
-
-排障时要能回答『请求现在停在哪一层』。控制信息在 API 对象里，转发规则在节点内核或替代数据面里，两者要分别核对。
-
-### 操作
-
-```bash
-kubectl -n kube-system get configmap kube-proxy -o yaml
-# 仅在获准登录实验节点时执行（只读）：
-iptables-save | grep -i atlas-web
-```
-
-<details>
-<summary>展开观察、解释与预测答案</summary>
-
-```text
-kube-proxy configmap: mode 字段以集群实际配置为准（iptables / ipvs / nftables）
-节点侧（教学推演样例）：KUBE-SVC-* 链包含两条概率 DNAT 规则，分别指向 192.0.2.11:8080 与 192.0.2.12:8080
-```
-
-kube-proxy 以 Service 与 EndpointSlice 为输入，在节点上维护转发规则；模式由配置决定，可选 iptables、IPVS、nftables，以集群实际配置为准。iptables 模式用概率 DNAT 选择后端，IPVS 用内核负载均衡器，nftables 用 nftables 规则集。替代数据面（如 Cilium 的 kube-proxy replacement）可以完全绕过 kube-proxy，此时查 iptables 规则没有意义，应查对应数据面的状态命令。headless Service（clusterIP: None）没有 VIP 转发，DNS 直接返回 Pod IP。本步节点侧输出为教学推演，未在现场采集；只读检查不修改任何规则。
-
-</details>
-
-## 原理深读
-
-### EndpointSlice 控制器：从 selector 到端点的控制循环
-
-EndpointSlice 控制器在 kube-controller-manager 内运行，入口是 syncService（v1.34.0 pkg/controller/endpointslice/endpointslice\_controller.go 第 354 行）。
-
-它通过 informer LIST/WATCH Service 与 Pod，把 key 放入工作队列；调谐时列举 Service selector 匹配的 Pod，按就绪条件、地址类型与端口计算期望端点，再与现有 EndpointSlice 比较，只提交差异。
-
-默认每个 slice 最多 100 个端点，可用 kube-controller-manager 的 --max-endpoints-per-slice 调整，上限 1000；大 Service 因此拆成多个 slice，避免单个 Endpoints 对象过大。
-
-源码问题：syncService 收到一个不存在的 Service key 时会走哪条分支，为什么删除 Service 也要触发调谐？答案是删除分支会清理该 Service 名下的 slice，控制器以『期望状态减当前状态』驱动，删除同样是期望变化。
-
-端点字段中 conditions.ready 来自 Pod 的 readiness 状态，targetRef 指向 Pod，ports 来自 Service 的 targetPort 解析。这解释了本课实测：selector 变化先反映为 slice 端点归零，targetPort 变化先反映为 slice 端口字段，两者都不触碰 Pod。
-
-### kube-proxy 与替代数据面：控制信息如何变成转发
-
-kube-proxy 在每个节点 WATCH Service 与 EndpointSlice，把 VIP:port 翻译成后端 PodIP:targetPort 的转发规则。iptables 模式为每个 Service 生成 KUBE-SERVICES 链入口，按概率跳转到 KUBE-SVC-\* 链再 DNAT 到具体端点；规则数随 Service 与端点线性增长，更新是整链替换。
-
-IPVS 模式把 VIP 绑在 dummy 接口上用内核 IPVS 做调度，规则查找复杂度更低。nftables 模式用 nftables 集合与 verdict map 组织规则。模式由 kube-proxy 配置决定，不要假设某个默认值，用 kubectl -n kube-system get cm kube-proxy 核对。
-
-请求的回程依赖 conntrack：DNAT 建立的正向元组被记录，响应按反向元组还原源地址，客户端看到的始终是 ClusterIP。替代数据面如 Cilium 的 kube-proxy replacement 用 eBPF 在 socket 层做转换，节点上可能没有 iptables 规则；排障命令必须跟随实际数据面。
-
-反例与边界：externalTrafficPolicy: Local 保留客户端源 IP，但节点无本地端点时流量被丢弃；headless Service 不经过 VIP 转发；EndpointSlice ready=true 只说明探针通过，targetPort 错误时请求照样失败，本课第 4 步是实测证据。
-
-### 三层独立条件与排障顺序
-
-经 Service 的请求成功需要三层条件同时成立：selector 匹配出非空集合（控制信息），targetPort 与容器实际监听端口一致（配置映射），端点 ready=true（就绪资格）。
-
-三层各自独立失败，症状却都是『连接失败』，因此排障顺序应当是：先 get endpointslices 看端点数与端口，再直连 Pod IP:targetPort 分离应用层，最后核对节点转发规则与数据面模式。本课实测给出两个可证伪对照：selector 错误时端点归零而直连成功；targetPort 错误时端点仍 Ready 而直连 8080 成功。缺少任何一层证据都不能结案。
-
-常见反例：把『Pod 都 Running』当作 Service 健康的证据（Running 不等于 Ready，更不等于端口映射正确）；用单次请求正文断言后端数量（负载均衡会轮换）；在替代数据面集群里查 iptables 规则得出『规则丢失』的错误结论。
 
 ## 迁移练习
 
-某 Service 的 EndpointSlice 有 3 个 ready=true 端点、端口 8080。客户端经 ClusterIP 请求超时，直连任一 Pod IP:8080 都成功。下一步最有区分度的检查是什么？
+换一个场景，再用刚才的机制判断一次。
 
-1. 在客户端节点抓包，确认 SYN 是否到达后端 Pod
-2. 删除该 EndpointSlice，让控制器重建端点
-3. 核对 Service 的 targetPort 与节点数据面转发规则
-4. 核对 CoreDNS 对该 Service 的解析结果与 ClusterIP 是否一致
+EndpointSlice 有 3 个 ready=true 端点，端口为 8080。客户端直接访问 ClusterIP 超时，直连每个 Pod IP:8080 都成功。下一步先核对什么？
+
+1. 在客户端节点抓包，观察 SYN 是否到达后端 Pod
+2. 删除 EndpointSlice，让控制器重建
+3. 核对 Service targetPort 和节点数据面规则
+4. 核对 CoreDNS 解析结果是否等于 ClusterIP
 
 <details>
-<summary>展开迁移题答案</summary>
+<summary>看答案与理由</summary>
 
 答案：第 3 项。
 
-直连 Pod IP:8080 成功，说明应用与 Pod 网络路径正常；端点非空且 Ready，说明 selector 与就绪资格正常。剩下能同时解释『经 VIP 失败、直连成功』的只有端口映射与节点转发规则，核对 targetPort 与数据面最有区分度。其他选项何时再考虑：抓包在直连也失败时才有区分度，能分清报文没出客户端、没到后端还是后端没回；删除 slice 会被控制器按原样重建，还破坏现场证据，只有对比控制器日志确认 slice 本身损坏时才考虑；DNS 核对适用于症状为域名解析失败或解析到错误地址时，本题症状是连接超时且已用 ClusterIP 语义，解析不在嫌疑链上。
+同一客户端能直连被测端口，端点也非空且就绪，先比较 Service 的端口映射与实际节点转发配置，能直接检查 VIP 路径新增的条件。这是优先检查方向，并不能排除按路径生效的策略等其他问题。
+
+抓包也能帮助定位 VIP 请求，应在确认模式、规则和采集范围后使用，不必等所有直连都失败才有价值。直接删除 slice 会改变现场，控制器也可能按相同期望重建。这里已经直接访问 ClusterIP，DNS 不参与这次寻址；若换成域名失败，再核对解析。
 
 </details>
 
 ## 独立复现与预检
 
-可丢弃的单节点测试集群与 kubectl 权限，允许创建临时 Namespace 及其中 Pod/Service；节点缓存 busybox:1.36.1 或等价小镜像（含 sh、httpd、wget）。只使用本课独立 Namespace atlas-lab，不触碰既有工作负载。停止条件：镜像不可用、准入拒绝、Namespace 已存在且非本课所有、或任何对象身份不符时立即停止并清理。
+使用可丢弃的单节点测试集群，kubectl 需有创建 Namespace atlas-lab 及其中 Pod/Service 的权限。节点缓存 busybox:1.36.1 或等价镜像，包含 sh、httpd、wget。Namespace 必须由本课独占创建，不能与其他实验混用。镜像不可用、准入拒绝、已有同名 Namespace 不属于本课，或任何对象身份不符时停止，确认归属后清理。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -343,21 +391,29 @@ kubectl -n atlas-lab patch service atlas-web --type=merge -p '{"spec":{"ports":[
 kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/
 ```
 
-预期与验证：健康时 wget 返回 atlas-web-a 或 atlas-web-b；selector 改为 app=api 后端点归零、请求 rc 非 0；修回后恢复；targetPort=80 时两个端点仍 Ready 但请求失败，直连 Pod IP:8080 成功；修回 8080 后请求恢复。每一步都同时记录端点状态与请求结果。
+预期与验证：基线 wget 应返回 atlas-web-a 或 atlas-web-b。selector 改成 app=api 并收敛后，端点集合为空，请求 rc 非 0，改回后恢复。targetPort=80 的对照预期地址仍在且 ready=true，经 Service 失败，直连监听端口 8080 成功，改回后恢复。下列命令没有逐步列出所有端点和直连检查，不能把未执行的检查当作 lab 已取得的证据。每个结论都需对应状态与请求读数。
+
 
 ## 清理
 
-kubectl delete namespace atlas-lab --wait=true，随后 kubectl get namespace atlas-lab --ignore-not-found 确认为空。只删除本课创建且标签确认的 Namespace；发现额外对象或身份不符时停止删除并报告管理员。
+确认 atlas-lab 为本课创建且标签、对象身份匹配后，执行 kubectl delete namespace atlas-lab --wait=true，随后执行 kubectl get namespace atlas-lab --ignore-not-found，确认没有输出。发现额外对象或身份不符时停止删除并报告管理员。
 
 ## 关联实测
 
-- [Service 选择条件改变时，端点和请求如何变化](observation-k8s-service-selector.md)：2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。
-- [两个 Ready 端点为何仍无法提供请求](observation-k8s-service-targetport.md)：2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。
-- [就绪数变化会重启容器吗](observation-k8s-readiness.md)：2026-12-15 现场实测节选。真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略；命令以 $NS 和教学变量展示，省略显式 context、kubeconfig 及 resourceVersion 保护，完整执行以 lab.py 为准。输出为实际 JSON 的字段投影；浏览器参数修改产生的输出属于教学模拟。
+- [两个 Pod 都 Ready，再看 Service 选中了谁](observation-k8s-service-selector.md)：这些字段节选自 2026-12-15 的现场实测 JSON，真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略。命令用 $NS 和教学变量展示，省略了显式 context、kubeconfig 及 resourceVersion 保护。复现须使用完整 lab.py，不能把节选当作执行脚本。浏览器修改参数后生成的输出属于教学模拟。
+- [端点 Ready，还要对照目标端口](observation-k8s-service-targetport.md)：这些字段节选自 2026-12-15 的现场实测 JSON，真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略。命令用 $NS 和教学变量展示，省略了显式 context、kubeconfig 及 resourceVersion 保护。复现须使用完整 lab.py，不能把节选当作执行脚本。浏览器修改参数后生成的输出属于教学模拟。
+- [不 Ready 的 Pod，直连还能回包吗](observation-k8s-readiness.md)：这些字段节选自 2026-12-15 的现场实测 JSON，真实 Namespace、地址、Pod UID、容器 ID 和进程身份已省略。命令用 $NS 和教学变量展示，省略了显式 context、kubeconfig 及 resourceVersion 保护。复现须使用完整 lab.py，不能把节选当作执行脚本。浏览器修改参数后生成的输出属于教学模拟。
 
 ## 来源
 
-现场实测：步骤 1–5 的端点计数、端口、返回码与正文来自公开实验观察 k8s-service-selector 与 k8s-service-targetport（2026-12-15 现场实测节选）；课文把 BusyBox wget 渲染为 curl，真实 Namespace、地址与 UID 以教学映射替代。步骤 6 的节点规则输出与收敛时间描述为教学推演，未实测。浏览器中修改 selector、端口或就绪数产生的输出属教学模拟，与现场观察分开展示。实验未创建 Deployment，后端为直接创建的独立 Pod。
+<details>
+<summary>看来源、版本与改编范围</summary>
+
+现场实测：步骤 1–5 的端点计数、端口、原请求退出码和正文取自公开实验观察《两个 Pod 都 Ready，再看 Service 选中了谁》（k8s-service-selector）与《端点 Ready，还要对照目标端口》（k8s-service-targetport），事实日期为 2026-12-15。实际客户端为 BusyBox wget，课文以 curl 呈现访问行为，地址、Namespace 与 UID 作教学映射。curl 错误码与 wget 的原 rc 分别解释，不视为逐字相同的工具输出。
+
+步骤 6 的节点规则与收敛描述为教学推演，未现场采集。浏览器修改 selector、端口或就绪数的结果属于教学模拟。现场后端是 API 直接创建的独立 Pod，未创建 Deployment。
+
+内容修订：1。
 
 事实日期：2026-12-15
 
@@ -369,13 +425,17 @@ kubectl delete namespace atlas-lab --wait=true，随后 kubectl get namespace at
 - [Kubernetes 文档：调试 Service](<https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/>)
 - [v1.34.0 源码：EndpointSlice 控制器 syncService](<https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/endpointslice/endpointslice_controller.go#L354>)
 
+</details>
+
 ## 关联课程与演练
 
-- [service-selector](service-selector.md)
-- [probes](probes.md)
-- [dns-path](dns-path.md)
-- [controllers](controllers.md)
-- [route-nat](route-nat.md)
+- [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md)
+- [一个 ready 文件，三处状态](probes.md)
+- [查一次 DNS，先从 resolv.conf 看起](dns-path.md)
+- [ReplicaSet 怎样处理副本变化](controllers.md)
+- [后端回包了，客户端为什么还在等？](route-nat.md)
+
+上一篇：[一个 ready 文件，三处状态](probes.md) · 下一篇：[查一次 DNS，先从 resolv.conf 看起](dns-path.md)
 
 ---
 

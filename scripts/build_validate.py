@@ -28,6 +28,12 @@ IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 SAFE_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "127.0.0.0/8")]
 UNSAFE_HTML = re.compile(r"<\s*/?\s*(?:script|iframe|object|embed|style|img|svg|video|audio)\b|(?:javascript|vbscript)\s*:|data:\s*(?:text/html|image/svg|application/)", re.I)
 SECRET = re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b")
+# Match ECMAScript trim()/\s rather than Python's different Unicode whitespace set.
+COMMAND_SPACE = re.compile(r"[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+
+
+def normalized_command(value):
+    return COMMAND_SPACE.sub(" ", value).strip(" ")
 
 
 class Invalid(ValueError):
@@ -309,18 +315,28 @@ def validate_item(item, group, where):
         text(item[k], where + "." + k)
     if item["level"] not in ("入门", "进阶", "挑战"):
         fail(where + ".level", "unknown difficulty")
-    probes, commands = [], []
+    probes, commands = [], {}
     for n, probe in enumerate(array(item["probes"], where + ".probes", 4, 64)):
         w = f"{where}.probes[{n}]"
-        obj(probe, w, ("id", "label", "command", "before", "after", "focus", "interpret"), ("evidence",))
+        obj(probe, w, ("id", "label", "command", "before", "after", "focus", "interpret"), ("evidence", "afterCommand"))
         probes.append(identifier(probe["id"], w + ".id"))
         for k in ("label", "command", "before", "after", "interpret"):
             text(probe[k], w + "." + k)
-        commands.append(probe["command"])
+        if "afterCommand" in probe:
+            text(probe["afterCommand"], w + ".afterCommand")
+        for phase in ("command", "afterCommand"):
+            if phase not in probe:
+                continue
+            command = normalized_command(probe[phase])
+            if not command:
+                fail(w + "." + phase, "expected nonempty command after whitespace normalization")
+            if command in commands and commands[command] != probe["id"]:
+                fail(where + ".probes", "duplicate probe command across phases for different IDs")
+            commands[command] = probe["id"]
         integer(probe["focus"], w + ".focus", 0, len(item["nodes"]) - 1)
         if "evidence" in probe:
             text(probe["evidence"], w + ".evidence")
-    if len(set(probes)) != len(probes) or len(set(commands)) != len(commands):
+    if len(set(probes)) != len(probes):
         fail(where + ".probes", "duplicate probe ID or command")
     for k in ("hypotheses", "fixes"):
         labels, correct = [], 0
@@ -331,6 +347,8 @@ def validate_item(item, group, where):
             text(choice["reason"], w + ".reason")
             if k == "fixes":
                 text(choice["command"], w + ".command")
+                if normalized_command(choice["command"]) in commands:
+                    fail(w + ".command", "fix command conflicts with a probe command")
             if type(choice["correct"]) is not bool:
                 fail(w + ".correct", "expected boolean")
             correct += choice["correct"]

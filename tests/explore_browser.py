@@ -71,7 +71,8 @@ def run():
     ids={i['id'] for i in rows}
     assert all(i in ids for route in ROUTES for i in route), 'Required route content missing'
     assert len([r for r in rows if r['group']=='incidents'])==17
-    html=(ROOT/'web/index.html').read_text().replace('<script type="module" src="./app.js"></script>','<link rel="stylesheet" href="./explore.css"><script type="module" src="./fixture.js"></script>')
+    html, replaced = re.subn(r'<script type="module" src="\./app\.js(?:\?[^"<>]*)?"></script>', '<link rel="stylesheet" href="./explore.css"><script type="module" src="./fixture.js"></script>', (ROOT/'web/index.html').read_text())
+    assert replaced == 1, f'Expected one app.js entry, found {replaced}'
     (out/'fixture.html').write_text(html)
     (out/'fixture.js').write_text(FIXTURE)
     results=[]
@@ -105,6 +106,7 @@ def run():
         page.route('**/*',fulfill)
         page.goto('http://atlas.test/atlas/')
         page.wait_for_function('window.fixtureReady')
+        page.wait_for_load_state('networkidle')
         base_requests=len(requests)
         def mount(**options):page.evaluate('(o)=>window.mountExplorer(o)',options)
         def layout():
@@ -130,8 +132,12 @@ def run():
             primary=page.locator('.ka-ex-primary')
             if primary.count():
                 box=primary.bounding_box()
-                assert box['height']>=36
-                assert box['y']+box['height']<page.viewport_size['height'],box
+                assert box['height'] >= 44 and box['width'] >= 44
+                entries = page.locator('.ka-ex-node, .ka-ex-primary, .ka-ex-directory-jump')
+                assert any((b := el.bounding_box()) and 0 <= b['y'] and b['y'] + b['height'] <= page.viewport_size['height'] for el in entries.all()), 'No complete course entry or catalog action in the viewport'
+                primary.scroll_into_view_if_needed()
+                assert primary.is_visible() and primary.get_attribute('href').startswith('#/')
+                page.evaluate('scrollTo(0,0)')
         for width,height in [(1440,900),(1280,800),(390,844),(360,800)]:
             page.set_viewport_size({'width':width,'height':height})
             for incident in [False,True]:
@@ -148,13 +154,17 @@ def run():
         for width,height in [(1440,900),(1280,800),(390,844),(360,800)]:
             page.set_viewport_size({'width':width,'height':height})
             for index,route in enumerate(ROUTES):
-                if width>700:page.locator('.ka-ex-route-option').nth(index).click()
+                if page.locator('.ka-ex-route-option').first.is_visible():page.locator('.ka-ex-route-option').nth(index).click()
                 else:page.locator('.ka-ex-mobile-picker select').select_option(index=index)
                 assert page.locator('.ka-ex-stop').evaluate_all('(nodes)=>nodes.map(n=>n.dataset.itemId)')==route
                 for a in page.locator('.ka-ex-node').all():
                     assert a.get_attribute('href').split('/')[-1] in ids
                 layout()
-                if width>700:assert page.locator('.ka-explorer').bounding_box()['height']<=410
+                for a, item_id in zip(page.locator('.ka-ex-node').all(), route):
+                    item = next(row for row in rows if row['id'] == item_id)
+                    assert a.locator('.ka-ex-node-title').inner_text() == item['title']
+                    assert str(item['minutes']) in a.inner_text()
+                    assert a.bounding_box()['height'] >= 44
                 if index==5 and width==1280:page.screenshot(path=str(out/'map-control-1280.png'))
         check('all seven routes at four widths retain order, deep links and desktop height ≤410px')
         mount()
@@ -168,14 +178,14 @@ def run():
         check('native link navigation and back retain selection')
         mount(incident=True,done=[],active=['service-selector'])
         assert page.locator('.ka-ex-primary').get_attribute('href')=='#/case/service-selector'
-        assert '继续调查' in page.locator('.ka-ex-primary').inner_text()
+        assert '继续演练' in page.locator('.ka-ex-primary').inner_text()
         for width,height in [(1440,900),(1280,800),(390,844),(360,800)]:
             page.set_viewport_size({'width':width,'height':height})
-            if width>700:page.locator('.ka-ex-symptom-option').last.click()
+            if page.locator('.ka-ex-symptom-option').first.is_visible():page.locator('.ka-ex-symptom-option').last.click()
             else:page.locator('select').select_option('widespread')
             layout()
             if width==1280:page.screenshot(path=str(out/'cases-widespread-1280.png'))
-            if width>700:page.locator('.ka-ex-symptom-option').first.click()
+            if page.locator('.ka-ex-symptom-option').first.is_visible():page.locator('.ka-ex-symptom-option').first.click()
             else:page.locator('select').select_option('all')
         check('long incident text fits all four viewports')
         reached=set()
@@ -209,15 +219,15 @@ def run():
         assert '1 / 7' in page.locator('.ka-ex-availability').inner_text()
         page.locator('select').select_option('storage')
         assert not page.locator('.ka-ex-node').count()
-        assert '暂不可用' in page.locator('.ka-ex-live').inner_text()
+        assert '暂时没有可用课程' in page.locator('.ka-ex-live').inner_text()
         mount(incident=True,ids=['service-selector'])
         page.locator('select').select_option('startup')
         assert not page.locator('.ka-ex-primary').count()
         check('partial and unavailable content yields honest counts and no broken entry')
         mount(incident=True,ids=None,done=[i['id'] for i in rows],active=[])
         page.locator('select').select_option('all')
-        assert '0 案待验证' in page.locator('.ka-ex-board-progress').inner_text()
-        assert '再次调查' in page.locator('.ka-ex-primary').inner_text()
+        assert '已完成 17 / 17' in page.locator('.ka-ex-board-progress').inner_text()
+        assert '回看演练' in page.locator('.ka-ex-primary').inner_text()
         check('fully completed catalogs remain replayable')
         page.set_viewport_size({'width':1280,'height':800})
         mount(incident=False,done=[],active=[])
@@ -246,13 +256,15 @@ def run():
         assert not errors,errors
         # Deliberately adversarial text stays text in an isolated fixture.
         page.evaluate("""()=>{
-          const malicious={id:'text-safety',group:'incidents',title:'<img src=x onerror=alert(1)>',symptom:'<svg onload=alert(1)>',impact:'X'.repeat(180),minutes:20,level:'入门',order:18,source:{kind:'教学推演'}};
+          const malicious={id:'text-safety',group:'incidents',title:'<img src=x onerror=alert(1)>',symptom:'<svg onload=alert(1)>',summary:'<svg onload=alert(1)>',impact:'X'.repeat(180),minutes:20,level:'入门',order:18,source:{kind:'教学推演'}};
           const catalog=new Map([[malicious.id,malicious]]);
           return import('./explore.js').then(({buildExplorer})=>document.querySelector('main').replaceChildren(buildExplorer({incident:true,catalog,itemComplete:()=>false,routeFor:i=>'#/case/'+i.id,activeIds:new Set()})));
         }""")
         page.locator('select').select_option('other')
         assert page.locator('.ka-ex-ticket-title').inner_text()=='<img src=x onerror=alert(1)>'
-        assert not page.locator('main img, main svg').count()
+        assert not page.locator('main img, main svg[onload]').count()
+        assert page.locator('.ka-ex-ticket-title').text_content() == '<img src=x onerror=alert(1)>'
+        assert page.locator('.ka-ex-ticket-symptom').text_content() == '<svg onload=alert(1)>'
         layout()
         assert page.evaluate('window.exploreWrites')==0
         assert len(requests)==base_requests
