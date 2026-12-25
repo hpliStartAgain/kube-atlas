@@ -336,12 +336,12 @@ umount "$LOWER"
 
 ## 关联阅读
 
-- [从一个程序装出 OCI Bundle](oci-bundle.md)
+- [没有镜像，只有一个程序，能让 runc 跑起来吗？](oci-bundle.md)
 - [create 之后，程序启动了吗？](runc-life.md)
-- [从 merged 改文件，upper 里留下了什么](overlay-copy.md)
-- [第一次通信时，网桥知道多少？](bridge-fdb.md)
-- [沿一对 veth 查收发方向](veth-pair.md)
-- [能力集和 Seccomp，分别怎样核对？](capabilities.md)
+- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
+- [第一次通信，网桥还不认识对方，帧往哪儿走？](bridge-fdb.md)
+- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
+- [drop ALL 写进去了，线程身上真的没能力了吗？](capabilities.md)
 
 ---
 

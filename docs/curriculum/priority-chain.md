@@ -4,7 +4,7 @@
 
 ## 现场问题
 
-10:02，新租户 tenant-b 的 ingester 上线。10:03 至 10:09，metrics 命名空间的生产 ingester 陆续终止并重建，新建的 Pod 大多 Pending。写入网关返回 503，提示可写副本不足。所有节点都是 Ready。
+10:02，新租户 tenant-b 的 ingester 上线。10:03 到 10:09，metrics 命名空间的生产 ingester 陆续终止并重建，新建的 Pod 大多 Pending。写入网关返回 503，提示可写副本不足。所有节点都是 Ready。
 
 影响：生产指标写入大面积失败。客户端开始重试，写入网关的请求量迅速上升。
 
@@ -32,7 +32,7 @@ for i in $(seq 10); do curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'Conte
 <details>
 <summary>看检查线索</summary>
 
-每个数字对应一次推送，分别数成功响应和 503 的占比。这里只打印状态码，没有错误正文，503 的具体含义需另查网关响应或日志，不能据此判断剩余可写副本数。前后比较时也要核对请求入口、样本和采样时间。
+数一数 200 和 503 各几个。这里只有状态码，503 背后的原因得看网关的响应正文或日志。
 
 </details>
 
@@ -56,7 +56,7 @@ kubectl get deploy ingester -n metrics; kubectl get pods -n metrics -l app=inges
 <details>
 <summary>看检查线索</summary>
 
-Deployment 表的 READY 是就绪数与期望数，AVAILABLE 是满足可用条件的副本数，最后单独一行是 Pending Pod 数。先看缺少多少就绪副本，再用 Pending 数缩小检查范围。Pending 不只发生在调度前，其他未就绪副本也未必都在启动，具体阶段需另看 Pod 的节点绑定、条件和事件。
+READY 是就绪数和期望数，AVAILABLE 是可用副本数，最后那一行是 Pending 的 Pod 数。先看缺了几个，再看其中几个卡在 Pending。
 
 </details>
 
@@ -82,7 +82,7 @@ kubectl get events -A --field-selector reason=Preempted --sort-by=.lastTimestamp
 <details>
 <summary>看检查线索</summary>
 
-OBJECT 是被抢占的 Pod，MESSAGE 给出抢占者 UID 和节点，可据此逐次关联双方。LAST SEEN 是距最后记录的相对时间，比较两次查询要扣除查询间隔，不能只因这个数字变大就判断事件停止。确认有没有新增抢占，还需事件时间、次数和后续观察。
+OBJECT 是被抢占的 Pod，MESSAGE 里有抢占者的 UID 和节点，拿 UID 去找抢占者是谁。LAST SEEN 是相对时间，两次查询比较时要扣掉查询间隔。
 
 </details>
 
@@ -111,7 +111,7 @@ kubectl get pods -A -l app=ingester -o custom-columns=NS:.metadata.namespace,NAM
 <details>
 <summary>看检查线索</summary>
 
-按 UID 查找事件里的抢占者，记录它的 NS、PRIO 和 CLASS，再与被抢占对象对照。PRIO 是 Pod 实际的优先级数值，CLASS 是 PriorityClass 名称，同一工作负载的对象也可能不同。这份列表是节选且没有创建时间，缺失对象或新旧关系需另查，不能从名称猜。
+拿事件里的 UID 在这张表里找抢占者，记下它的 NS、PRIO 和 CLASS，再和被抢占的那个比。PRIO 是 Pod 实际的优先级数值，同一个工作负载的 Pod 也可能不一样。
 
 </details>
 
@@ -142,7 +142,7 @@ kubectl get priorityclass
 <details>
 <summary>看检查线索</summary>
 
-对照 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY，分别看优先级数值、是否给未指定类的新 Pod 作默认值，以及是否允许抢占较低优先级对象。默认类不会追溯改写已有 Pod。AGE 是类对象的年龄，若要关联某批 Pod 的创建时间或默认值变更，还需查对象详情与变更记录。
+看 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY：数值多大、是不是新 Pod 的默认值、允不允许抢低优先级的。默认类不会回头改已有的 Pod。
 
 </details>
 
@@ -172,7 +172,7 @@ kubectl describe nodes -l pool=metrics | grep -E '^Name:|^  memory'
 <details>
 <summary>看检查线索</summary>
 
-每个节点的 memory 行先列 requests，再列 limits，括号内是占可分配内存的比例，这些都不是实际用量。按节点计算请求余量，再与待调度 Pod 的请求比较，不能把多台节点的空余拼成一块。能否调度或抢占，还受节点选择、污点和优先级等条件影响，需结合失败事件核对。
+每个节点的 memory 行先列 requests、再列 limits，括号里是占可分配量的比例，都不是实际用量。按单个节点看余量，几台的空余拼不成一块。
 
 </details>
 
@@ -258,52 +258,50 @@ kubectl -n metrics create poddisruptionbudget ingester --selector=app=ingester -
 
 ### 判断说明
 
-- 新租户配置错了，写到了生产网关（不成立）：当前事件能关联到生产 ingester 被抢占，却没有展示 tenant-b 的请求是否进入生产网关。按本案设定，可写副本不足是网关报错的原因，因此先处理副本损失。若要排除路由配置，还需核对网关日志里的租户身份和请求去向。
-- 节点故障导致 ingester 重建（不成立）：事件原因是 Preempted，不是 Evicted 或 NodeNotReady，节点也全部 Ready。事件里出现驱逐、节点失联或节点压力时，才是这个方向。
-- 写入网关过载是根因（不成立）：场景时间线给定先有副本终止重建，后有客户端重试和请求量上升，因而优先恢复 ingester。探针没有展示网关负载或完整请求时序，不能只凭 503 确认过载的因果顺序。副本恢复后仍有错误时，应补查网关资源和请求记录。
-- 新的默认优先级引发抢占级联（成立）：当前 medium 是全局默认类，Pod 节选同时有优先级 0 和 1000，事件中的抢占者 UID 又能对应 tenant-b 和 metrics 的 Pod。本案给定 medium 在前一天创建时就设为默认，补建对象因此继承它。实际还需 Pod 创建时间、控制器归属和默认值变更记录，才能完整还原级联。
+- 新租户配置错了，写到了生产网关（不成立）：新租户一上线生产就挂，最先想到的是它把数据写进了生产网关。可事件对得上的是生产 ingester 被抢占，没有迹象显示 tenant-b 的请求进了生产网关。按本案设定，网关报错是因为可写副本不够。
+- 节点故障导致 ingester 重建（不成立）：ingester 接连终止重建，像是节点出了问题。可事件原因是 Preempted，不是 Evicted 或 NodeNotReady，节点也全都 Ready。
+- 写入网关过载是根因（不成立）：网关请求量在暴涨，很容易把它当成源头。可场景时间线是先有副本终止重建，后有客户端重试和请求量上升，请求量是结果，不是起因。
+- 新的默认优先级引发抢占级联（成立）：当前 medium 是全局默认类，Pod 节选里同时有优先级 0 和 1000，事件里的抢占者 UID 又能对上 tenant-b 和 metrics 的 Pod。本案给定 medium 在前一天创建时就设成了默认，补建的对象因此继承了它。
 
 ### 处置说明
 
-- 重启写入网关（不采用）：可写副本不足不是网关造成的，重启后照样 503，重启期间还会丢掉正在处理的请求。ingester 已经恢复、网关自己仍然异常时，才需要重启。
-- 删掉 Pending 的 ingester 让它重建（不采用）：补建的 Pod 还是 medium，资源不够时继续 Pending，一有位置还可能去抢别人。成员反复变化，哈希环会更不稳定。Pending 是由已经消失的临时条件造成的，比如节点短暂不可调度，删掉重建才有意义。
-- 缩容新租户，扩容节点池（有效）：先停掉新的抢占来源，再补足容量，让被抢占的生产 ingester 重新调度上去。生产恢复以后，在维护窗口给生产 ingester 显式设置 high，再评审要不要保留 globalDefault。止血时不要改生产 ingester 的模板，那会触发一次滚动重启。做完后复查 Preempted 事件、ingester 就绪数和写入结果。
-- 给生产 ingester 加 PodDisruptionBudget（不采用）：Kubernetes 文档说明，抢占时会考虑 PDB，但不保证遵守。它挡不住已经在进行的级联，也改变不了优先级倒挂。可以作为保护自愿中断的常规配置，和优先级治理一起用。
+- 重启写入网关（不采用）：网关在报 503，重启它看着最直接。可副本不够不是网关造成的，重启后照样 503，重启期间还会丢掉正在处理的请求。
+- 删掉 Pending 的 ingester 让它重建（不采用）：Pending 的 ingester 删了重建，也许能换个节点起来。可补建的 Pod 还是 medium，资源不够时继续 Pending，一有位置还会去抢别人的；成员反复变动，哈希环也更不稳。
+- 缩容新租户，扩容节点池（有效）：先停掉新的抢占来源，再补足容量，让被抢占的生产 ingester 重新调度上去。止血时别改生产 ingester 的模板，那会触发一次滚动重启。生产恢复后，在维护窗口给生产 ingester 显式设 high，再评审要不要保留 globalDefault。
+- 给生产 ingester 加 PodDisruptionBudget（不采用）：加个 PDB 保住最少 6 个副本，听起来像给生产上了保险。可 Kubernetes 文档写明，抢占时会考虑 PDB，但不保证遵守；它挡不住已经在进行的级联，也改变不了优先级倒挂。
 
 ### 证据解释
 
-**向写入网关连推 10 次样本**：每个数字对应一次推送，分别数成功响应和 503 的占比。这里只打印状态码，没有错误正文，503 的具体含义需另查网关响应或日志，不能据此判断剩余可写副本数。前后比较时也要核对请求入口、样本和采样时间。
+**向写入网关连推 10 次样本**：数一数 200 和 503 各几个。这里只有状态码，503 背后的原因得看网关的响应正文或日志。
 
-**看生产 ingester 的就绪数和 Pending 数**：Deployment 表的 READY 是就绪数与期望数，AVAILABLE 是满足可用条件的副本数，最后单独一行是 Pending Pod 数。先看缺少多少就绪副本，再用 Pending 数缩小检查范围。Pending 不只发生在调度前，其他未就绪副本也未必都在启动，具体阶段需另看 Pod 的节点绑定、条件和事件。
+**看生产 ingester 的就绪数和 Pending 数**：READY 是就绪数和期望数，AVAILABLE 是可用副本数，最后那一行是 Pending 的 Pod 数。先看缺了几个，再看其中几个卡在 Pending。
 
-**查最近的抢占事件**：OBJECT 是被抢占的 Pod，MESSAGE 给出抢占者 UID 和节点，可据此逐次关联双方。LAST SEEN 是距最后记录的相对时间，比较两次查询要扣除查询间隔，不能只因这个数字变大就判断事件停止。确认有没有新增抢占，还需事件时间、次数和后续观察。
+**查最近的抢占事件**：OBJECT 是被抢占的 Pod，MESSAGE 里有抢占者的 UID 和节点，拿 UID 去找抢占者是谁。LAST SEEN 是相对时间，两次查询比较时要扣掉查询间隔。
 
-**列出 ingester 的 UID、优先级和状态**：按 UID 查找事件里的抢占者，记录它的 NS、PRIO 和 CLASS，再与被抢占对象对照。PRIO 是 Pod 实际的优先级数值，CLASS 是 PriorityClass 名称，同一工作负载的对象也可能不同。这份列表是节选且没有创建时间，缺失对象或新旧关系需另查，不能从名称猜。
+**列出 ingester 的 UID、优先级和状态**：拿事件里的 UID 在这张表里找抢占者，记下它的 NS、PRIO 和 CLASS，再和被抢占的那个比。PRIO 是 Pod 实际的优先级数值，同一个工作负载的 Pod 也可能不一样。
 
-**看集群里的 PriorityClass**：对照 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY，分别看优先级数值、是否给未指定类的新 Pod 作默认值，以及是否允许抢占较低优先级对象。默认类不会追溯改写已有 Pod。AGE 是类对象的年龄，若要关联某批 Pod 的创建时间或默认值变更，还需查对象详情与变更记录。
+**看集群里的 PriorityClass**：看 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY：数值多大、是不是新 Pod 的默认值、允不允许抢低优先级的。默认类不会回头改已有的 Pod。
 
-**看 metrics 节点池的内存请求占比**：每个节点的 memory 行先列 requests，再列 limits，括号内是占可分配内存的比例，这些都不是实际用量。按节点计算请求余量，再与待调度 Pod 的请求比较，不能把多台节点的空余拼成一块。能否调度或抢占，还受节点选择、污点和优先级等条件影响，需结合失败事件核对。
+**看 metrics 节点池的内存请求占比**：每个节点的 memory 行先列 requests、再列 limits，括号里是占可分配量的比例，都不是实际用量。按单个节点看余量，几台的空余拼不成一块。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：本案给定前一天新增 4 个 PriorityClass，并在创建时把 medium 设为 globalDefault，未声明类的生产 ingester 存量 Pod 保持优先级 0。新租户和补建的 ingester 取得 1000，在请求余量不足时抢占较低优先级副本，造成级联。本案的写入模型要求多数副本可写，副本减少后网关报错。
+**原因**：前一天集群里新增了 4 个 PriorityClass，其中 medium 一创建就设成了 globalDefault（本案给定）。生产 ingester 没声明优先级类，存量 Pod 还是 0；新租户 tenant-b 和之后补建的 ingester 都拿到了 1000。节点请求余量一紧，高优先级的 Pod 就去抢低优先级的，抢一个、补一个、补出来的再去抢，9 个 ingester 只剩 3 个就绪，网关因为可写副本不够开始报 503。
 
-**机制**：默认优先级在 Pod 创建时确定，不追溯已有对象。若新 Pod 放不下，且移走较低优先级对象能满足过滤条件，调度器可以进行抢占。控制器补建的 Pod 又可能取得新的默认值，继续影响剩余旧对象，这就是本案采用的级联机制。
+**机制**：默认优先级在 Pod 创建那一刻确定，不会回头改已有对象。新 Pod 放不下时，如果移走优先级更低的 Pod 就能放下，调度器就会抢占。
 
-Deployment 期望 9 个副本，READY 为 3/9，AVAILABLE 为 3，另一次查询计到 3 个 Pending。仅这些数还不能把其余副本都归为正在启动。10 次写入有 8 次 503，具体的可写副本不足来自场景症状，状态码输出本身没有错误正文。
+这两条规则一碰，就成了级联。medium 成了默认值以后，10:02 上线的 tenant-b ingester 是 1000，而 metrics 命名空间里生产 ingester 的存量 Pod 还是 0。节点内存请求已经占了可分配量的 92% 到 95%，新 Pod 放不下，调度器就挑优先级更低的 ingester 下手。被抢走的 ingester 由控制器补建，补出来的新 Pod 也拿到了 1000，比剩下的旧副本高，资源不够时又去抢自己的同伴。事件里正是这样：前两个抢占者 UID 在 tenant-b 的列表里，后三个就是 metrics 里补建的生产 ingester，10:03 到 10:09 生产副本陆续倒下。Deployment 期望 9 个副本，READY 3/9、AVAILABLE 3，另有 3 个 Pending。
 
-事件中的前两个抢占者 UID 能在 tenant-b 列表中找到，后续三个对应 metrics 的 Pod。列表只展示部分对象，没有创建时间、控制器归属或 deletionTimestamp。7vq4n 虽有被抢占事件，快照仍显示 Running，不能仅据此确认它正在优雅终止。实际应按 UID 读取创建、删除时间与 ownerReferences，再串联每次补建和抢占。
+这次的写入模型要求多数副本可写，副本一少，网关就写不进去，10 次写入 8 次 503。客户端开始重试，网关请求量跟着涨，看上去像是网关过载，其实是副本损失的回声。
 
-PriorityClass 表显示 medium 当前为全局默认，AGE 为 18 小时。AGE 只能说明类对象的年龄，不能证明何时设置过默认值。前一天创建时就设置 globalDefault、新补建 Pod 采用它，是案例给定背景。节点内存请求占可分配量的 92% 至 95%，提示余量紧张，但还要与新 Pod 请求及其他过滤条件逐节点比较，不能只看百分比就认定只能抢占。
+处置先缩掉新租户、扩节点池，停掉抢占来源、补足容量。复验时 ingester 为 9/9，Pending 为 0，10 次写入全是 200。要留心的是 medium 依旧是全局默认，复验的 Pod 节选里已经有 4 个 medium，只要生产 ingester 还没显式设 high，下次容量一紧，同样的倒挂还会再来一遍。
 
-复验里 ingester 为 9/9，Pending 查询为 0，10 次写入均为 200。列出的仍是相同抢占者 UID 的历史事件，最近一条距查询时约 32 分钟，持续无新增还需完整时间窗和事件次数。复验中的 Pod 节选有 4 个 medium，其他副本需全量核对。类表依旧把 medium 标为默认，后续优先级治理仍要跟进。
+**预防**：引入 globalDefault 之前，先给关键工作负载显式设好更高的优先级，查清有没有存量 Pod 会被倒挂。集群级对象的变更要过评审、分阶段生效。给 Preempted 事件配告警，为关键服务预留容量。
 
-**预防**：引入 globalDefault 之前，先给关键工作负载显式设置更高的优先级，并确认没有存量 Pod 会被倒挂。集群级对象的变更要经过评审，分阶段生效。给 Preempted 事件配告警。为关键服务预留容量。
-
-**边界与反例**：PodDisruptionBudget 在抢占时只是尽力遵守，不能保证挡住抢占。Preempted、Evicted 和节点 NotReady 需要分别关联对应对象与时刻，也可能在同一事故中并存。删除 PriorityClass 不会追溯改变现有 Pod 的优先级。要确认级联停止，应观察完整事件窗口、Pod 实际优先级、可用副本与业务响应。
+**边界与反例**：PodDisruptionBudget 在抢占时只是尽力遵守，挡不住抢占。
 
 </details>
 
@@ -348,7 +346,7 @@ ingester   9/9     9            9           214d
 0
 ```
 
-Deployment 表的 READY 是就绪数与期望数，AVAILABLE 是满足可用条件的副本数，最后单独一行是 Pending Pod 数。先看缺少多少就绪副本，再用 Pending 数缩小检查范围。Pending 不只发生在调度前，其他未就绪副本也未必都在启动，具体阶段需另看 Pod 的节点绑定、条件和事件。
+READY 是就绪数和期望数，AVAILABLE 是可用副本数，最后那一行是 Pending 的 Pod 数。先看缺了几个，再看其中几个卡在 Pending。
 
 </details>
 
@@ -372,7 +370,7 @@ metrics     35m         Normal   Preempted   pod/ingester-5d8f6c7b9-j2r6s   Pree
 metrics     32m         Normal   Preempted   pod/ingester-5d8f6c7b9-7vq4n   Preempted by pod 6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a on node node-04
 ```
 
-OBJECT 是被抢占的 Pod，MESSAGE 给出抢占者 UID 和节点，可据此逐次关联双方。LAST SEEN 是距最后记录的相对时间，比较两次查询要扣除查询间隔，不能只因这个数字变大就判断事件停止。确认有没有新增抢占，还需事件时间、次数和后续观察。
+OBJECT 是被抢占的 Pod，MESSAGE 里有抢占者的 UID 和节点，拿 UID 去找抢占者是谁。LAST SEEN 是相对时间，两次查询比较时要扣掉查询间隔。
 
 </details>
 
@@ -391,7 +389,7 @@ for i in $(seq 10); do curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'Conte
 200 200 200 200 200 200 200 200 200 200
 ```
 
-每个数字对应一次推送，分别数成功响应和 503 的占比。这里只打印状态码，没有错误正文，503 的具体含义需另查网关响应或日志，不能据此判断剩余可写副本数。前后比较时也要核对请求入口、样本和采样时间。
+数一数 200 和 503 各几个。这里只有状态码，503 背后的原因得看网关的响应正文或日志。
 
 </details>
 
@@ -419,7 +417,7 @@ metrics    ingester-5d8f6c7b9-z8n6v   6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a   100
 metrics    ingester-5d8f6c7b9-b3k7p   9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d   1000   medium   Running
 ```
 
-按 UID 查找事件里的抢占者，记录它的 NS、PRIO 和 CLASS，再与被抢占对象对照。PRIO 是 Pod 实际的优先级数值，CLASS 是 PriorityClass 名称，同一工作负载的对象也可能不同。这份列表是节选且没有创建时间，缺失对象或新旧关系需另查，不能从名称猜。
+拿事件里的 UID 在这张表里找抢占者，记下它的 NS、PRIO 和 CLASS，再和被抢占的那个比。PRIO 是 Pod 实际的优先级数值，同一个工作负载的 Pod 也可能不一样。
 
 </details>
 
@@ -444,7 +442,7 @@ system-cluster-critical   2000000000   false            214d   PreemptLowerPrior
 system-node-critical      2000001000   false            214d   PreemptLowerPriority
 ```
 
-对照 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY，分别看优先级数值、是否给未指定类的新 Pod 作默认值，以及是否允许抢占较低优先级对象。默认类不会追溯改写已有 Pod。AGE 是类对象的年龄，若要关联某批 Pod 的创建时间或默认值变更，还需查对象详情与变更记录。
+看 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY：数值多大、是不是新 Pod 的默认值、允不允许抢低优先级的。默认类不会回头改已有的 Pod。
 
 </details>
 
@@ -474,9 +472,16 @@ Name:               node-09
   memory             38Gi (61%)  38Gi (61%)
 ```
 
-每个节点的 memory 行先列 requests，再列 limits，括号内是占可分配内存的比例，这些都不是实际用量。按节点计算请求余量，再与待调度 Pod 的请求比较，不能把多台节点的空余拼成一块。能否调度或抢占，还受节点选择、污点和优先级等条件影响，需结合失败事件核对。
+每个节点的 memory 行先列 requests、再列 limits，括号里是占可分配量的比例，都不是实际用量。按单个节点看余量，几台的空余拼不成一块。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+PriorityClass 表里 medium 的 AGE 是 18 小时，AGE 只说明对象存在多久，看不出默认值是什么时候设的；前一天创建时就设了 globalDefault 是案例给定的背景。只凭 READY 3/9 和 3 个 Pending，别把其余副本都算作正在启动。可写副本不足是场景症状给的，状态码输出里没有错误正文。Pod 列表只展示了部分对象，没有创建时间、控制器归属或 deletionTimestamp；要串起每次补建和抢占，按 UID 读出创建、删除时间和 ownerReferences。7vq4n 有被抢占事件，快照里仍是 Running，看不出它是否正在优雅终止。要说只能靠抢占，得先拿节点请求的百分比，和新 Pod 的请求、其他过滤条件逐个节点比过。排除新租户路由配置错误，要看网关日志里的租户身份和请求去向。探针没展示网关负载和完整请求时序；副本恢复后还有错误，再查网关资源和请求记录。复验列出的仍是历史抢占事件，最近一条距查询约 32 分钟，要说之后再没新增，需要完整的时间窗和事件次数；其余副本的优先级要全量查。Preempted、Evicted 和节点 NotReady 要各自关联到对象和时刻，同一场事故里也可能同时出现。删掉 PriorityClass 不会追溯改变现有 Pod 的优先级。Pending 由已经消失的临时条件造成时，删掉重建才有意义；ingester 恢复后网关自己还异常，才需要重启网关。PDB 可以作为保护自愿中断的常规配置，和优先级治理一起用。
 
 </details>
 
@@ -493,7 +498,7 @@ Name:               node-09
 | --- | --- | --- | --- | --- | --- |
 | A | 新旧均为 1000 | 可容纳新 Pod | 新 Pod 直接调度，不用抢占 | 请求余量够，直接就能放下，同级之间也没有抢占的必要。能调度上去不代表服务已经就绪。 | 核对节点请求余量、Pod 绑定和就绪时刻，再看同期有没有抢占事件。 |
 | B | 新旧均为 1000 | 不足以容纳 | 新 Pod 等待，同级抢不了 | 余量不够，也不一定有能抢的对象。默认调度器只挑优先级更低的受害者，同级的旧 Pod 不在候选里。 | 比较 Pod 实际的 priority 和调度失败事件，确认有没有更低优先级的候选。 |
-| C | 新 1000 旧 0 | 可容纳新 Pod | 已经倒挂，暂时不用抢 | 新高旧低和余量充足可以同时成立。没有抢占事件，既证明不了默认优先级变更没生效，也证明不了存量已被追溯更新。 | 对照新旧 Pod 的创建时间和 priority，再单独核对节点请求余量。 |
+| C | 新 1000 旧 0 | 可容纳新 Pod | 已经倒挂，暂时不用抢 | 新高旧低和余量充足可以同时成立。没看到抢占事件，不等于默认优先级的变更没生效，也不等于存量已被追溯更新。 | 对照新旧 Pod 的创建时间和 priority，再单独核对节点请求余量。 |
 | D | 新 1000 旧 0 | 不足以容纳 | 触发抢占，旧副本减少 | 新 Pod 可以抢占低优先级的旧对象腾出空间，控制器补建的对象又可能拿到新的默认值。是否形成级联，要按事件里的 UID 逐次关联。 | 把 Preempted 的抢占者 UID 对应到 Pod，比较补建对象的优先级和业务就绪数。 |
 
 </details>
@@ -503,7 +508,7 @@ Name:               node-09
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-一个专用的可丢弃集群（建议用 kind，至少一个工作节点），能拉取 registry.k8s.io/pause:3.10。PriorityClass 是集群级对象，globalDefault 为 true 时会影响实验期间整个集群新建的 Pod，严禁在共享集群执行，观察完立即清理。预检有两项要求：集群里没有 globalDefault 为 true 或名为 atlas-lab-medium 的 PriorityClass，选定的工作节点上没有优先级低于 1000 的其他 Pod，否则它们可能被抢占。这两项预检都靠 kubectl 读取集群，kubectl get priorityclass、get node 或 get pods 任何一处报错（连接失败、权限不足等），都要停止实验。读取失败时，第 2 条的 grep 匹配不到内容，照样会打印 PRECHECK-OK，第 3 条的 awk 也不会列出任何 Pod，这两种输出都不能当作通过。第 3 条还要确认 NODE 不为空，并且输出了节点的可分配内存。1Gi 按该节点可分配内存的约 40% 调整。开始前用 kubectl config current-context 确认目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN、NODE、NA 和 NB 变量才能保留。
+一个专用的可丢弃集群（建议用 kind，至少一个工作节点），能拉取 registry.k8s.io/pause:3.10。PriorityClass 是集群级对象，globalDefault 为 true 时会影响实验期间整个集群新建的 Pod，严禁在共享集群执行，观察完立即清理。预检有两项要求：集群里没有 globalDefault 为 true 或名为 atlas-lab-medium 的 PriorityClass，选定的工作节点上没有优先级低于 1000 的其他 Pod，否则它们可能被抢占。这两项预检都靠 kubectl 读取集群，kubectl get priorityclass、get node 或 get pods 任何一处报错（连接失败、权限不足等），都要停止实验。读取失败时，第 2 条的 grep 匹配不到内容，照样会打印 PRECHECK-OK，第 3 条的 awk 也不会列出任何 Pod，这两种输出都不能当作通过。第 3 条还要确认 NODE 不为空，并且输出了节点的可分配内存。1Gi 按该节点可分配内存的约 40% 调整。开始前先跑 kubectl config current-context，看清楚目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN、NODE、NA 和 NB 变量才能保留。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -570,9 +575,9 @@ kubectl get pods -n "$NA" -o custom-columns=NAME:.metadata.name,PRIO:.spec.prior
 <details>
 <summary>继续读相关主题</summary>
 
-- [给 Pod 换一个选节点条件](scheduler.md)
-- [ReplicaSet 怎样处理副本变化](controllers.md)
-- [HPA 在算什么，PDB 又在等什么](hpa-pdb.md)
+- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
+- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
+- [CPU 早就超了目标，HPA 怎么一动不动？](hpa-pdb.md)
 - [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
 
 </details>

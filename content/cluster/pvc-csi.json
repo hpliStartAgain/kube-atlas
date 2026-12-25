@@ -3,9 +3,9 @@
   "order": 12,
   "revision": 1,
   "group": "cluster",
-  "title": "从 PVC 追到容器里的 /data",
-  "summary": "先读 StorageClass 与 PVC 事件，再沿 PV、VolumeAttachment 和节点挂载找到文件读写。每一步分别确认供应、绑定、节点关联与实际使用。",
-  "question": "PVC 和 Pod 都在等存储，哪份状态能说明现在由谁处理，下一步还缺什么？",
+  "title": "PVC 一直 Pending，卡在存储的哪一段",
+  "summary": "一块卷从申请到能读写，要走过供应、绑定、关联节点、节点挂载几段，删的时候还有回收。从 StorageClass 和 PVC 事件读起，顺着 PV、VolumeAttachment 和节点挂载一路查到文件读写。",
+  "question": "PVC 和 Pod 都在等存储。哪份状态能说明现在归谁处理，下一步还差什么？",
   "minutes": 30,
   "tags": [
     "PVC",
@@ -31,13 +31,14 @@
   "steps": [
     {
       "title": "先读绑定模式和 PVC 事件",
-      "why": "把 StorageClass 的 volumeBindingMode、PVC 阶段和 describe 事件放在一起，看看 Pending 对应哪一个处理条件。",
+      "why": "把 StorageClass 的 volumeBindingMode、PVC 的阶段和 describe 出来的事件放在一起，看这个 Pending 对应的是哪个处理条件。",
       "command": "kubectl get storageclass\nkubectl -n atlas-store get pvc data -o wide\nkubectl -n atlas-store describe pvc data",
       "output": "storageclass: provisioner=driver.example.csi, volumeBindingMode=WaitForFirstConsumer, reclaimPolicy=Delete\npvc/data: STATUS Pending, VOLUME <none>\nEvents: waiting for first consumer to be created before binding\n（教学推演样例）",
-      "explain": "这份教学样例的模式是 WaitForFirstConsumer，PVC 仍 Pending、VOLUME 为空，事件写着 waiting for first consumer。它表达的是等待消费者及其节点选择，不等于已经出现供应失败。\n\n延迟绑定让调度与供应协调，先考虑 Pod 的节点拓扑，再选择或创建适合的卷，并完成绑定。这里的「消费者调度」不是说 Pod 必须先完成所有绑定、运行起来才会供应，否则双方会互等。Immediate 则在 PVC 创建后开始供应或匹配绑定，不等待这个消费者节点选择。",
+      "explain": "样例的模式是 WaitForFirstConsumer，PVC 还是 Pending、VOLUME 为空，事件写着 waiting for first consumer。意思是在等消费者以及它的节点选择，并不是供应已经失败了。\n\n延迟绑定让调度和供应互相配合，先考虑 Pod 能落在哪些节点的拓扑，再挑或建一块合适的卷，然后完成绑定。这里说的「等消费者调度」，等的只是节点选择。要是非等 Pod 完成所有绑定、跑起来才开始供应，两边会一直互相等下去。Immediate 则是 PVC 一建好就开始供应或匹配绑定，不等消费者选节点。",
+      "note": "输出为教学推演。",
       "focus": 1,
       "predict": {
-        "prompt": "StorageClass 使用 WaitForFirstConsumer，PVC 处于 Pending，暂时没有错误事件。最先应核对哪一种解释？",
+        "prompt": "StorageClass 用的是 WaitForFirstConsumer，PVC 处在 Pending，暂时也没有错误事件。最先该验证哪一种解释？",
         "choices": [
           "存储后端故障，导致动态供应失败",
           "创建 PVC 的权限不足，请求被拒绝",
@@ -45,54 +46,58 @@
           "StorageClass 名称错误，无法匹配"
         ],
         "answer": 2,
-        "reason": "这种绑定模式会把供应或绑定推迟到消费者参与节点选择，因此先核对是否还在等消费者。无错误事件本身不证明后端健康，也不能只凭 Pending 认定故障。\n\n继续看消费者、StorageClass 和 PVC 事件：ProvisioningFailed 可指向创建失败，StorageClass 名称不匹配则需核对实际对象。若创建请求本身被拒，通常不会得到这个已存在的 PVC。确认测试范围后，可观察使用该 PVC 的 Pod 能否推动节点选择和绑定，不能为排查随意引入真实业务消费者。"
+        "reason": "这种绑定模式会把供应或绑定推迟到消费者参与节点选择的时候，所以先看是不是还在等消费者。没有错误事件，后端不一定健康；光是 Pending，也不一定出了故障。\n\nPending 不一定是坏消息。接着看消费者、StorageClass 和 PVC 事件，ProvisioningFailed 才指向创建失败，StorageClass 名字对不上要去读实际对象。创建请求本身要是被拒了，一般也不会有这个已经存在的 PVC。在测试范围内，可以看看有 Pod 用上这个 PVC 以后，节点选择和绑定有没有往前走。但别为了排查随手拉一个真实业务进来当消费者。"
       }
     },
     {
-      "title": "让 writer 使用 data，再看绑定",
-      "why": "为这份 PVC 创建独立消费者，继续观察节点选择、卷供应与 PV/PVC 关联，不把其中一个状态当成全部完成。",
+      "title": "让 writer 用上 data，再看绑定",
+      "why": "给这个 PVC 建一个独立的消费者，接着看节点选择、卷供应和 PV/PVC 的关联，别把其中一个状态当成全都好了。",
       "command": "kubectl -n atlas-store apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 3600\"]\n    volumeMounts: [{name: data, mountPath: /data}]\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nEOF\nkubectl -n atlas-store get pvc data -o wide\nkubectl get pv",
       "output": "pvc/data: STATUS Bound, VOLUME pvc-<uid>\npv/pvc-<uid>: STATUS Bound, CLAIM atlas-store/data, RECLAIM POLICY Delete\n（教学推演样例）",
-      "explain": "样例的 PVC 变为 Bound，volumeName 对应 pvc-<uid>，PV 的 CLAIM 为 atlas-store/data。两边引用相符，说明这次供应与绑定已建立，但这里没有读到挂载或文件访问结果。\n\n动态供应时，外部 provisioner 按 StorageClass 参数创建卷并生成 PV，PV 控制器完成相应绑定。WaitForFirstConsumer 会在调度过程中协调节点选择与存储拓扑，避免先创建到消费者无法使用的位置，不应理解成 Pod 已经运行后才开始供应。",
+      "explain": "样例里 PVC 变成了 Bound，volumeName 对应 pvc-<uid>，PV 的 CLAIM 是 atlas-store/data。两边互相指着对方，这次供应和绑定算是成了，但挂载和文件访问还没读到。\n\n动态供应时，外部 provisioner 按 StorageClass 的参数建卷、生成 PV，再由 PV 控制器完成绑定。WaitForFirstConsumer 是在调度过程中让节点选择和存储拓扑互相配合，免得卷先建在了消费者用不到的地方，不是等 Pod 跑起来以后才开始供应。",
+      "note": "输出为教学推演。",
       "focus": 2
     },
     {
-      "title": "绑定之后，继续查节点关联与挂载",
-      "why": "若 PVC 已 Bound 而容器还在等待，读取 VolumeAttachment、Pod 事件和条件，区分卷关联节点与节点挂载。",
+      "title": "绑定之后，接着查节点关联和挂载",
+      "why": "PVC 已经 Bound、容器还在等，就去读 VolumeAttachment、Pod 事件和条件，分清是卷没关联到节点，还是节点上没挂好。",
       "command": "kubectl get volumeattachments\nkubectl -n atlas-store describe pod writer\nkubectl -n atlas-store get pod writer -o jsonpath='{.status.conditions}'",
       "output": "volumeattachment: ATTACHER driver.example.csi, PV pvc-<uid>, NODE node-1, ATTACHED true\npod events: SuccessfulAttachVolume（示例）→ Started\n（教学推演样例）",
-      "explain": "这里的 VolumeAttachment 指向 pvc-<uid> 和 node-1，ATTACHED=true。它只说明这个需要 Attach 的驱动已确认卷关联到节点，不证明容器内的路径已经可读写。\n\nkube-controller-manager 中的 Attach/Detach 控制路径管理所需关联，CSI external-attacher 观察 VolumeAttachment 并调用 ControllerPublishVolume，回报关联结果。节点上由 kubelet 卷管理器调用 CSI 节点插件，在驱动支持时通过 NodeStageVolume 准备卷，再由 NodePublishVolume 发布到 Pod 使用位置。\n\nFailedAttachVolume 与 FailedMount 可帮助选取调查阶段，但仍需结合前后依赖和日志。不是所有 CSI 驱动都要求 Attach 或支持卷预备（staging，即 NodeStageVolume），未出现 VolumeAttachment 不能直接当故障。输出为教学推演。",
+      "explain": "这里的 VolumeAttachment 指向 pvc-<uid> 和 node-1，ATTACHED=true。这只说明这个需要 Attach 的驱动已经把卷关联到了节点，容器里的路径可不可读写还不知道。\n\nkube-controller-manager 里的 Attach/Detach 控制路径管理需要的关联，CSI external-attacher 盯着 VolumeAttachment，调 ControllerPublishVolume，再回报关联结果。到了节点上，kubelet 的卷管理器调 CSI 节点插件，驱动支持的话先 NodeStageVolume 准备卷，再用 NodePublishVolume 发布到 Pod 使用的位置。\n\nFailedAttachVolume 和 FailedMount 能帮你挑出该查哪一段，但还是要结合前后的依赖和日志。不是每个 CSI 驱动都需要 Attach，也不是每个都支持卷预备（staging，即 NodeStageVolume），没看到 VolumeAttachment 不等于出了故障。",
+      "note": "输出为教学推演。",
       "focus": 3
     },
     {
       "title": "读写一个文件，再看保护标记",
-      "why": "先在 /data 写入并读回本课测试文件，再读取 PVC finalizer，分别检查当前使用和删除保护。",
+      "why": "先往 /data 写一个本课的测试文件再读回来，然后读 PVC 的 finalizer，一个看眼下可不可用，一个看删除保护。",
       "command": "kubectl -n atlas-store exec writer -- sh -c 'echo atlas > /data/probe.txt && cat /data/probe.txt'\nkubectl -n atlas-store get pvc data -o jsonpath='{.metadata.finalizers}'",
       "output": "atlas\n[\"kubernetes.io/pvc-protection\"]\n（教学推演样例）",
-      "explain": "命令返回 atlas，说明这次在容器的 /data/probe.txt 写入与读回成功。它验证当前路径的访问，不单独证明后端持久化、故障恢复或其他节点也能读取。\n\nPVC 上的 kubernetes.io/pvc-protection 表示使用保护。删除正在被 Pod 使用的 PVC 时，移除会推迟到使用关系结束，PV 也有 pv-protection。finalizer 的存在不是卡死证据，不能靠强行移除来代替确认消费者已结束。这里是教学输出。",
+      "explain": "命令返回 atlas，这次在容器的 /data/probe.txt 写入和读回都成功了。它验证的是当前这条路径能访问，后端有没有持久化、故障后可不可恢复、别的节点读不读得到，都还没验。\n\nPVC 上的 kubernetes.io/pvc-protection 是使用保护。删一个还被 Pod 用着的 PVC，真正的移除会推迟到使用关系结束，PV 那边也有 pv-protection。有 finalizer 不代表卡死了。正路是等消费者退出，别强行把它摘掉。",
+      "note": "这里是教学输出。",
       "focus": 4
     },
     {
-      "title": "删除前，核对卷会怎样回收",
-      "why": "先记录 PV 与 StorageClass 的回收策略和对象身份，再决定实验结束时要跟踪哪些资源，不能只删 Namespace 就认为数据已处理完。",
+      "title": "删之前，先弄清卷会怎么回收",
+      "why": "先记下 PV 和 StorageClass 的回收策略和对象身份，再决定实验结束时要跟踪哪些资源，只删 Namespace 不等于数据处理完了。",
       "command": "kubectl get pv -o custom-columns='NAME:.metadata.name,RECLAIM:.spec.persistentVolumeReclaimPolicy,STATUS:.status.phase'\nkubectl get storageclass -o custom-columns='NAME:.metadata.name,RECLAIM:.reclaimPolicy'",
       "output": "RECLAIM Delete：PVC 删除后 PV 与底层卷随之删除\nRECLAIM Retain：PVC 删除后 PV 保留为 Released，需管理员手动回收\n（教学推演样例）",
-      "explain": "Delete 的预期是申请释放后，由控制器和存储实现回收 PV 与底层卷。这会涉及数据删除，不是临时卸载，不能假定之后还能找回。Retain 会保留卷，PV 通常进入 Released，需要管理员确认后再处理，不会因为 PVC 删除就自动成为新申请可用的数据。\n\n两者都要结合异步控制器状态回读。实验仅使用可丢弃的存储类和数据，删除前核对真正绑定的 PV 策略与对象归属。教学样例不构成底层卷已经删除的实际证据。",
+      "explain": "Delete 的预期是申请释放以后，由控制器和存储实现把 PV 和底层卷一起回收。这是真删数据，不是临时卸载，删了就别指望还能找回来。Retain 会把卷留着，PV 一般进入 Released，要管理员看过以后再处理，它不会因为 PVC 删了，就自动变成新申请能用的数据。\n\n两种策略都是异步控制器在处理，事后要回读状态。实验只用可丢弃的存储类和数据，删之前看清真正绑定的那个 PV 是什么策略、归谁。教学样例本身证明不了底层卷已经删掉。",
+      "note": "输出为教学推演。",
       "focus": 2
     }
   ],
   "deep": [
     {
-      "title": "从申请到回收，各组件负责哪一步",
-      "body": "供应可静态或动态进行。静态 PV 由管理员预建，动态 provisioner 观察 PVC，按 StorageClass 的 provisioner、parameters 等调用 CSI CreateVolume，并生成 PV。\n\n绑定由 PV 控制器协调 PVC 与满足容量、访问模式、选择器等条件的 PV。Immediate 是默认绑定模式，PVC 创建后即可处理。WaitForFirstConsumer 将供应或绑定与消费者的调度选择协调，受拓扑约束的存储需要知道可用节点范围，而不是等 Pod 已经完成运行。\n\n使用阶段中，需要 Attach 的驱动通过 Attach/Detach 控制路径管理 VolumeAttachment，external-attacher 调用 ControllerPublishVolume。kubelet 再驱动节点插件进行卷准备与发布。支持 staging 的文件系统驱动可先 NodeStageVolume，再 NodePublishVolume，具体取决于驱动能力，不能要求所有驱动都出现同一套对象和调用。\n\n回收依实际 PV 的 reclaimPolicy：Retain 保留并待人工处理，Delete 触发 PV 与底层卷删除，Recycle 已废弃。pvc-protection、pv-protection 防止使用中的相关对象立即移除。供应、绑定、关联、挂载和回收各有独立状态，Pending 或 ContainerCreating 只能作为起点，不能代替阶段定位。"
+      "title": "从申请到回收，每一步归谁",
+      "body": "供应分静态和动态两种。静态 PV 由管理员提前建好，动态 provisioner 则盯着 PVC，按 StorageClass 的 provisioner、parameters 等去调 CSI CreateVolume，再生成 PV。\n\n绑定由 PV 控制器负责，把 PVC 和满足容量、访问模式、选择器等条件的 PV 配到一起。Immediate 是默认的绑定模式，PVC 建好就可以处理。WaitForFirstConsumer 把供应或绑定和消费者的调度选择放在一起协调，受拓扑约束的存储要先知道能用哪些节点，并不是等 Pod 已经跑完。\n\n使用阶段，需要 Attach 的驱动通过 Attach/Detach 控制路径管理 VolumeAttachment，由 external-attacher 调 ControllerPublishVolume。之后 kubelet 驱动节点插件准备和发布卷。支持 staging 的文件系统驱动可以先 NodeStageVolume，再 NodePublishVolume，具体看驱动能力，别指望每个驱动都出现同一套对象和调用。\n\n回收看实际 PV 的 reclaimPolicy。Retain 留着等人处理，Delete 会触发 PV 和底层卷的删除，Recycle 已经废弃。pvc-protection、pv-protection 防止还在用的相关对象被马上移除。供应、绑定、关联、挂载和回收各有各的状态，Pending 或 ContainerCreating 只能当起点，定位到哪一段还得接着查。"
     },
     {
-      "title": "按阶段查事件，保留卷和消费者的身份",
-      "body": "PVC Pending 时，先读 StorageClass 是否存在、是否实际被这份申请选用、provisioner 状态与 PVC 事件。WaitForFirstConsumer 还要查消费者与节点选择，避免把正常等待误认成后端故障。\n\nBound 后仍在 ContainerCreating，先确认驱动是否需要 Attach，再查相关 VolumeAttachment、CSI 节点插件、FailedMount 与 kubelet 日志。FailedMount 表示挂载流程没有完成，原因仍可能涉及前置关联或节点条件，需结合日志定位。读写失败则进一步检查文件系统、权限与卷健康。\n\nReadWriteOnce（RWO，允许单节点读写）的多节点挂接（multi-attach）错误需要核对旧消费者、节点与卷关联，不能直接强删。每节点卷数限制（node-specific volume limits）还可能在调度过滤等阶段限制放置，不应一律描述成已经发生 Attach 失败。拓扑、节点可挂卷数和旧引用应放在同一份身份记录里比较。\n\n删除 PVC 来处理等待可能触发 Delete 数据回收，还会遇到使用保护。Retain 也不代表删除 Namespace 后底层卷已清理，需记录 Released PV 并交有权限的管理员处理。PV、VolumeAttachment 为集群级对象，普通命名空间权限不自动包含它们，节点与存储侧修复需要相应授权。"
+      "title": "按段查事件，卷和消费者的身份留好",
+      "body": "PVC Pending 时，先看 StorageClass 在不在、这份申请实际选没选它、provisioner 的状态和 PVC 事件。WaitForFirstConsumer 还要查消费者和节点选择，别把正常的等待当成后端故障。\n\n已经 Bound、却还在 ContainerCreating，先看驱动需不需要 Attach，再查相关的 VolumeAttachment、CSI 节点插件、FailedMount 和 kubelet 日志。FailedMount 说明挂载流程没走完，原因也可能在前面的关联或节点条件上，要结合日志去找。读写失败，再往下查文件系统、权限和卷的健康。\n\nReadWriteOnce（RWO，只允许单节点读写）的多节点挂接（multi-attach）报错，要去看旧的消费者、节点和卷的关联，别直接强删。每节点卷数限制（node-specific volume limits）也可能在调度过滤这类阶段就限制了放置，不要一律说成 Attach 已经失败。拓扑、节点能挂几块卷、旧的引用，最好记在同一份身份记录里一起比。\n\n想靠删 PVC 解开等待，可能触发 Delete 的数据回收，还会撞上使用保护。Retain 也不代表删了 Namespace 底层卷就清了，要把 Released 的 PV 记下来，交给有权限的管理员处理。PV、VolumeAttachment 是集群级对象，普通的命名空间权限不自动包含它们，节点和存储侧的修复也需要相应授权。"
     }
   ],
   "quiz": {
-    "prompt": "PVC 已 Bound，writer 仍在 ContainerCreating，事件为 FailedMount: timeout expired waiting for condition。先查哪项最有帮助？",
+    "prompt": "PVC 已经 Bound，writer 还卡在 ContainerCreating，事件是 FailedMount: timeout expired waiting for condition。先查哪一项最有用？",
     "choices": [
       "更换 StorageClass，重新供应和绑定 PV",
       "查 CSI 插件与 VolumeAttachment",
@@ -100,10 +105,10 @@
       "扩大 PVC 容量，再次挂载"
     ],
     "answer": 1,
-    "reason": "先按驱动能力核对关联是否完成、节点 CSI 插件是否正常，再读 kubelet 的挂载错误与 NodePublish 等调用结果。Bound 说明绑定已建立，但不保证挂载完成，FailedMount 也需要结合它的前置条件判断。\n\n改 StorageClass 不能直接修好已绑定卷的当前挂载，重建 PVC 有数据风险并受 finalizer 保护。扩容针对容量需求，不是挂载超时的通用修复。若另有 FailedAttachVolume，应把关联控制路径与存储后端一起纳入调查。"
+    "reason": "先按驱动能力看关联有没有完成、节点上的 CSI 插件正不正常，再读 kubelet 的挂载错误和 NodePublish 这类调用的结果。Bound 只说明绑定建好了，挂载不一定完成。FailedMount 也要结合它的前置条件来判断。\n\n已经 Bound 了，卡住的是挂载，不是绑定。卷已经绑好了，改 StorageClass 修不好它当前的挂载。重建 PVC 有丢数据的风险，还会被 finalizer 挡住。扩容是给容量不够用的，不是挂载超时的通用解法。要是另外还有 FailedAttachVolume，就把关联控制路径和存储后端一起查。"
   },
   "lab": {
-    "requires": "使用可丢弃测试集群，kubectl 需获准创建临时 Namespace atlas-store 及其中 PVC/Pod，并读取所列集群级存储状态。先用 kubectl get storageclass 确认可用、数据可丢弃的默认 StorageClass 及其回收策略，因为当前 PVC 命令未指定 storageClassName。申请值为 1Gi，需符合存储类要求，节点可获取 busybox:1.36.1 或等价镜像。Namespace 必须本课独占创建。无可用存储类时记录不支持并停止。同名对象不属于本课、StorageClass 不可用，或 PVC 65 秒未 Bound 时停止。Pod Ready 命令另设 120 秒超时，到期仍未就绪也停止，核对归属与回收策略后清理。",
+    "requires": "用可丢弃的测试集群，kubectl 要有权限建临时 Namespace atlas-store 及其中的 PVC 和 Pod，还要能读下面列出的集群级存储状态。先用 kubectl get storageclass 找到一个可用、数据可丢弃的默认 StorageClass，看清它的回收策略，因为当前的 PVC 命令没写 storageClassName。申请的是 1Gi，要符合存储类的要求，节点要能拉到 busybox:1.36.1 或等价镜像。Namespace 必须由本课独占创建。没有可用的存储类，就记一句不支持并停止。碰到这几种情况也先停下：同名对象不归本课，StorageClass 不可用，或者 PVC 65 秒还没 Bound。等 Pod Ready 的命令另有 120 秒超时，到点还没就绪也停下。弄清归属和回收策略以后再清理。",
     "commands": [
       "kubectl create namespace atlas-store",
       "kubectl get storageclass",
@@ -115,8 +120,8 @@
       "kubectl -n atlas-store exec writer -- sh -c 'echo atlas > /data/probe.txt && cat /data/probe.txt'",
       "kubectl -n atlas-store get pvc data -o jsonpath='{.metadata.finalizers}'"
     ],
-    "expect": "PVC 应在满足绑定条件后转为 Bound，WaitForFirstConsumer 模式下需结合消费者节点选择。驱动需要 Attach 时可查 ATTACHED，支持情况不同则不能强求 VolumeAttachment 存在。容器内 /data/probe.txt 应返回 atlas，PVC 可见使用保护 finalizer。命令固定申请 1Gi，若不符合存储类最小值，需先准备适配后的实验，不能把未执行的调整当成本次结果。",
-    "cleanup": "确认 writer 与 atlas-store 均属本课后，先执行 kubectl -n atlas-store delete pod writer --wait=true，再执行 kubectl delete namespace atlas-store --wait=true，最后执行 kubectl get namespace atlas-store --ignore-not-found，确认没有输出。继续按实际 PV 回收策略检查：Delete 需确认 PV 与底层卷回收，Retain 需记录 Released PV 并交管理员处理，不手动强删或移除保护标记。"
+    "expect": "满足绑定条件以后，PVC 应当变成 Bound，WaitForFirstConsumer 模式下要结合消费者的节点选择来看。驱动需要 Attach 的话可以看 ATTACHED，不需要的就不一定有 VolumeAttachment。容器里的 /data/probe.txt 应当返回 atlas，PVC 上能看到使用保护的 finalizer。命令固定申请 1Gi，要是低于存储类的最小值，得先准备一份改过的实验。没做的调整，别算成这次的结果。",
+    "cleanup": "看清 writer 和 atlas-store 都归本课以后，先执行 kubectl -n atlas-store delete pod writer --wait=true，再执行 kubectl delete namespace atlas-store --wait=true，最后执行 kubectl get namespace atlas-store --ignore-not-found，应当没有输出。然后按实际 PV 的回收策略继续查。Delete 要看 PV 和底层卷确实被回收了，Retain 要把 Released 的 PV 记下来交给管理员，不要手动强删，也不要摘保护标记。"
   },
   "source": {
     "kind": "教学推演",
@@ -144,8 +149,8 @@
     "node-pressure"
   ],
   "contrast": {
-    "question": "同样是 Pending，怎样判断供应有没有开始？",
-    "fixed": "驱动支持延迟动态供应，无可复用 PV。采用 WaitForFirstConsumer，拓扑可满足，不另设绑定故障。只改变消费者的节点选择和卷创建能力，观察调谐收敛后的状态。",
+    "question": "同样是 Pending，怎么看供应开始了没有？",
+    "fixed": "驱动支持延迟动态供应，没有可复用的 PV。用 WaitForFirstConsumer，拓扑能满足，不另设绑定故障。只变消费者有没有选节点、卷建不建得成，看调谐收敛以后的状态。",
     "axes": [
       {
         "label": "消费者节点选择",
@@ -165,31 +170,31 @@
     "cells": [
       {
         "signal": "Pending，等待消费者选择节点",
-        "why": "还未满足模型的延迟供应触发条件，即使后端能够创建卷，也没有因此立即完成绑定。",
-        "check": "核对 PVC 等待事件、消费者调度与节点选择记录，确认尚未开始创建卷。"
+        "why": "延迟供应的触发条件还没满足，后端就算建得出卷，也不会因此马上完成绑定。",
+        "check": "看 PVC 的等待事件、消费者调度和节点选择记录，看卷是不是还没开始建。"
       },
       {
         "signal": "Pending，等待消费者选择节点",
-        "why": "节点尚未选择，创建卷还没触发，潜在后端问题并不会通过本次等待状态显现。",
-        "check": "先读消费者和 PVC 等待记录，再独立核对已有的同驱动后端错误，不能由 Pending 证明其健康。"
+        "why": "节点还没选，建卷还没触发，后端藏着的问题不会在这次等待里露出来。",
+        "check": "先读消费者和 PVC 的等待记录，同驱动以前的后端错误另外单独查。看到 Pending，别以为后端就是健康的。"
       },
       {
         "signal": "PVC 变成 Bound",
-        "why": "节点选择后触发供应，创建成功并绑定。但模型还没有验证关联、挂载或文件读写。",
-        "check": "核对 PVC volumeName 与 PV claimRef，再分别读取节点关联和挂载状态。"
+        "why": "选好节点以后触发供应，建成功了，也绑上了。但关联、挂载和文件读写都还没验。",
+        "check": "对一下 PVC 的 volumeName 和 PV 的 claimRef，再分别读节点关联和挂载状态。"
       },
       {
         "signal": "Pending，出现供应失败事件",
-        "why": "已选择合适节点，创建却持续失败，因而不能绑定，此时需要查创建过程。",
-        "check": "按同一申请核对节点选择时间、ProvisioningFailed 与 CSI 创建卷错误。"
+        "why": "节点已经选好了，建卷却一直失败，所以绑不上，这时候要去查建卷的过程。",
+        "check": "针对同一份申请，看节点选择的时间、ProvisioningFailed 和 CSI 建卷的错误。"
       }
     ],
     "cues": [
-      "申请当前有哪些阶段证据",
-      "此绑定模式何时开始供应",
-      "PVC 与 PV 的引用是否对应",
-      "卷是否已关联目标节点",
-      "谁报告了挂载事件",
+      "这份申请现在有哪些阶段的证据",
+      "这种绑定模式什么时候开始供应",
+      "PVC 和 PV 是不是互相指着",
+      "卷有没有关联到目标节点",
+      "挂载事件是谁报的",
       "节点插件执行到了哪个调用"
     ]
   }

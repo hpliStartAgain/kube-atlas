@@ -3,9 +3,9 @@
   "order": 5,
   "revision": 1,
   "group": "cluster",
-  "title": "给 Pod 换一个选节点条件",
-  "summary": "将独立 Pod schedule-check 删除重建，只增加一个不存在的节点标签条件作对照。先读 PodScheduled 与 nodeName，再解释资源过滤、污点、亲和性和绑定。",
-  "question": "schedule-check 原来能运行。重建时只增加一个 nodeSelector 条件，接下来该用哪些字段判断进度？",
+  "title": "Pod 一直 Pending，先看它绑没绑上节点",
+  "summary": "把一个独立 Pod 删掉重建，只多加一个不存在的节点标签条件。先读 PodScheduled 和 nodeName，再顺着事件区分标签、资源和污点，最后看绑定这一步是怎么做的。",
+  "question": "schedule-check 原本能跑。重建时只多加了一个 nodeSelector 条件，接下来该看哪些字段判断它走到了哪一步？",
   "minutes": 25,
   "tags": [
     "调度",
@@ -30,23 +30,24 @@
   ],
   "steps": [
     {
-      "title": "记录能运行时的绑定状态",
-      "why": "先看没有额外调度限制的 schedule-check 是否已绑定并运行，再用相同规格重建，只改变后面的节点选择条件。",
+      "title": "先记下能跑时的绑定状态",
+      "why": "先看没有额外调度限制的 schedule-check 有没有绑定、有没有在跑，再用同样的规格重建，只改后面的节点选择条件。",
       "command": "kubectl -n atlas-lab get pod schedule-check -o json",
       "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true\n}",
-      "explain": "投影里的 phase=Running、bound=true 表示这次基线已经绑定并运行。完整 JSON 中，可用 spec.nodeName 与 PodScheduled 条件核对绑定，而不只依赖 phase。\n\nschedule-check 是通过 API 直接创建的独立 Pod，没有控制器归属。后续删除它时不会有 ReplicaSet 自动补位，便于比较各次重建。这里展示公开实测的字段投影。",
+      "explain": "投影里 phase=Running、bound=true，这次基线已经绑定并运行。完整的 JSON 里，绑定要看 spec.nodeName 和 PodScheduled 条件，光看 phase 不够。\n\nschedule-check 是从 API 直接创建的独立 Pod，没有控制器管它。后面删了它，不会有 ReplicaSet 自动补一个，方便比较每次重建的结果。",
+      "note": "这里展示的是公开实测的字段投影。",
       "focus": 4,
-      "evidence": "公开实验观察 k8s-pending-selector 第 1 步，采于 2026-12-15。环境为 Kubernetes v1.34.10、containerd 1.7.29、单节点测试集群。这里保留实际观察的字段投影，真实 Namespace 与 UID 已省略。"
+      "evidence": "公开实验观察 k8s-pending-selector 第 1 步，采于 2026-12-15。环境是 Kubernetes v1.34.10、containerd 1.7.29、单节点测试集群。这里保留实际观察到的字段投影，真实 Namespace 和 UID 已省略。"
     },
     {
       "title": "只加一个不存在的 nodeSelector 值",
-      "why": "普通 Pod 的这项调度条件不能按此实验原地修改，因此先删除再创建。新对象只增加 nodeSelector，节点标签始终只读。",
+      "why": "普通 Pod 的这项调度条件，在这个实验里没法原地改，所以先删再建。新对象只多一个 nodeSelector，节点标签始终只读。",
       "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  nodeSelector:\n    atlas.example/zone: nonexistent\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab get pod schedule-check -o json",
       "output": "{\n  \"phase\": \"Pending\",\n  \"bound\": false,\n  \"condition\": {\n    \"type\": \"PodScheduled\",\n    \"status\": \"False\",\n    \"reason\": \"Unschedulable\",\n    \"message\": \"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\"\n  }\n}",
-      "explain": "先找 PodScheduled：status=False，reason=Unschedulable。再看 bound=false，对应 spec.nodeName 为空。message 说明唯一节点不匹配 node affinity/selector，过滤没有找到候选节点，因此尚未进入容器启动。\n\n同一条消息还写着 Preemption is not helpful。这里缺的是标签匹配，驱逐低优先级 Pod 也不会让标签出现。实验没有改节点标签，新增条件来自重建后的 Pod，其 UID 与基线不同。",
+      "explain": "先找 PodScheduled，status=False，reason=Unschedulable。再看 bound=false，对应的 spec.nodeName 是空的。message 说唯一的节点不匹配 node affinity/selector，过滤阶段一个候选节点都没找到，所以还没走到启动容器那一步。\n\n同一条消息里还写着 Preemption is not helpful。这里缺的是标签匹配，把低优先级 Pod 赶走也变不出标签来。实验没动节点标签，新条件来自重建后的 Pod，它的 UID 和基线也不一样。",
       "focus": 2,
       "predict": {
-        "prompt": "重建 schedule-check 时加入一个集群中不存在的节点标签值，节点标签保持不变。接下来会看到什么？",
+        "prompt": "重建 schedule-check 时，加了一个集群里不存在的节点标签值，节点标签本身没动。接下来会看到什么？",
         "choices": [
           "调度器给某个节点补上标签，然后绑定 Pod",
           "Pod 已绑定，但容器启动失败并进入 CrashLoopBackOff",
@@ -54,49 +55,51 @@
           "等待超时后，强制绑定到负载最低的节点"
         ],
         "answer": 2,
-        "reason": "过滤阶段找不到匹配节点，就不会继续为这个 Pod 选节点并绑定。它保持 Pending，PodScheduled=False、reason=Unschedulable，nodeName 为空，容器尚未开始启动。实测消息也明确说抢占无帮助：资源腾出来并不能补上节点标签。\n\n调度器不会替 Pod 改节点标签。可对照实验前后的 kubectl get nodes --show-labels；若标签变了，应另查外部操作者或管理组件。CrashLoopBackOff 需要先绑定并启动过容器，可用 nodeName 与容器状态区分。调度器也不会等超时后强行忽略条件。若 Pod 已经到了节点，要核对是否指定了 nodeName，或它是否属于静态 Pod。"
+        "reason": "过滤阶段找不到匹配的节点，调度器就不会接着给这个 Pod 选节点、做绑定。它会一直 Pending，PodScheduled=False、reason=Unschedulable，nodeName 是空的，容器也还没开始启动。实测消息也写明了抢占没用，腾出资源补不上节点标签。\n\n选 CrashLoopBackOff 的，是把「没调度上」和「起不来」混到了一起。CrashLoopBackOff 要先绑定、容器启动过才会出现，用 nodeName 和容器状态就能分开。调度器也不会替 Pod 改节点标签。可以对比实验前后的 kubectl get nodes --show-labels，标签要是变了，就去查外部操作者或管理组件。调度器也不会等到超时就无视条件硬绑。Pod 要是已经到了节点上，就看它是不是指定了 nodeName，或者是个静态 Pod。"
       },
-      "evidence": "公开实验观察 k8s-pending-selector 第 2 步，采于 2026-12-15。条件消息保留实测原文。实验脚本通过删除重建改变条件，各阶段 Pod UID 不同。"
+      "evidence": "公开实验观察 k8s-pending-selector 第 2 步，采于 2026-12-15。条件消息保留实测原文。实验脚本靠删除重建来改条件，每个阶段的 Pod UID 都不同。"
     },
     {
-      "title": "这一个 Pod 等待时，其他请求怎样？",
-      "why": "把 schedule-check 与已绑定的 web 后端分开检查，再发一次 Service 请求，确认这次实验中真正受影响的范围。",
+      "title": "这一个 Pod 在等，别的请求怎么样？",
+      "why": "schedule-check 和已经绑定的 web 后端分开查，再发一次 Service 请求，看这次实验真正影响到了哪些。",
       "command": "kubectl -n atlas-lab get pods -o wide\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/",
       "output": "web-a   1/1   Running   192.0.2.11\nweb-b   1/1   Running   192.0.2.12\nschedule-check   0/1   Pending   <none>\nendpointslice: web-a(ready=true), web-b(ready=true)\n\natlas-web-b",
-      "explain": "同一次对照中，schedule-check 为 Pending，web-a、web-b 仍是 Ready，端点也为 ready=true。客户端拿到了 atlas-web-b 正文，说明该次 Service 请求成功。\n\n这些读数把本次影响范围限定到 schedule-check 的调度。已绑定 Pod 的 kubelet 调谐、现有端点与转发不需要等它绑定，不能从这一个 Pending 推断整个 Service 已中断。这里是实测投影，IP 使用教学映射。",
+      "explain": "同一次对照里，schedule-check 是 Pending，web-a、web-b 还是 Ready，端点也是 ready=true。客户端拿到了 atlas-web-b 的正文，这次 Service 请求是成功的。\n\n从这些读数看，影响只落在 schedule-check 的调度上。已绑定 Pod 的 kubelet 调谐、现有的端点和转发，都不用等它绑定。一个 Pod 在 Pending，不代表整个 Service 都断了。",
+      "note": "这里是实测投影，IP 用的是教学映射。",
       "focus": 0,
-      "evidence": "公开实验观察 k8s-pending-selector 第 3 步，采于 2026-12-15。端点计数、Ready 状态和请求正文为实测值，展示地址已作教学映射。"
+      "evidence": "公开实验观察 k8s-pending-selector 第 3 步，采于 2026-12-15。端点计数、Ready 状态和请求正文是实测值，展示的地址做了教学映射。"
     },
     {
-      "title": "去掉条件重建，再从新 Pod 发请求",
-      "why": "先确认新对象完成绑定和启动，再从它访问 Service。状态恢复与一次实际请求成功，需要分别取得证据。",
+      "title": "去掉条件再重建，从新 Pod 发请求",
+      "why": "先看新对象绑定、启动完成，再从它去访问 Service。状态恢复了，和一次实际请求成功了，是两份证据。",
       "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab wait --for=condition=Ready pod/schedule-check --timeout=65s\nkubectl -n atlas-lab exec schedule-check -- wget -T 2 -q -O - http://atlas-web/",
       "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true,\n  \"rc\": 0,\n  \"body\": \"atlas-web-a\"\n}",
-      "explain": "这次 phase=Running、bound=true，随后请求的 rc=0、body=atlas-web-a。去掉 nodeSelector 后，新 Pod 得以通过调度并启动，且本次从新 Pod 访问 Service 成功。\n\n故障阶段与恢复阶段使用不同 UID。这里验证的是删除重建后的恢复，没有把已绑定 Pod 原地迁移到另一个节点。",
+      "explain": "这次 phase=Running、bound=true，随后请求的 rc=0、body=atlas-web-a。去掉 nodeSelector 以后，新 Pod 过了调度、起来了，从它访问 Service 也成功了。\n\n故障阶段和恢复阶段用的是不同的 UID。这里验证的是删除重建之后的恢复，不是把一个已绑定的 Pod 原地挪到别的节点上。",
       "focus": 4,
-      "evidence": "公开实验观察 k8s-pending-selector 第 4 步，采于 2026-12-15。Running、绑定结果与正文 atlas-web-a 均为实际观察。"
+      "evidence": "公开实验观察 k8s-pending-selector 第 4 步，采于 2026-12-15。Running、绑定结果和正文 atlas-web-a 都是实际观察。"
     },
     {
-      "title": "用事件区分标签、资源和污点",
-      "why": "上一步的 schedule-check 已恢复运行。这一步换成独立教学样例，把 FailedScheduling 事件与节点 allocatable、污点放在一起读，练习遇到其他 Pending 时怎样区分原因。样例中的失败事件不属于上一步恢复后的 Pod。",
+      "title": "用事件分清是标签、资源还是污点",
+      "why": "上一步的 schedule-check 已经恢复运行了。这一步换成一份独立的教学样例，把 FailedScheduling 事件和节点的 allocatable、污点放在一起读，练习碰到别的 Pending 时怎么分原因。样例里的失败事件不属于上一步恢复后的那个 Pod。",
       "command": "kubectl -n atlas-lab describe pod schedule-check\nkubectl describe node <node-name>\nkubectl get node <node-name> -o jsonpath='{.status.allocatable}'",
       "output": "Events: Warning  FailedScheduling  0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.\nnode: Taints <none>（教学样例）\nallocatable: cpu 1900m, memory 3Gi（教学样例，以实际节点为准）",
-      "explain": "教学样例中的 FailedScheduling 来自调度器。Insufficient cpu/memory 指向资源过滤，didn't match node affinity/selector 指向标签或亲和性，had untolerated taint 指向未容忍的污点。\n\nallocatable 是容量扣除 kube-reserved、system-reserved 与驱逐预留等后的可分配量。资源过滤比较的是已有 Pod 占用的 requests 账本与新 Pod 的 requests，而不是简单看 limits 或当前 CPU 使用率。\n\n本步事件、cpu 1900m、memory 3Gi 和 Taints <none> 都是独立教学推演中的读数，实际排查时应读取目标 Pod UID 对应的事件与节点字段。",
+      "explain": "FailedScheduling 是调度器发的。Insufficient cpu/memory 指向资源过滤，didn't match node affinity/selector 指向标签或亲和性，had untolerated taint 指向没被容忍的污点。\n\nallocatable 是容量扣掉 kube-reserved、system-reserved 和驱逐预留等以后能分配的量。资源过滤比的是已有 Pod 占掉的 requests 账本和新 Pod 的 requests，看的不是 limits，也不是当前的 CPU 使用率。",
+      "note": "本步的事件、cpu 1900m、memory 3Gi 和 Taints <none>，都是独立教学推演里的读数，实际排查时要读目标 Pod UID 对应的事件和节点字段。",
       "focus": 2
     }
   ],
   "deep": [
     {
-      "title": "选好了节点，为什么绑定还会失败？",
-      "body": "从 PodScheduled 与 nodeName 往实现里看，调度入口是 ScheduleOne（v1.34.0 pkg/scheduler/schedule_one.go 第 66 行）。它从队列取 Pod，经 schedulingCycle（同文件第 150 行）执行 PreFilter、Filter、PostFilter、PreScore、Score、Reserve、Permit 等扩展点，再进入 bindingCycle（第 278 行），异步处理 PreBind、Bind、PostBind。PostFilter 等步骤按前面的结果进入，并非每个 Pod 都执行同一条直线流程。\n\n选节点与绑定分开，是因为绑定还需要一次可能变慢或失败的 API 写入。等待绑定时，调度器可以继续处理下一个 Pod。绑定失败则按相应路径重试，不能把打分选中的节点当成已经写入的绑定事实。默认插件 DefaultBinder 通过 pods/binding 子资源提交节点名，调用者需要对应权限。\n\n过滤没有候选节点时，PostFilter 可尝试抢占。驱逐低优先级 Pod 只有在能改变可调度条件时才有帮助。本课实测缺少标签匹配，所以消息明确说 not helpful。percentageOfNodesToScore 影响大集群中寻找足够候选节点的范围，后续为候选节点评分，不要求每轮给所有节点打分。"
+      "title": "节点都选好了，绑定为什么还会失败？",
+      "body": "从 PodScheduled 和 nodeName 往实现里看，调度入口是 ScheduleOne（v1.34.0 pkg/scheduler/schedule_one.go 第 66 行）。它从队列里取出 Pod，经 schedulingCycle（同文件第 150 行）走 PreFilter、Filter、PostFilter、PreScore、Score、Reserve、Permit 这些扩展点，再进 bindingCycle（第 278 行），异步处理 PreBind、Bind、PostBind。PostFilter 这类步骤要看前面的结果才会进入，并不是每个 Pod 都走同一条直线。\n\n选节点和绑定分开，是因为绑定还要做一次 API 写入，这一步可能慢、也可能失败。等绑定的时候，调度器可以接着处理下一个 Pod。绑定失败就按对应的路径重试，打分选中的节点不等于已经写进去的绑定。默认插件 DefaultBinder 通过 pods/binding 子资源提交节点名，调用方要有对应权限。\n\n过滤完一个候选节点都没有时，PostFilter 可以尝试抢占。赶走低优先级 Pod，只有在能改变可调度条件时才有用。本课实测缺的是标签匹配，所以消息里明确说 not helpful。percentageOfNodesToScore 影响大集群里找够候选节点要扫多大范围，之后再给候选节点打分，并不要求每轮把所有节点都打一遍分。"
     },
     {
-      "title": "节点还有空闲，为什么 requests 放不进去？",
-      "body": "资源过滤比较的是节点 allocatable 扣除已计入的 Pod requests 后，是否还能容纳新 Pod 的 requests。allocatable 来自 capacity 减去 kube-reserved、system-reserved 与驱逐预留等，所以实时监控看起来空闲，不代表调度账本仍有额度。limits 用于容器运行时的限流或内存限制，不能只把 limits 调小就认定资源过滤会通过，相关节点行为见 cpu-quota 与 memory-oom。\n\nnodeSelector 与 required 节点亲和性给出硬条件，preferred 亲和性则影响偏好评分。污点也要按效果区分：NoSchedule 阻止未容忍的新 Pod 调度，NoExecute 还影响已运行 Pod。抢占可以改变资源占用，却不会创造标签或自动消除污点。\n\n先确认 nodeName 再归因 Pending。未绑定的 Pod 不会由某个目标节点的 kubelet 启动，也不计入那个节点已绑定 Pod 的 requests 总和。手写 spec.nodeName 会绕过调度器的过滤，但不会取消节点侧的所有检查，NoExecute 也不能因此忽略。\n\n本课实际观察的范围是：schedule-check 因标签条件未绑定时，已有 web 后端仍就绪，客户端仍能通过 Service 拿到正文。其他调度失败是否影响已有服务，还应分别检查对应的后端、端点与请求。"
+      "title": "节点明明还有空闲，requests 怎么就放不进去？",
+      "body": "资源过滤看的是，节点 allocatable 扣掉已经计入的 Pod requests 以后，还装不装得下新 Pod 的 requests。allocatable 是 capacity 减去 kube-reserved、system-reserved 和驱逐预留等，所以监控上看着空闲，不代表调度账本里还有额度。limits 是给容器运行时做限流或内存限制用的，只把 limits 调小，资源过滤不会因此通过，节点上的相关行为见 cpu-quota 和 memory-oom。\n\nnodeSelector 和 required 节点亲和性是硬条件，preferred 亲和性只影响偏好打分。污点也要按效果分，NoSchedule 挡住没容忍它的新 Pod，NoExecute 还会影响已经在跑的 Pod。抢占能改变资源占用，但变不出标签，也不会自动去掉污点。\n\n归因 Pending 之前，先看 nodeName。没绑定的 Pod 不会被哪个节点的 kubelet 启动，也不算进那个节点已绑定 Pod 的 requests 总和。手写 spec.nodeName 能绕过调度器的过滤，但节点那边的检查不会全部取消，NoExecute 也照样起作用。\n\n本课实际观察到的范围是这样的：schedule-check 因为标签条件没绑上的时候，已有的 web 后端还是就绪的，客户端照样能通过 Service 拿到正文。别的调度失败会不会影响已有服务，要分别去看对应的后端、端点和请求。"
     }
   ],
   "quiz": {
-    "prompt": "Pod 保持 Pending，事件为 0/3 nodes are available: 3 Insufficient cpu。哪项动作最可能改变调度判定？",
+    "prompt": "Pod 一直 Pending，事件是 0/3 nodes are available: 3 Insufficient cpu。哪项动作最可能改变调度结果？",
     "choices": [
       "重启目标节点的 kubelet，重新上报容量",
       "把 imagePullPolicy 改为 IfNotPresent",
@@ -104,10 +107,10 @@
       "调低容器 CPU limits，减少资源占用"
     ],
     "answer": 2,
-    "reason": "Insufficient cpu 指向资源过滤：allocatable 扣除已有 Pod requests 后，容不下新 Pod 的 CPU requests。降低请求量或释放已占用的请求额度，会直接改变这个判定的输入，仍需符合应用实际资源需求。\n\n重启 kubelet 通常不会改变这份资源账本。若另有租约过期、容量上报异常或 NodeReady 异常，才应查节点状态。imagePullPolicy 影响拉取阶段，应结合 ErrImagePull 等事件判断。对这个 CPU 资源过滤问题，只降低 limits 不能替代降低 requests，limits 的影响要到实际限流等运行行为中核对。"
+    "reason": "Insufficient cpu 指的是资源过滤，allocatable 扣掉已有 Pod 的 requests 以后，放不下新 Pod 的 CPU requests。降低请求量，或者释放已经占着的请求额度，直接改的就是这个判定的输入，当然还得符合应用真实的资源需要。\n\n调低 limits 改不了调度账本，资源过滤只认 requests，limits 的影响要到实际限流这类运行行为里去看。重启 kubelet 一般改不了这份账本，除非另有租约过期、容量上报异常或 NodeReady 异常，那才去查节点状态。imagePullPolicy 影响的是拉镜像阶段，要结合 ErrImagePull 这类事件来判断。"
   },
   "lab": {
-    "requires": "使用可丢弃测试集群，kubectl 需获准创建临时 Namespace atlas-sched 与独立 Pod。节点已有 busybox:1.36.1 或等价镜像缓存，节点标签全程只读。先确认 Namespace 为本课独占创建。同名 Namespace 不属于本课、镜像不可用、准入拒绝，或 65 秒内未达到对应预期状态时停止，核对归属后清理。",
+    "requires": "用可丢弃的测试集群，kubectl 要有权限建临时 Namespace atlas-sched 和独立 Pod。节点已经缓存了 busybox:1.36.1 或等价镜像，节点标签全程只读。Namespace 必须由本课独占创建。碰到这几种情况就先停下：同名 Namespace 不归本课，镜像拉不到，准入拒绝，或者 65 秒内没到预期状态。弄清归属以后再清理。",
     "commands": [
       "kubectl create namespace atlas-sched",
       "kubectl -n atlas-sched run schedule-check --image=busybox:1.36.1 --restart=Never --command -- /bin/sh -ec 'exec sleep 600'",
@@ -122,8 +125,8 @@
       "kubectl -n atlas-sched wait --for=condition=Ready pod/schedule-check --timeout=65s",
       "kubectl -n atlas-sched exec schedule-check -- nslookup kubernetes.default"
     ],
-    "expect": "基线应为 Running 且已绑定。加入不存在的 nodeSelector 值后重建，应为 Pending、PodScheduled reason=Unschedulable，nodeName 为空，节点标签不变。去掉条件再次重建后应运行，UID 与故障阶段不同，nslookup 应返回 kubernetes.default 的解析结果。下面的独立实验只验证这条 DNS 查询，正文的 Service 请求来自配套现场实验，不能混为同一次观察。",
-    "cleanup": "核对 atlas-sched 归属后，执行 kubectl delete namespace atlas-sched --wait=true，再执行 kubectl get namespace atlas-sched --ignore-not-found，确认没有输出。只删除本课 Namespace，不修改节点标签、污点和既有对象。"
+    "expect": "基线应当是 Running 且已绑定。加上不存在的 nodeSelector 值重建以后，应当是 Pending、PodScheduled reason=Unschedulable，nodeName 为空，节点标签不变。去掉条件再重建，应当能跑起来，UID 和故障阶段的不一样，nslookup 应返回 kubernetes.default 的解析结果。下面的独立实验只验证这条 DNS 查询，正文里的 Service 请求来自配套的现场实验，两者不是同一次观察。",
+    "cleanup": "看清 atlas-sched 的归属后，执行 kubectl delete namespace atlas-sched --wait=true，再执行 kubectl get namespace atlas-sched --ignore-not-found，应当没有输出。只删本课的 Namespace，节点标签、污点和已有对象都不动。"
   },
   "source": {
     "kind": "现场实测",

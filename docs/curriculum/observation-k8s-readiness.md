@@ -409,9 +409,9 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 
 ## 关联阅读
 
-- [一个 ready 文件，三处状态](probes.md)
+- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
 - [发布 3.8.0 后，订单服务一直在重启](probe-loop.md)
-- [沿 Service 查一次连接失败](service-path.md)
+- [Pod 都好好的，经 Service 就是连不上](service-path.md)
 
 ---
 

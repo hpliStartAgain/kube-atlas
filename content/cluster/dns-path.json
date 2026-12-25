@@ -3,9 +3,9 @@
   "order": 9,
   "revision": 1,
   "group": "cluster",
-  "title": "查一次 DNS，先从 resolv.conf 看起",
-  "summary": "比较短名与带末尾点的名字，沿客户端配置、节点缓存、CoreDNS 和上游读取解析过程。把查询应答、对象同步和完整 HTTP 请求的时间分开看。",
-  "question": "一个域名偶尔慢，先查名字怎样展开，还是先看 CoreDNS？怎样找到这次查询经过的地方？",
+  "title": "外部域名偶尔慢，集群内名字却很快",
+  "summary": "短名和带末尾点的名字对照着查，顺着客户端配置、节点缓存、CoreDNS 和上游，看一次解析走过哪里。查询应答、对象同步和完整 HTTP 请求的时间分开看。",
+  "question": "api.example.com 只有两个点，为什么会先去查一串 cluster.local？一次慢查询，到底停在了哪一层？",
   "minutes": 25,
   "tags": [
     "DNS",
@@ -102,80 +102,85 @@
   },
   "steps": [
     {
-      "title": "读客户端实际使用的解析配置",
-      "why": "先记下 nameserver、search 和 ndots。后面的命令使用什么 DNS、怎样组织查询名，都要从这里判断。",
+      "title": "读客户端实际用的解析配置",
+      "why": "先把 nameserver、search 和 ndots 记下来。后面的命令走哪个 DNS、查询名怎么拼，都从这里来。",
       "command": "kubectl -n atlas-dns exec client -- cat /etc/resolv.conf",
       "output": "nameserver 198.51.100.10\nsearch atlas-dns.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n（教学推演样例，nameserver 为集群 DNS 的 ClusterIP）",
-      "explain": "示例 nameserver 为 198.51.100.10，search 有 atlas-dns.svc.cluster.local、svc.cluster.local、cluster.local，ndots 为 5。这是 ClusterFirst 的教学配置，kubelet 按集群 DNS 配置生成容器中的 resolv.conf。\n\n此处 nameserver 是 kube-dns Service 的 ClusterIP，后端为 CoreDNS，DNS 查询不会先到 API Server。若有 NodeLocal DNS、其他 dnsPolicy 或自定义 dnsConfig，实际地址和搜索配置可能不同，应继续读本 Pod 的文件。",
+      "explain": "nameserver 是 198.51.100.10，search 有 atlas-dns.svc.cluster.local、svc.cluster.local、cluster.local 三个，ndots 是 5。这是 ClusterFirst 的配置，kubelet 按集群 DNS 的设置生成容器里的 resolv.conf。\n\n这个 nameserver 是 kube-dns Service 的 ClusterIP，后面是 CoreDNS，DNS 查询不会先去 API Server。有 NodeLocal DNS、换了 dnsPolicy、或者自定义了 dnsConfig 的话，地址和搜索配置都可能不同，以这个 Pod 里的文件为准。",
+      "note": "这是教学推演的配置。",
       "focus": 0
     },
     {
-      "title": "比较两种查询名写法",
-      "why": "分别查询 kubernetes.default 和带末尾点的完整名字，对照它们使用的 search 配置与返回结果。",
+      "title": "两种写法，查一次比一比",
+      "why": "分别查 kubernetes.default 和带末尾点的完整名字，对照它们用没用 search，结果有什么不同。",
       "command": "kubectl -n atlas-dns exec client -- nslookup kubernetes.default\nkubectl -n atlas-dns exec client -- nslookup kubernetes.default.svc.cluster.local.",
       "output": "短名：依次尝试 kubernetes.default.atlas-dns.svc.cluster.local、kubernetes.default.svc.cluster.local、kubernetes.default.cluster.local，命中搜索域后返回 ClusterIP\n绝对名（末尾带点）：直接查询该绝对名，一次命中\n（教学推演样例）",
-      "explain": "样例列出短名可能拼接的候选名称，以及绝对名的查询方式，不是 nslookup 已采集的逐包记录。ndots:5 下，点数不足的相对名通常先尝试 search 后缀，成功后的继续行为还取决于客户端实现，不能把所有候选都当成每次必然发出的请求。\n\n带末尾点的名字明确从 DNS 根开始，不再拼接 search 后缀，nameserver 并没有随之改变。搜索尝试可能产生 NXDOMAIN 与额外往返。要确认实际查询次数，需取得对应客户端的查询记录或 DNS 日志，nslookup 的普通结果页本身通常不列出所有尝试。",
+      "explain": "ndots:5 的意思是，名字里的点少于 5 个，就先当相对名，挨个拼上 search 后缀去试。kubernetes.default 只有一个点，于是依次试 kubernetes.default.atlas-dns.svc.cluster.local、kubernetes.default.svc.cluster.local……命中搜索域就返回 ClusterIP。\n\n带末尾点的名字从 DNS 根开始算，不再拼后缀，一次命中，nameserver 也没换。搜索尝试可能产生 NXDOMAIN 和额外的往返，外部域名尤其吃亏。",
+      "note": "样例列的是短名可能拼出来的候选，以及绝对名的查法，不是 nslookup 采到的逐包记录。成功以后还会不会接着试，取决于客户端实现，别把所有候选都当成每次一定会发。想知道实际查了几次，得拿客户端的查询记录或 DNS 日志，nslookup 的普通结果一般不会把尝试都列出来。",
       "focus": 1,
       "predict": {
-        "prompt": "nameserver 与其他配置不变，把查询名写成 kubernetes.default.svc.cluster.local.，末尾带点。按 resolv.conf 的搜索语义，会发生什么变化？",
+        "prompt": "nameserver 和别的配置都不变，把查询名写成 kubernetes.default.svc.cluster.local.，末尾带个点。按 resolv.conf 的搜索规则，会有什么变化？",
         "choices": [
-          "直接查询绝对名，跳过搜索域拼接",
-          "产生更多搜索域拼接查询",
-          "结果从 ClusterIP 改为 Pod IP",
-          "跳过集群 DNS，直接查询上游"
+          "直接查绝对名，跳过搜索域拼接",
+          "会多出几轮搜索域拼接查询",
+          "结果从 ClusterIP 变成 Pod IP",
+          "绕开集群 DNS，直接去问上游"
         ],
         "answer": 0,
-        "reason": "末尾点标明绝对名，解析器无需再拼接 search 后缀，仍向配置的 nameserver 查询。普通 Service 的地址不会因这个点变成 Pod IP，headless 等资源配置才会影响记录内容。\n\n可以对照实际查询名序列确认是否还有后缀尝试，再分别记录耗时。一次命令耗时更短不足以证明只有这一个原因，也不能据此说查询绕过了集群 DNS。"
+        "reason": "末尾的点标明这是绝对名，解析器不再拼 search 后缀，问的还是配置里的那个 nameserver。\n\n「绕开集群 DNS」是最常见的误解，点只改查询名，不改问谁。普通 Service 的地址也不会因为这个点变成 Pod IP，记录内容要看 headless 这类资源配置。想验证，就对照实际查询名的序列看还有没有后缀尝试，再分别记耗时。一次命令快了，别就此认定原因只有这一个。"
       }
     },
     {
-      "title": "读 Corefile，再找 kube-dns 后端",
-      "why": "把插件的 TTL、缓存、上游配置与 kube-dns 的后端地址一起读取，确认服务配置和查询入口各是什么。",
+      "title": "读 Corefile，再找 kube-dns 后面是谁",
+      "why": "把插件的 TTL、缓存、上游配置和 kube-dns 的后端地址放在一起读，弄清服务配置和查询入口各是什么。",
       "command": "kubectl -n kube-system get configmap coredns -o yaml\nkubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns",
       "output": "Corefile: kubernetes cluster.local ... { ttl 30 }（示例配置，以实际为准）\ncache 30\nforward . /etc/resolv.conf\nendpointslice: CoreDNS Pod 端点 ready=true\n（教学推演样例）",
-      "explain": "Corefile 示意把 kubernetes 插件的 ttl 设为 30，另有 cache 30 和 forward . /etc/resolv.conf。kubernetes 插件文档的默认 TTL 为 5 秒，这份示例显式覆盖，实际以 Corefile 为准。cache 按相关 TTL 与插件配置保留应答，forward 决定需转发的查询送到哪里。\n\nCoreDNS WATCH Service、EndpointSlice 等对象形成集群记录，这属于控制信息。DNS 客户端的应答走 UDP/TCP 53，不是每次查询都去读取 API Server。\n\n本步的 get endpointslices 默认表可以看到后端地址和端口，不显示 conditions.ready。输出里的 ready=true 是教学摘要，要确认就绪条件需进一步读 YAML、JSON 或显式字段。地址出现也不证明 DNS 进程此刻能正常应答。",
+      "explain": "示例 Corefile 把 kubernetes 插件的 ttl 设成 30，另外有 cache 30 和 forward . /etc/resolv.conf。kubernetes 插件文档里默认 TTL 是 5 秒，这份示例显式改了，实际以 Corefile 为准。cache 按相关 TTL 和插件配置留应答，forward 决定要转发的查询送去哪儿。\n\nCoreDNS WATCH Service、EndpointSlice 这些对象来生成集群记录，这是控制信息。客户端的查询和应答走 UDP/TCP 53，并不是每次查询都去读 API Server。",
+      "note": "get endpointslices 的默认表能看到后端地址和端口，不显示 conditions.ready，输出里的 ready=true 是教学摘要。要看就绪条件，得读 YAML、JSON 或指定字段。地址在，也不代表 DNS 进程此刻能正常应答。",
       "focus": 2
     },
     {
-      "title": "确认本节点有没有 DNS 缓存",
-      "why": "先核对 DaemonSet 和 Pod 的 nameserver，确定是否经过 NodeLocal DNS，再决定到哪一层找这次查询。",
+      "title": "这个节点上有没有 DNS 缓存",
+      "why": "先看 DaemonSet 和 Pod 的 nameserver，弄清走不走 NodeLocal DNS，再决定去哪一层找这次查询。",
       "command": "kubectl -n kube-system get daemonsets\nkubectl -n atlas-dns exec client -- cat /etc/resolv.conf",
       "output": "（教学推演样例：若部署了 node-local-dns DaemonSet，resolv.conf 的 nameserver 可能指向链路本地地址）",
-      "explain": "若部署了 node-local-dns，Pod 的 nameserver 可能指向链路本地地址。官方部署建议可选 IPv4 的 169.254 前缀链路本地段，具体地址由清单决定，不能只看到一个相似地址就推断路径。\n\n节点缓存命中时可直接应答，未命中再按配置转发到 CoreDNS，有助于减少跨节点跳数与 conntrack 压力。没有部署时，此示例直接访问 kube-dns ClusterIP。图示包含缓存这一层，实际经过哪些组件应按集群部署核对。",
+      "explain": "部署了 node-local-dns 的话，Pod 的 nameserver 可能指向一个链路本地地址。节点缓存命中就直接回，没命中再按配置转给 CoreDNS，能少几跳跨节点，也减轻 conntrack 压力。没部署时，就像本例这样直接访问 kube-dns 的 ClusterIP。\n\n图里画了缓存这一层，实际经过哪些组件，按集群的部署来看。",
+      "note": "官方部署建议 IPv4 可以选 169.254 前缀的链路本地段，具体地址由清单决定，别看到一个长得像的地址就推断路径。",
       "focus": 1
     },
     {
-      "title": "分别记录解析与完整请求耗时",
-      "why": "先运行单独的 nslookup，再运行完整 wget，保留两次命令各自的时间与结果，检查慢是否已经出现在解析阶段。",
+      "title": "解析和完整请求，各记各的时间",
+      "why": "先单独跑 nslookup，再跑完整的 wget，两条命令的时间和结果分别留下，看慢是不是在解析阶段就已经出现了。",
       "command": "kubectl -n atlas-dns exec client -- sh -c 'time nslookup atlas-web.atlas-dns.svc.cluster.local.'\nkubectl -n atlas-dns exec client -- sh -c 'time wget -T 2 -q -O - http://atlas-web.atlas-dns.svc.cluster.local./'",
       "output": "nslookup 耗时与 wget 总耗时分别记录\n（教学推演样例；差值近似连接与传输时间）",
-      "explain": "这一步只有教学占位说明，没有实际耗时样本。nslookup 测一次解析，wget 的总时间包含它自己的解析、连接和传输，两次命令不是同一个请求。前一次还可能改变缓存状态，因此不能把二者简单相减当成精确连接耗时。\n\n若要追查搜索展开、缓存命中、CoreDNS 负载或上游延迟，应按查询名、客户端和时间对应日志。节点级累计查询数、丢包数或连接计数可帮助选择调查范围，定位这次慢查询则要继续查对应记录。\n\n解析已正确完成但连接慢时，再查 Service、策略和后端。单次延迟不能确认 dns-delay 中特定版本、特定条件的 conntrack 竞态，仍需要可复现对照与版本证据。",
+      "explain": "nslookup 量的是一次解析，wget 的总时间里有它自己的解析、连接和传输，两条命令不是同一个请求。前一条还可能改变缓存状态，所以别把两个数一减就当成精确的连接耗时。\n\n想追搜索展开、缓存命中、CoreDNS 负载或上游延迟，按查询名、客户端和时间去对日志。节点级的累计查询数、丢包数、连接计数能帮你圈范围，要定位这一次慢查询，还得接着找对应的记录。\n\n如果解析已经正常完成，是连接慢，再去查 Service、策略和后端。dns-delay 里那个 conntrack 竞态，只在特定版本、特定条件下出现。光看一次延迟认不出它，还需要能复现的对照和版本证据。",
+      "note": "这一步只有教学占位说明，没有实际的耗时样本。",
       "focus": 0
     }
   ],
   "deep": [
     {
-      "title": "短名怎样被展开，TTL 又影响哪一段",
-      "body": "kubelet 根据 Pod dnsPolicy 生成 resolv.conf。ClusterFirst 使用集群 DNS 和命名空间搜索域，Default 继承节点配置，None 配合 dnsConfig 自定义。具体解析行为还取决于容器内客户端和解析库，实际报文数应结合查询记录核对。\n\nndots:5 下，atlas-web 这样的相对名通常先拼接 search 候选：atlas-web.<ns>.svc.cluster.local、atlas-web.svc.cluster.local、atlas-web.cluster.local。命中前可能出现多轮查询或 NXDOMAIN，找到结果后的处理则依客户端实现。api.example.com 只有 2 个点，也可能先尝试集群后缀。\n\n末尾带点明确为绝对名。dnsConfig 也能调整 ndots，但应先通过对照确认问题。A 与 AAAA 查询可能进一步增加请求数量，不能把候选名称数直接当成实际报文数。CoreDNS kubernetes 插件的 TTL 默认是 5 秒，示例 Corefile 显式设为 30 秒，缓存还受 cache 配置影响。NodeLocal DNS 把缓存放到节点附近，可减少远端查询与 conntrack 竞争。\n\n搜索展开能解释部分外部域名的额外往返，却不能据此排除上游无应答。一次 5 秒延迟也不能确认历史 conntrack 竞态，要把名称、应答、重试与版本条件放在一起比较。"
+      "title": "短名怎么被展开，TTL 又管哪一段",
+      "body": "kubelet 按 Pod 的 dnsPolicy 生成 resolv.conf。ClusterFirst 用集群 DNS 和命名空间搜索域，Default 继承节点的配置，None 配合 dnsConfig 自定义。具体怎么解析还取决于容器里的客户端和解析库，实际发了多少报文要结合查询记录来看。\n\nndots:5 下，atlas-web 这种相对名一般先拼 search 候选：atlas-web.<ns>.svc.cluster.local、atlas-web.svc.cluster.local、atlas-web.cluster.local。命中之前可能有好几轮查询或 NXDOMAIN，找到以后怎么处理看客户端实现。api.example.com 只有 2 个点，也可能先去试集群后缀。\n\n末尾带点就是绝对名。dnsConfig 也能调 ndots，但先用对照确认问题在这儿再改。A 和 AAAA 分开查，请求还可能再多出一批，候选名的个数不能直接当成实际报文数。CoreDNS kubernetes 插件的 TTL 默认 5 秒，示例 Corefile 显式设成 30 秒，缓存还受 cache 配置影响。NodeLocal DNS 把缓存放到节点边上，能减少远端查询和 conntrack 竞争。\n\n搜索展开能解释一部分外部域名的额外往返，但上游没应答的可能也还在。光凭一次 5 秒的延迟，也认不出是不是历史上那个 conntrack 竞态，要把名字、应答、重试和版本条件放在一起比。"
     },
     {
-      "title": "对象同步与 DNS 查询，是两条不同的路径",
-      "body": "在本课常见部署中，CoreDNS 以 Deployment 运行在 kube-dns Service 之后。kubernetes 插件通过 WATCH Service 与 EndpointSlice 等对象维护 DNS 记录。普通 Service 的 A 记录对应 ClusterIP，headless Service（clusterIP: None）可返回符合条件的端点 Pod IP，通常受就绪状态影响，SRV 记录表达命名端口。\n\nWATCH 是控制信息，查询与应答走 UDP/TCP 53 的数据面。先从客户端的 nslookup 或 dig 记录结果和时间，再检查 kube-dns 地址、端口与实际就绪条件。默认 EndpointSlice 表不能直接证明 ready=true，更不能替代查询应答。\n\n若已启用 log 插件，可在授权范围内按客户端、查询名和时间查 CoreDNS 是否收到请求，以及 NOERROR、NXDOMAIN 等返回。外部域名还需看 forward 上游与节点 resolv.conf。有 NodeLocal DNS 时先核对本节点缓存，缓存命中不一定到达 CoreDNS。用汇总指标选取调查范围，再以单次查询记录确认具体过程。\n\nNXDOMAIN、SERVFAIL 与超时是不同响应或失败方式，解析成功后的连接失败则转到《沿 Service 查一次连接失败》（service-path）、《给 client 加一条出站策略》（network-policy）等课继续排查。Corefile 会影响集群解析，本课只读检查，不修改全局 DNS 配置。"
+      "title": "对象同步和 DNS 查询，是两条不同的路",
+      "body": "本课常见的部署里，CoreDNS 以 Deployment 跑在 kube-dns Service 后面。kubernetes 插件靠 WATCH Service 和 EndpointSlice 这些对象维护 DNS 记录。普通 Service 的 A 记录对应 ClusterIP，headless Service（clusterIP: None）可以返回符合条件的端点 Pod IP，一般受就绪状态影响，SRV 记录表达命名端口。\n\nWATCH 是控制信息，查询和应答走 UDP/TCP 53 的数据面。先在客户端用 nslookup 或 dig 记下结果和时间，再查 kube-dns 的地址、端口和实际的就绪条件。默认的 EndpointSlice 表证明不了 ready=true，更替代不了查询应答。\n\n开了 log 插件的话，可以在授权范围内按客户端、查询名和时间去查 CoreDNS 收没收到请求，回的是 NOERROR 还是 NXDOMAIN。外部域名还要看 forward 的上游和节点的 resolv.conf。有 NodeLocal DNS 时先看本节点的缓存，缓存命中的请求不一定到得了 CoreDNS。用汇总指标圈范围，再用单次查询记录确认具体过程。\n\nNXDOMAIN、SERVFAIL 和超时是不同的响应或失败方式。解析成功以后连接失败，就转到《沿 Service 查一次连接失败》（service-path）、《给 client 加一条出站策略》（network-policy）这些课接着查。Corefile 影响整个集群的解析，本课只读，不改全局 DNS 配置。"
     }
   ],
   "quiz": {
-    "prompt": "Pod 查询外部域名 api.example.com 比较慢，集群内名字正常。下一步先查什么？",
+    "prompt": "Pod 查外部域名 api.example.com 比较慢，集群内的名字都正常。下一步先查什么？",
     "choices": [
       "重启 CoreDNS Pod",
       "查这个 Service 的 selector 和端点",
-      "观察是否先拼接搜索后缀，再查询绝对名",
+      "看是不是先拼了搜索后缀才查绝对名",
       "增加 CoreDNS 副本数"
     ],
     "answer": 2,
-    "reason": "先记录实际查询名，再用带末尾点的绝对名作对照，可以检验 ndots:5 与搜索域是否带来额外查询。外部名字慢、集群内名字正常，符合这个调查方向。再用日志与多次对照确认是否确由名称展开造成。\n\n重启 CoreDNS 不改变客户端展开规则。普通业务 Service 的 selector 不是外部名字展开的输入，DNS 服务自身的端点状态则可作为另一个检查项。增加副本需有 CoreDNS 容量不足的证据，上游慢或后缀尝试不会仅靠扩副本消失。"
+    "reason": "先记下实际的查询名，再拿带末尾点的绝对名做对照，就能验证 ndots:5 和搜索域是不是带来了额外查询。外部名字慢、集群内名字正常，正好指向这个方向。之后再用日志和多次对照确认是不是真由名字展开造成的。\n\n重启和扩容 CoreDNS 是最顺手的两招，可重启改变不了客户端的展开规则。扩副本也得先有 CoreDNS 容量不足的证据，上游慢或者后缀尝试，都不会因为多几个副本就消失。普通业务 Service 的 selector 和外部名字的展开无关，DNS 服务自己的端点状态倒可以另外查一下。"
   },
   "lab": {
-    "requires": "在可丢弃测试集群中创建临时 Namespace atlas-dns 和 client Pod，kubectl 需有相应权限，以及读取所列 kube-system DNS 对象的权限。节点缓存 busybox:1.36.1 或等价镜像，包含 nslookup、wget，集群 DNS 应正常。先确认 Namespace 为本课独占创建。同名对象不属于本课、镜像不可用、DNS 不可达，或 65 秒未 Ready 时停止，确认归属后清理。",
+    "requires": "在可以丢的测试集群里建临时 Namespace atlas-dns 和 client Pod，kubectl 要有对应权限，还要能读所列的 kube-system DNS 对象。节点上缓存 busybox:1.36.1 或者等价的镜像，里面要有 nslookup 和 wget，集群 DNS 要正常。先看 Namespace 是不是本课独占新建的。碰到这几种情况就先停下：同名对象不归本课，镜像不可用，DNS 不通，或者 65 秒还没 Ready。弄清归属以后再清理。",
     "commands": [
       "kubectl create namespace atlas-dns",
       "kubectl -n atlas-dns run client --image=busybox:1.36.1 --restart=Never --command -- /bin/sh -ec 'exec sleep 3600'",
@@ -187,8 +192,8 @@
       "kubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns",
       "kubectl -n atlas-dns exec client -- sh -c 'time nslookup kubernetes.default.svc.cluster.local.'"
     ],
-    "expect": "在本课 ClusterFirst 示例中，resolv.conf 应有集群 DNS nameserver、命名空间搜索域与 ndots:5。短名和绝对名都应解析出 kubernetes.default 的地址，实际尝试次数需另有查询记录才能确认。Corefile 应可读，默认 EndpointSlice 表仅显示地址和端口，就绪条件需另查字段。本实验只读 DNS 配置，不修改 Corefile。",
-    "cleanup": "核对 atlas-dns 归属后，执行 kubectl delete namespace atlas-dns --wait=true，再执行 kubectl get namespace atlas-dns --ignore-not-found，确认没有输出。只删除本课 Namespace，不改动 kube-system 对象。"
+    "expect": "在本课的 ClusterFirst 示例里，resolv.conf 里有集群 DNS 的 nameserver、命名空间搜索域和 ndots:5。短名和绝对名都能解析出 kubernetes.default 的地址，实际试了几次要另有查询记录才知道。Corefile 读得到，默认 EndpointSlice 表只显示地址和端口，就绪条件要另查字段。实验只读 DNS 配置，不改 Corefile。",
+    "cleanup": "确认 atlas-dns 归本课以后，执行 kubectl delete namespace atlas-dns --wait=true，再用 kubectl get namespace atlas-dns --ignore-not-found 看一眼，没有输出就清干净了。只删本课的 Namespace，kube-system 里的对象不动。"
   },
   "source": {
     "kind": "教学推演",
@@ -224,8 +229,8 @@
     "vxlan-mtu"
   ],
   "contrast": {
-    "question": "名字写法和上游应答，各会改变哪一段查询？",
-    "fixed": "本模型固定外部域名点数少于 ndots，没有缓存命中，集群 DNS 正常。所有搜索后缀都快速返回 NXDOMAIN，最终请求转给同一上游。只改变末尾点和上游是否应答。",
+    "question": "名字的写法和上游的应答，各会改变查询的哪一段？",
+    "fixed": "模型里外部域名的点数少于 ndots，没有缓存命中，集群 DNS 正常。所有搜索后缀都很快返回 NXDOMAIN，最后的请求转给同一个上游。只改末尾带不带点、上游回不回。",
     "axes": [
       {
         "label": "查询名写法",
@@ -244,32 +249,32 @@
     ],
     "cells": [
       {
-        "signal": "多轮查询后成功解析",
-        "why": "按模型设定，相对名先尝试后缀，随后原名得到上游应答。额外查询增加了步骤，但本次仍能取得记录。",
-        "check": "按同一次解析记录核对 search、ndots、实际查询名序列和最终应答。"
+        "signal": "查了几轮，最后解析成功",
+        "why": "按模型设定，相对名先试后缀，之后原名拿到了上游的应答。多出来的查询加了几步，但这次还是拿到了记录。",
+        "check": "按同一次解析的记录，看 search、ndots、实际查询名的序列和最终应答。"
       },
       {
-        "signal": "多轮查询后仍超时",
-        "why": "后缀已经快速返回 NXDOMAIN，最终查询却等不到上游应答，两个阶段应分别计时。",
-        "check": "把后缀查询的 NXDOMAIN 与最终转发超时对应到同一客户端和时间，分别保留记录。"
+        "signal": "查了几轮，还是超时",
+        "why": "后缀都很快回了 NXDOMAIN，最后那次查询却等不到上游的应答，这两段要分别计时。",
+        "check": "把后缀查询的 NXDOMAIN 和最后转发的超时对到同一个客户端、同一时间，分别留记录。"
       },
       {
-        "signal": "直接查询绝对名并成功",
-        "why": "末尾点跳过后缀拼接，nameserver 不变，仍通过同一 DNS 路径从正常上游取得记录。",
-        "check": "核对发送的绝对名、应答与 nameserver，确认没有搜索后缀尝试。"
+        "signal": "直接查绝对名，成功了",
+        "why": "末尾的点跳过了后缀拼接，nameserver 没变，还是走同一条 DNS 路径，从正常的上游拿到记录。",
+        "check": "看发出去的是不是绝对名、应答和 nameserver，确认没有搜索后缀的尝试。"
       },
       {
-        "signal": "绝对名查询仍然超时",
-        "why": "后缀尝试减少了，但模型中的上游始终无应答，最终查询仍失败。",
-        "check": "查看绝对名的转发与超时记录，区分失败位置和客户端后缀展开。"
+        "signal": "查绝对名，还是超时",
+        "why": "后缀尝试少了，可模型里的上游一直不回，最后那次查询照样失败。",
+        "check": "看绝对名的转发和超时记录，把失败的位置和客户端的后缀展开分开。"
       }
     ],
     "cues": [
-      "客户端配置了哪些搜索规则",
-      "这次查询先到哪个解析器",
-      "查询与转发记录能否对应",
-      "对象怎样同步为 DNS 记录",
-      "最终查询送到哪个上游"
+      "客户端配了哪些搜索规则",
+      "这次查询先到了哪个解析器",
+      "查询和转发记录对不对得上",
+      "对象怎么同步成 DNS 记录",
+      "最后的查询送到了哪个上游"
     ]
   }
 }

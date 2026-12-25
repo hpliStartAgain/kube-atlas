@@ -117,6 +117,16 @@ def validate_labs(inputs):
         fail("licenses", "expected MIT and CC BY 4.0 license texts")
 
 
+def json_search_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(json_search_text(v) for v in value)
+    if isinstance(value, dict):
+        return "\n".join(json_search_text(v) for v in value.values())
+    return ""
+
+
 def expected_outputs(inputs, labs_only=False):
     validate_labs(inputs)
     groups = None if labs_only else catalog(inputs)
@@ -142,8 +152,22 @@ def expected_outputs(inputs, labs_only=False):
     ).encode()
     if groups is not None:
         version = digest(inputs)
-        for group in GROUPS:
-            out[f"web/data/{group}.json"] = encoded(groups[group])
+        items = [item for group in GROUPS for item in groups[group]]
+        fields = ('id', 'order', 'revision', 'group', 'title', 'summary', 'minutes', 'tags', 'level', 'impact')
+        directory = []
+        for item in items:
+            entry = {k: item[k] for k in fields if k in item}
+            if item["group"] == "incidents":
+                match = re.search(r"(?<![0-9])[0-2]?[0-9]:[0-5][0-9](?![0-9])(?: UTC)?", item["symptom"] + " " + item.get("opening", ""))
+                phase = re.match(r"^(.{1,22}?(?:之后|期间|以后|后|起))", item["symptom"])
+                entry["alertTime"] = match.group(0) if match else phase.group(0) if phase else ""
+            directory.append(entry)
+        out["web/data/index.json"] = encoded(directory)
+        out["web/data/search.json"] = encoded([{
+            "id": item["id"], "text": json_search_text(item)
+        } for item in items])
+        for item in items:
+            out[f"web/data/items/{item['id']}.json"] = encoded(item)
         out["web/data/version.json"] = encoded({
             "schemaVersion": 1, "algorithm": "blake2b-256", "contentVersion": version,
             "observationsVersion": replay_version,

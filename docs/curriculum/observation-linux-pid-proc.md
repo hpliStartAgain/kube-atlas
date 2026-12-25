@@ -79,9 +79,9 @@ hostOwnedMounts=0
 
 ## 关联阅读
 
-- [PID 是 1，进程列表却像在宿主机](pid-proc.md)
-- [先查两个进程共享哪些 Namespace](ns-handles.md)
-- [挂载隔离之后，还要查传播方向](mount-propagation.md)
+- [自己是 PID 1，ps 却列出了一屏宿主进程](pid-proc.md)
+- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
+- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
 
 ---
 

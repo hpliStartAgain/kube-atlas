@@ -1,0 +1,247 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "仍在使用",
+          "已卸载并解除附加"
+        ],
+        "label": "旧 Pod 卷占用"
+      },
+      {
+        "choices": [
+          "同一节点",
+          "不同节点"
+        ],
+        "label": "新旧节点关系"
+      }
+    ],
+    "cells": [
+      {
+        "check": "核对新旧 Pod 的节点、卷访问模式和挂载记录，应用的并发约束另查。",
+        "signal": "同节点可以共用挂载",
+        "why": "RWO 不等于单个 Pod 独占，同一节点上的多个 Pod 可以用这个卷。存储这一关过了，应用并发写不一定安全，升级也不一定成功。"
+      },
+      {
+        "check": "对照新旧 Pod 的节点、VolumeAttachment 和最早的附加错误，别只看末尾的超时。",
+        "signal": "跨节点附加被挡",
+        "why": "旧节点还在用这块单节点附加的卷，新节点就拿不到读写附加。后面的挂载超时，要回到更早的附加事件去判断。"
+      },
+      {
+        "check": "核对旧 Pod 终止和解除附加的时刻，再查新 Pod 的附加和挂载状态。",
+        "signal": "同节点可重新附加挂载",
+        "why": "旧的占用释放后，同节点重新使用不再受旧 Pod 阻挡。附加、挂载、启动是否完成，要分别确认。"
+      },
+      {
+        "check": "核对旧附加已解除、新节点附加成功和挂载结果，再单独验证应用读写。",
+        "signal": "新节点能拿到附加",
+        "why": "旧节点已经正常释放卷，新节点可以按流程附加。卷能附加不代表数据已经验证过，也不意味着可以强行摘除还在写入的卷。"
+      }
+    ],
+    "cues": [
+      "策略允许新旧怎样共存",
+      "位置和终止阶段分开核对",
+      "先分清附加和挂载",
+      "记录对应哪个节点和卷",
+      "访问模式限制哪种并用"
+    ],
+    "fixed": "沿用本案只允许单节点读写附加的块存储，访问模式为 RWO，驱动和文件系统正常。只比较存储准入，同节点能挂载不代表应用支持多进程并发写。",
+    "question": "RWO 卷限制的是 Pod 个数，还是多个节点同时用？"
+  },
+  "debrief": {
+    "boundary": "新 Pod 碰巧调度到旧 Pod 所在的节点时，RWO 卷允许同一节点上的多个 Pod 共用，发布会成功，所以这个问题常常是偶发的。",
+    "cause": "wiki 是单副本 Deployment，用一块 RWO 块存储卷，发布策略沿用默认滚动参数。升级到 2.12.0 时控制器先建新 Pod，新 Pod 被调度到 node-c，卷却还附加在旧 Pod 所在的 node-a，attach/detach 控制器拒绝多节点附加。新 Pod 不就绪，旧 Pod 就不会被删，卷也就不会释放，两边互相等，发布停在原地。",
+    "mechanism": "RWO 块存储卷同一时间只能附加到一个节点。卷还被别的节点上的 Pod 用着时，attach/detach 控制器报 Multi-Attach，不去调驱动；kubelet 等附加等到超时，再报 FailedMount。只有旧 Pod 终止、卷解除附加，新节点才附加得上。\n\n偏偏 Deployment 的默认滚动是先建新、再删旧。默认参数 25% 作用在 1 个副本上，maxSurge 向上取整为 1，maxUnavailable 向下取整为 0：新旧 Pod 要短暂并存，新 Pod 就绪了才删旧的。这次新 Pod 落在 node-c，卷还在 node-a 上被旧 Pod wiki-5c8d7f6b9-k4m2x 用着，VolumeAttachment 也记着 node-a。于是新 Pod 等卷，旧 Pod 等新 Pod 就绪，谁也等不到谁。\n\n事件的先后也是这么排的。新 Pod 的第一条 Warning 来自 attachdetach-controller，就是 Multi-Attach error；后面 kubelet 反复报等待挂载超时，那只是结果，看着像挂载出了毛病，其实连附加都没走到。这期间请求仍由 2.11.3 处理，附件上传失败。\n\n处置把策略改成 Recreate：先删旧 Pod，卷从 node-a 解除附加，再让新 Pod 附加、启动。之后只剩新 Pod 在 node-c 上运行，同一个 Pod 的事件里出现了附加成功和容器启动，VolumeAttachment 转到 node-c，PVC 前后不变，版本为 2.12.0，上传返回 201。",
+    "note": "事件或 VolumeAttachment 里出现驱动返回的 rpc error，或 node-c 上的 CSI 节点插件没就绪，才查驱动。附加成功之后挂载报错、提示文件系统需要修复或类型不符时，再查文件系统。调度消息提示 exceed max volume count，或附加时存储后端报设备数到了上限，才是卷数量问题。删附加记录之前，这几条都要满足：旧节点已经查实关机或失联，卷解除不了附加，按存储后端的流程也查实没有写入。节点失联要按对应流程处理，例如节点关机后使用 out-of-service 污点。每个副本用各自的卷（例如 StatefulSet 的卷模板），或共享卷支持多节点读写时，扩副本才行得通。附加成功而挂载失败时，问题在文件系统或节点侧的挂载。",
+    "prevention": "单副本又用 RWO 卷的 Deployment，改用 Recreate 策略或 StatefulSet。发布评审时把副本数、卷访问模式和发布策略放在一起看。需要无中断升级的应用，改用支持多副本的数据架构。"
+  },
+  "fixes": [
+    {
+      "command": "# 演练模拟：删除 pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40 在 node-a 上的 VolumeAttachment",
+      "correct": false,
+      "label": "删除旧节点的卷附加记录",
+      "reason": "VolumeAttachment 记着卷在 node-a，把这条记录删了，似乎就能放行。可旧 Pod 还在往这个卷里写，强行解除附加可能损坏数据；只要旧 Pod 还在用，控制器也会把附加记录重新建起来。"
+    },
+    {
+      "command": "kubectl -n wiki patch pvc wiki-data -p '{\"spec\":{\"accessModes\":[\"ReadWriteMany\"]}}'",
+      "correct": false,
+      "label": "把 PVC 改成 ReadWriteMany",
+      "reason": "RWO 不让多节点用，那就改成 ReadWriteMany，思路很直接。可已绑定 PVC 的访问模式改不了，API 会拒绝，块存储也不支持多节点读写。需要多副本共享的数据，得在设计阶段就选支持 RWX 的文件存储。"
+    },
+    {
+      "command": "# 在已通知的维护窗口内执行，预计停服约 1 分钟\nkubectl -n wiki patch deployment wiki --type=merge -p '{\"spec\":{\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null}}}'\nkubectl -n wiki rollout status deployment/wiki",
+      "correct": true,
+      "label": "改用 Recreate 策略完成发布",
+      "reason": "Recreate 先删旧 Pod，卷从 node-a 解除附加后，等着的新 Pod 就能附加并启动。单副本加 RWO 卷本来就做不到无中断替换，接受一次短暂停服，比强行解除附加安全。改完看 Pod、卷的附加位置和附件上传。"
+    },
+    {
+      "command": "kubectl -n wiki scale deployment wiki --replicas=2",
+      "correct": false,
+      "label": "把副本数扩到 2",
+      "reason": "多一个副本，总有一个能起来吧？可多出来的副本同样要用这块 RWO 卷，只会多一个卡住的 Pod。"
+    }
+  ],
+  "group": "incidents",
+  "hints": [
+    "ContainerCreating 背后有好几种可能。先从新 Pod 自己的事件里看，是哪个组件、在哪一步拦住了它。",
+    "事件里说卷已经被别人用着。去看这块卷现在附加在哪个节点上，再看 Deployment 的发布策略打算让新旧 Pod 怎么交接。",
+    "跑这两条看看：`kubectl get volumeattachment -o custom-columns=PV:.spec.source.persistentVolumeName,NODE:.spec.nodeName,ATTACHED:.status.attached | grep -E '^PV|pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40'` 和 `kubectl get deployment wiki -n wiki -o jsonpath='{.spec.replicas} {.spec.strategy}{\"\\n\"}'`。"
+  ],
+  "hypotheses": [
+    {
+      "correct": true,
+      "label": "新旧 Pod 争用同一块 RWO 卷",
+      "reason": "卷附加在旧 Pod 所在的 node-a，控制器报 Multi-Attach。默认滚动参数在单副本下要求先起新 Pod、再删旧 Pod，新 Pod 被调度到另一个节点，只能等卷释放，旧 Pod 却要等新 Pod 就绪才会被删。"
+    },
+    {
+      "correct": false,
+      "label": "CSI 驱动在 node-c 上故障",
+      "reason": "卷挂不上，CSI 驱动出毛病是常见原因。可失败出在控制器决定要不要附加的阶段，还没走到调用驱动，node-c 上其他用块存储的 Pod 也都正常。"
+    },
+    {
+      "correct": false,
+      "label": "卷的文件系统损坏",
+      "reason": "后面的事件反复报挂载超时，容易让人担心文件系统坏了。可旧 Pod 还在正常读写这个卷，新 Pod 连附加都没完成，根本没走到挂载文件系统那一步。"
+    },
+    {
+      "correct": false,
+      "label": "node-c 的卷数量达到上限",
+      "reason": "节点能挂的卷数有上限，撞上了也会卡在这里。可调度器已经把 Pod 放到了 node-c，事件报的是 Multi-Attach，不是附加数量超限。"
+    }
+  ],
+  "id": "mount-fail",
+  "impact": "2.11.3 有附件上传缺陷，2.12.0 就是修复版本。升级卡着的这段时间，用户上传附件一直失败，浏览和编辑页面不受影响。",
+  "lab": {
+    "cleanup": "在同一终端执行：test \"$(kubectl get namespace \"$NS\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NS\" --wait=true；随后 kubectl get namespace \"$NS\" 应返回 NotFound。清理只在运行编号标签与 $RUN 一致时删除；标签不一致、变量丢失，或第一步创建命名空间就失败时，不执行删除，直接结束。随后确认 kubectl get pv \"$PV\" 与 kubectl get volumeattachment | grep \"$PV\" 都查不到本次的卷；若 PV 仍以 Released 状态存在，先确认 kubectl get pv \"$PV\" -o jsonpath='{.spec.claimRef.namespace}' 输出等于 $NS，再执行 kubectl delete pv \"$PV\"，并在存储后端确认卷已删除。不删除其他 PV 或附加记录。",
+    "commands": [
+      "kubectl config current-context && kubectl get nodes -o wide",
+      "kubectl get csidriver -o custom-columns=NAME:.metadata.name,ATTACH:.spec.attachRequired && kubectl get storageclass -o custom-columns=NAME:.metadata.name,PROVISIONER:.provisioner,RECLAIM:.reclaimPolicy",
+      "export SC=block-ssd   # 替换为上一步中 ATTACH 为 true、RECLAIM 为 Delete 的块存储类",
+      "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-attach-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",
+      "printf '%s' '{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"name\":\"data\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"storageClassName\":\"'\"$SC\"'\",\"resources\":{\"requests\":{\"storage\":\"1Gi\"}}}}' | kubectl apply -n \"$NS\" -f -",
+      "kubectl -n \"$NS\" create deployment wiki-lab --image=busybox:1.36.1 -- sleep 3600 && kubectl -n \"$NS\" patch deployment wiki-lab --type=strategic -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxSurge\":1,\"maxUnavailable\":0}},\"template\":{\"spec\":{\"volumes\":[{\"name\":\"data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}],\"containers\":[{\"name\":\"busybox\",\"volumeMounts\":[{\"name\":\"data\",\"mountPath\":\"/data\"}]}]}}}}' && kubectl -n \"$NS\" rollout status deployment/wiki-lab --timeout=180s && export PV=$(kubectl -n \"$NS\" get pvc data -o jsonpath='{.spec.volumeName}') && echo \"$PV\"",
+      "NODE=$(kubectl -n \"$NS\" get pod -l app=wiki-lab -o jsonpath='{.items[0].spec.nodeName}'); OTHER=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\\n' | grep -vx \"$NODE\" | head -n 1); echo \"$NODE -> $OTHER\"; kubectl -n \"$NS\" patch deployment wiki-lab -p \"{\\\"spec\\\":{\\\"template\\\":{\\\"spec\\\":{\\\"nodeSelector\\\":{\\\"kubernetes.io/hostname\\\":\\\"$OTHER\\\"}}}}}\"",
+      "sleep 90; kubectl -n \"$NS\" get pods -o wide; kubectl -n \"$NS\" get events --field-selector reason=FailedAttachVolume",
+      "kubectl -n \"$NS\" patch deployment wiki-lab --type=merge -p '{\"spec\":{\"strategy\":{\"type\":\"Recreate\",\"rollingUpdate\":null}}}' && kubectl -n \"$NS\" rollout status deployment/wiki-lab --timeout=300s && kubectl -n \"$NS\" get pods -o wide"
+    ],
+    "expect": "第 2 条里 ATTACH 为 true 的驱动才适合这个实验。把新版本限定到另一个节点后，新 Pod 停在 ContainerCreating，事件出现 Multi-Attach error，旧 Pod 继续运行。改成 Recreate 后旧 Pod 被删除，卷解除附加，新 Pod 在另一个节点上启动。只有一个工作节点时 OTHER 为空，补丁不会生效，这时停止并清理。",
+    "requires": "第 1、2 条只读，可以在任意集群执行。其余步骤只在一次性测试集群中执行，需要至少两个可调度的工作节点，以及一个 attachRequired 为 true 的块存储 CSI（例如云盘 CSI）。实验会动态创建一块 1Gi 的卷，可能产生费用。local-path、hostPath 这类驱动没有附加步骤，复现不了 Multi-Attach。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。"
+  },
+  "level": "进阶",
+  "minutes": 20,
+  "nodes": [
+    "Deployment wiki",
+    "新旧 Pod",
+    "attach/detach 控制器",
+    "VolumeAttachment",
+    "块存储卷 wiki-data"
+  ],
+  "opening": "20:15 wiki 从 2.11.3 往 2.12.0 升，新 Pod 落在 node-c，22 分钟了还在 ContainerCreating，旧 Pod 在 node-a 上照常跑。2.12.0 就是来修附件上传的，这会儿上传还一直失败，看页面、改页面倒没事。",
+  "order": 16,
+  "probes": [
+    {
+      "after": "NAME                   READY   STATUS    RESTARTS   AGE   IP               NODE     NOMINATED NODE   READINESS GATES\nwiki-7d9f4b8c6-p2w9t   1/1     Running   0          27m   198.51.100.147   node-c   <none>           <none>",
+      "before": "NAME                   READY   STATUS              RESTARTS   AGE    IP              NODE     NOMINATED NODE   READINESS GATES\nwiki-5c8d7f6b9-k4m2x   1/1     Running             0          31d    198.51.100.19   node-a   <none>           <none>\nwiki-7d9f4b8c6-p2w9t   0/1     ContainerCreating   0          22m    <none>          node-c   <none>           <none>",
+      "command": "kubectl get pods -n wiki -o wide",
+      "focus": 1,
+      "id": "pods",
+      "interpret": "对比 AGE、READY、STATUS 和 NODE，看新旧 Pod 各在哪台节点、处在哪个阶段。ContainerCreating 只是一个笼统的等待状态。",
+      "label": "查看 wiki 的 Pod 与所在节点"
+    },
+    {
+      "after": "Events:\n  Type     Reason                  Age                 From                     Message\n  ----     ------                  ----                ----                     -------\n  Normal   Scheduled               27m                 default-scheduler        Successfully assigned wiki/wiki-7d9f4b8c6-p2w9t to node-c\n  Warning  FailedAttachVolume      27m                 attachdetach-controller  Multi-Attach error for volume \"pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40\" Volume is already used by pod(s) wiki-5c8d7f6b9-k4m2x\n  Normal   SuccessfulAttachVolume  2m                  attachdetach-controller  AttachVolume.Attach succeeded for volume \"pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40\"\n  Normal   Pulled                  2m                  kubelet                  Container image \"registry.example/atlas/wiki:2.12.0\" already present on machine\n  Normal   Started                 2m                  kubelet                  Started container: wiki",
+      "before": "Events:\n  Type     Reason              Age                 From                     Message\n  ----     ------              ----                ----                     -------\n  Normal   Scheduled           22m                 default-scheduler        Successfully assigned wiki/wiki-7d9f4b8c6-p2w9t to node-c\n  Warning  FailedAttachVolume  22m                 attachdetach-controller  Multi-Attach error for volume \"pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40\" Volume is already used by pod(s) wiki-5c8d7f6b9-k4m2x\n  Warning  FailedMount         2m (x10 over 20m)   kubelet                  Unable to attach or mount volumes: unmounted volumes=[data], unattached volumes=[data], failed to process volumes=[]: timed out waiting for the condition",
+      "command": "kubectl describe pod wiki-7d9f4b8c6-p2w9t -n wiki | sed -n '/^Events:/,$p'",
+      "focus": 2,
+      "id": "events",
+      "interpret": "按 Age 把同一块卷的事件排出先后，用 From 区分控制器的附加记录和节点上的挂载记录。最早那条 Warning 和最后那条，说的往往不是一回事。",
+      "label": "查看新 Pod 的事件"
+    },
+    {
+      "after": "NAME        STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE\nwiki-data   Bound    pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40   50Gi       RWO            block-ssd      <unset>                 214d",
+      "before": "NAME        STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE\nwiki-data   Bound    pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40   50Gi       RWO            block-ssd      <unset>                 214d",
+      "command": "kubectl get pvc -n wiki wiki-data",
+      "focus": 4,
+      "id": "pvc",
+      "interpret": "用 VOLUME 认清是哪块卷，再看 ACCESS MODES 和 STORAGECLASS。RWO 限制的是同时读写挂载的节点数，不是 Pod 数。",
+      "label": "查看卷的访问模式"
+    },
+    {
+      "after": "PV                                         NODE     ATTACHED\npvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40   node-c   true",
+      "before": "PV                                         NODE     ATTACHED\npvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40   node-a   true",
+      "command": "kubectl get volumeattachment -o custom-columns=PV:.spec.source.persistentVolumeName,NODE:.spec.nodeName,ATTACHED:.status.attached | grep -E '^PV|pvc-5e2a9d71-0c4b-4f83-a6e1-7b9d3c2f8e40'",
+      "focus": 3,
+      "id": "va",
+      "interpret": "按 PV 看 NODE 和 ATTACHED，跟新 Pod 所在的节点比一比。ATTACHED 是控制面记录的附加状态，不代表卷已经挂进了容器。",
+      "label": "查看卷当前附加在哪个节点"
+    },
+    {
+      "after": "1 {\"type\":\"Recreate\"}",
+      "before": "1 {\"rollingUpdate\":{\"maxSurge\":\"25%\",\"maxUnavailable\":\"25%\"},\"type\":\"RollingUpdate\"}",
+      "command": "kubectl get deployment wiki -n wiki -o jsonpath='{.spec.replicas} {.spec.strategy}{\"\\n\"}'",
+      "focus": 0,
+      "id": "strategy",
+      "interpret": "输出依次是副本数和发布策略。RollingUpdate 的 maxSurge 按副本数向上取整，maxUnavailable 向下取整，这两个数决定控制器能先多建几个新 Pod、能先删几个旧 Pod。Recreate 是先删掉全部旧 Pod 再建新的。",
+      "label": "查看副本数与发布策略"
+    },
+    {
+      "after": "201\nx-wiki-version: 2.12.0",
+      "before": "500\nx-wiki-version: 2.11.3",
+      "command": "curl -s -o /dev/null -w '%{http_code}\\n' -F 'file=@atlas-sample.pdf' https://wiki.atlas.example/api/pages/42/attachments; curl -sI https://wiki.atlas.example/ | grep -i '^x-wiki-version'",
+      "focus": 0,
+      "id": "business",
+      "interpret": "第一行是上传请求的状态码，版本头来自随后另一次首页请求，两者不是同一次处理。",
+      "label": "上传一个测试附件并查看版本"
+    }
+  ],
+  "related": [
+    "pvc-csi",
+    "volume-mount",
+    "rollout",
+    "rollout-stuck"
+  ],
+  "required": [
+    "events",
+    "va",
+    "strategy"
+  ],
+  "revision": 1,
+  "scene": "storage",
+  "source": {
+    "kind": "教学推演",
+    "links": [
+      {
+        "title": "Kubernetes 文档：Persistent Volumes（Access Modes）",
+        "url": "https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes"
+      },
+      {
+        "title": "Kubernetes 文档：Deployments（Strategy）",
+        "url": "https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy"
+      },
+      {
+        "title": "Kubernetes API 参考：VolumeAttachment",
+        "url": "https://kubernetes.io/docs/reference/kubernetes-api/config-and-storage-resources/volume-attachment-v1/"
+      }
+    ],
+    "note": "本案的应用、卷名、事件与命令输出为教学推演，不是实测样本。2.11.3 存在附件上传缺陷，是演练设定。Multi-Attach 与 FailedMount 的事件文本随 Kubernetes 版本略有差异，判断时看事件原因，以及卷已被其他 Pod 使用这一要素。实验命令未经课程作者在主机或集群上执行，属于未实测步骤，预期结果按官方文档与机制推演，实际输出以读者环境为准。"
+  },
+  "summary": "20:15 wiki 升级到 2.12.0，新 Pod 22 分钟了还在 ContainerCreating，旧 Pod 照常服务。",
+  "symptom": "20:15 wiki 从 2.11.3 升级到 2.12.0。新 Pod 被调度到 node-c，22 分钟了还是 ContainerCreating，旧 Pod 在 node-a 上正常运行。存储类 block-ssd 一直工作正常，同一节点上其他用块存储的 Pod 也没有异常。",
+  "tags": [
+    "ContainerCreating",
+    "Multi-Attach",
+    "FailedAttachVolume",
+    "FailedMount",
+    "ReadWriteOnce",
+    "VolumeAttachment",
+    "RollingUpdate",
+    "Recreate"
+  ],
+  "title": "wiki 升级了 22 分钟，新 Pod 还没建起来",
+  "verify": [
+    "pods",
+    "va",
+    "business"
+  ],
+  "wrap": "wiki 是单副本，用一块 RWO 的块存储卷，发布还沿用默认的滚动参数。1 个副本算下来 maxSurge 是 1、maxUnavailable 是 0，控制器得先等新 Pod 就绪才删旧的；新 Pod 偏偏落在 node-c，卷还附加在 node-a，attach/detach 控制器报 Multi-Attach，只能干等卷释放，两边就这么互相等着。改成 Recreate 以后，旧 Pod 先删，卷解除附加转到 node-c，新 Pod 起来了，版本是 2.12.0，上传回 201。代价是停服一分钟左右，单副本加 RWO 本来就做不到无中断替换。"
+}

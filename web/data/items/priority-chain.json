@@ -1,0 +1,246 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "新旧均为 1000",
+          "新 1000 旧 0"
+        ],
+        "label": "新旧 Pod 优先级"
+      },
+      {
+        "choices": [
+          "可容纳新 Pod",
+          "不足以容纳"
+        ],
+        "label": "节点请求余量"
+      }
+    ],
+    "cells": [
+      {
+        "check": "核对节点请求余量、Pod 绑定和就绪时刻，再看同期有没有抢占事件。",
+        "signal": "新 Pod 直接调度，不用抢占",
+        "why": "请求余量够，直接就能放下，同级之间也没有抢占的必要。能调度上去不代表服务已经就绪。"
+      },
+      {
+        "check": "比较 Pod 实际的 priority 和调度失败事件，确认有没有更低优先级的候选。",
+        "signal": "新 Pod 等待，同级抢不了",
+        "why": "余量不够，也不一定有能抢的对象。默认调度器只挑优先级更低的受害者，同级的旧 Pod 不在候选里。"
+      },
+      {
+        "check": "对照新旧 Pod 的创建时间和 priority，再单独核对节点请求余量。",
+        "signal": "已经倒挂，暂时不用抢",
+        "why": "新高旧低和余量充足可以同时成立。没看到抢占事件，不等于默认优先级的变更没生效，也不等于存量已被追溯更新。"
+      },
+      {
+        "check": "把 Preempted 的抢占者 UID 对应到 Pod，比较补建对象的优先级和业务就绪数。",
+        "signal": "触发抢占，旧副本减少",
+        "why": "新 Pod 可以抢占低优先级的旧对象腾出空间，控制器补建的对象又可能拿到新的默认值。是否形成级联，要按事件里的 UID 逐次关联。"
+      }
+    ],
+    "cues": [
+      "默认值管哪些新对象",
+      "逐个节点比请求余量",
+      "按 UID 对上事件",
+      "中断影响几个可写副本",
+      "补建对象拿到什么字段"
+    ],
+    "fixed": "新旧 Pod 争同一个池。余量不足时，移走一个旧 Pod 就能放下新 Pod，没有其他过滤失败，新 Pod 允许抢占。优先级在对象创建时确定，不追溯旧对象。",
+    "question": "优先级更高，什么时候才会变成抢占？"
+  },
+  "debrief": {
+    "boundary": "PodDisruptionBudget 在抢占时只是尽力遵守，挡不住抢占。",
+    "cause": "前一天集群里新增了 4 个 PriorityClass，其中 medium 一创建就设成了 globalDefault（本案给定）。生产 ingester 没声明优先级类，存量 Pod 还是 0；新租户 tenant-b 和之后补建的 ingester 都拿到了 1000。节点请求余量一紧，高优先级的 Pod 就去抢低优先级的，抢一个、补一个、补出来的再去抢，9 个 ingester 只剩 3 个就绪，网关因为可写副本不够开始报 503。",
+    "mechanism": "默认优先级在 Pod 创建那一刻确定，不会回头改已有对象。新 Pod 放不下时，如果移走优先级更低的 Pod 就能放下，调度器就会抢占。\n\n这两条规则一碰，就成了级联。medium 成了默认值以后，10:02 上线的 tenant-b ingester 是 1000，而 metrics 命名空间里生产 ingester 的存量 Pod 还是 0。节点内存请求已经占了可分配量的 92% 到 95%，新 Pod 放不下，调度器就挑优先级更低的 ingester 下手。被抢走的 ingester 由控制器补建，补出来的新 Pod 也拿到了 1000，比剩下的旧副本高，资源不够时又去抢自己的同伴。事件里正是这样：前两个抢占者 UID 在 tenant-b 的列表里，后三个就是 metrics 里补建的生产 ingester，10:03 到 10:09 生产副本陆续倒下。Deployment 期望 9 个副本，READY 3/9、AVAILABLE 3，另有 3 个 Pending。\n\n这次的写入模型要求多数副本可写，副本一少，网关就写不进去，10 次写入 8 次 503。客户端开始重试，网关请求量跟着涨，看上去像是网关过载，其实是副本损失的回声。\n\n处置先缩掉新租户、扩节点池，停掉抢占来源、补足容量。复验时 ingester 为 9/9，Pending 为 0，10 次写入全是 200。要留心的是 medium 依旧是全局默认，复验的 Pod 节选里已经有 4 个 medium，只要生产 ingester 还没显式设 high，下次容量一紧，同样的倒挂还会再来一遍。",
+    "note": "PriorityClass 表里 medium 的 AGE 是 18 小时，AGE 只说明对象存在多久，看不出默认值是什么时候设的；前一天创建时就设了 globalDefault 是案例给定的背景。只凭 READY 3/9 和 3 个 Pending，别把其余副本都算作正在启动。可写副本不足是场景症状给的，状态码输出里没有错误正文。Pod 列表只展示了部分对象，没有创建时间、控制器归属或 deletionTimestamp；要串起每次补建和抢占，按 UID 读出创建、删除时间和 ownerReferences。7vq4n 有被抢占事件，快照里仍是 Running，看不出它是否正在优雅终止。要说只能靠抢占，得先拿节点请求的百分比，和新 Pod 的请求、其他过滤条件逐个节点比过。排除新租户路由配置错误，要看网关日志里的租户身份和请求去向。探针没展示网关负载和完整请求时序；副本恢复后还有错误，再查网关资源和请求记录。复验列出的仍是历史抢占事件，最近一条距查询约 32 分钟，要说之后再没新增，需要完整的时间窗和事件次数；其余副本的优先级要全量查。Preempted、Evicted 和节点 NotReady 要各自关联到对象和时刻，同一场事故里也可能同时出现。删掉 PriorityClass 不会追溯改变现有 Pod 的优先级。Pending 由已经消失的临时条件造成时，删掉重建才有意义；ingester 恢复后网关自己还异常，才需要重启网关。PDB 可以作为保护自愿中断的常规配置，和优先级治理一起用。",
+    "prevention": "引入 globalDefault 之前，先给关键工作负载显式设好更高的优先级，查清有没有存量 Pod 会被倒挂。集群级对象的变更要过评审、分阶段生效。给 Preempted 事件配告警，为关键服务预留容量。"
+  },
+  "fixes": [
+    {
+      "command": "kubectl -n metrics rollout restart deployment ingest-gw",
+      "correct": false,
+      "label": "重启写入网关",
+      "reason": "网关在报 503，重启它看着最直接。可副本不够不是网关造成的，重启后照样 503，重启期间还会丢掉正在处理的请求。"
+    },
+    {
+      "command": "kubectl -n metrics delete pod ingester-5d8f6c7b9-b3k7p",
+      "correct": false,
+      "label": "删掉 Pending 的 ingester 让它重建",
+      "reason": "Pending 的 ingester 删了重建，也许能换个节点起来。可补建的 Pod 还是 medium，资源不够时继续 Pending，一有位置还会去抢别人的；成员反复变动，哈希环也更不稳。"
+    },
+    {
+      "command": "kubectl scale deployment ingester -n tenant-b --replicas=0\n# 扩容 metrics 节点池 2 台（演练模拟，经云平台或集群自动伸缩完成）\nkubectl get deploy ingester -n metrics -w",
+      "correct": true,
+      "label": "缩容新租户，扩容节点池",
+      "reason": "先停掉新的抢占来源，再补足容量，让被抢占的生产 ingester 重新调度上去。止血时别改生产 ingester 的模板，那会触发一次滚动重启。生产恢复后，在维护窗口给生产 ingester 显式设 high，再评审要不要保留 globalDefault。"
+    },
+    {
+      "command": "kubectl -n metrics create poddisruptionbudget ingester --selector=app=ingester --min-available=6",
+      "correct": false,
+      "label": "给生产 ingester 加 PodDisruptionBudget",
+      "reason": "加个 PDB 保住最少 6 个副本，听起来像给生产上了保险。可 Kubernetes 文档写明，抢占时会考虑 PDB，但不保证遵守；它挡不住已经在进行的级联，也改变不了优先级倒挂。"
+    }
+  ],
+  "group": "incidents",
+  "hints": [
+    "节点都好好的，Pod 却被一个个挤走了。先看它们是怎么被终止的，是谁让它们腾的位置。",
+    "去翻抢占事件，把抢占者的 UID 和 Pod 列表对上，看双方各是什么优先级、属于哪个类。再看集群里的 PriorityClass，哪个是全局默认。",
+    "跑这两条，拿 UID 串起来：`kubectl get events -A --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -6` 和 `kubectl get pods -A -l app=ingester -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,PRIO:.spec.priority,CLASS:.spec.priorityClassName,PHASE:.status.phase`。"
+  ],
+  "hypotheses": [
+    {
+      "correct": false,
+      "label": "新租户配置错了，写到了生产网关",
+      "reason": "新租户一上线生产就挂，最先想到的是它把数据写进了生产网关。可事件对得上的是生产 ingester 被抢占，没有迹象显示 tenant-b 的请求进了生产网关。按本案设定，网关报错是因为可写副本不够。"
+    },
+    {
+      "correct": false,
+      "label": "节点故障导致 ingester 重建",
+      "reason": "ingester 接连终止重建，像是节点出了问题。可事件原因是 Preempted，不是 Evicted 或 NodeNotReady，节点也全都 Ready。"
+    },
+    {
+      "correct": false,
+      "label": "写入网关过载是根因",
+      "reason": "网关请求量在暴涨，很容易把它当成源头。可场景时间线是先有副本终止重建，后有客户端重试和请求量上升，请求量是结果，不是起因。"
+    },
+    {
+      "correct": true,
+      "label": "新的默认优先级引发抢占级联",
+      "reason": "当前 medium 是全局默认类，Pod 节选里同时有优先级 0 和 1000，事件里的抢占者 UID 又能对上 tenant-b 和 metrics 的 Pod。本案给定 medium 在前一天创建时就设成了默认，补建的对象因此继承了它。"
+    }
+  ],
+  "id": "priority-chain",
+  "impact": "生产指标写入大面积失败。客户端开始重试，写入网关的请求量迅速上升。",
+  "lab": {
+    "cleanup": "在同一终端依次执行：test \"$(kubectl get priorityclass atlas-lab-medium -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete priorityclass atlas-lab-medium；test \"$(kubectl get namespace \"$NA\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NA\" --wait=true；test \"$(kubectl get namespace \"$NB\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NB\" --wait=true；确认 kubectl get priorityclass atlas-lab-medium 与两个命名空间均返回 NotFound。只删除带本次运行编号的对象；预检失败或创建失败时，不删除任何已有对象。",
+    "commands": [
+      "kubectl config current-context && kubectl get nodes -o wide",
+      "kubectl get priorityclass -o custom-columns=NAME:.metadata.name,VALUE:.value,DEFAULT:.globalDefault --no-headers | grep -E ' true$|^atlas-lab-medium ' && echo '已有 globalDefault 或同名 PriorityClass，停止实验' || echo PRECHECK-OK",
+      "export NODE=$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[0].metadata.name}') && kubectl get node \"$NODE\" -o jsonpath='{.status.allocatable.memory}{\"\\n\"}' && kubectl get pods -A --field-selector spec.nodeName=\"$NODE\" -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PRIO:.spec.priority --no-headers | awk '$3 < 1000'",
+      "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NA=atlas-prio-a-$RUN && kubectl create namespace \"$NA\" && kubectl label namespace \"$NA\" atlas.example/lab-run=\"$RUN\"",
+      "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NB=atlas-prio-b-$RUN && kubectl create namespace \"$NB\" && kubectl label namespace \"$NB\" atlas.example/lab-run=\"$RUN\"",
+      "kubectl create deployment old -n \"$NA\" --image=registry.k8s.io/pause:3.10 --replicas=2 && kubectl -n \"$NA\" patch deployment old -p \"{\\\"spec\\\":{\\\"template\\\":{\\\"spec\\\":{\\\"nodeSelector\\\":{\\\"kubernetes.io/hostname\\\":\\\"$NODE\\\"}}}}}\" && kubectl set resources deployment old -n \"$NA\" --requests=memory=1Gi && kubectl rollout status deployment old -n \"$NA\" --timeout=120s",
+      "kubectl create priorityclass atlas-lab-medium --value=1000 --global-default=true --description='atlas lab only' && kubectl label priorityclass atlas-lab-medium atlas.example/lab-run=\"$RUN\"",
+      "kubectl create deployment new -n \"$NB\" --image=registry.k8s.io/pause:3.10 --replicas=1 && kubectl -n \"$NB\" patch deployment new -p \"{\\\"spec\\\":{\\\"template\\\":{\\\"spec\\\":{\\\"nodeSelector\\\":{\\\"kubernetes.io/hostname\\\":\\\"$NODE\\\"}}}}}\" && kubectl set resources deployment new -n \"$NB\" --requests=memory=1Gi",
+      "sleep 30; kubectl get events -n \"$NA\" --field-selector reason=Preempted --sort-by=.lastTimestamp",
+      "kubectl get pods -n \"$NA\" -o custom-columns=NAME:.metadata.name,PRIO:.spec.priority,PHASE:.status.phase; kubectl get pods -n \"$NB\" -o custom-columns=NAME:.metadata.name,PRIO:.spec.priority,PHASE:.status.phase"
+    ],
+    "expect": "第 2 条输出 PRECHECK-OK，第 3 条先输出节点可分配内存，之后不列出任何 Pod。不符合，或者终端里出现任何 kubectl 报错，都按预检失败处理，停止实验。接着会先出现 new 抢占 old 的事件。old 补建的 Pod 优先级为 1000，又去抢占另一个优先级为 0 的 old Pod。最后一个补建的 Pod 找不到更低优先级的牺牲者，停在 Pending。",
+    "requires": "一个专用的可丢弃集群（建议用 kind，至少一个工作节点），能拉取 registry.k8s.io/pause:3.10。PriorityClass 是集群级对象，globalDefault 为 true 时会影响实验期间整个集群新建的 Pod，严禁在共享集群执行，观察完立即清理。预检有两项要求：集群里没有 globalDefault 为 true 或名为 atlas-lab-medium 的 PriorityClass，选定的工作节点上没有优先级低于 1000 的其他 Pod，否则它们可能被抢占。这两项预检都靠 kubectl 读取集群，kubectl get priorityclass、get node 或 get pods 任何一处报错（连接失败、权限不足等），都要停止实验。读取失败时，第 2 条的 grep 匹配不到内容，照样会打印 PRECHECK-OK，第 3 条的 awk 也不会列出任何 Pod，这两种输出都不能当作通过。第 3 条还要确认 NODE 不为空，并且输出了节点的可分配内存。1Gi 按该节点可分配内存的约 40% 调整。开始前先跑 kubectl config current-context，看清楚目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN、NODE、NA 和 NB 变量才能保留。"
+  },
+  "level": "进阶",
+  "minutes": 25,
+  "nodes": [
+    "PriorityClass",
+    "调度器",
+    "新租户 Pod",
+    "生产 ingester",
+    "ReplicaSet 控制器"
+  ],
+  "opening": "10:02 新租户 tenant-b 的 ingester 刚上线，10:03 起 metrics 里的生产 ingester 就一个接一个终止重建，新起来的大多卡在 Pending。写入网关一直回 503，说可写副本不够，客户端一重试请求量蹿得飞快；节点倒是全都 Ready。",
+  "order": 5,
+  "probes": [
+    {
+      "after": "200 200 200 200 200 200 200 200 200 200",
+      "before": "503 503 200 503 503 503 503 200 503 503",
+      "command": "for i in $(seq 10); do curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'Content-Encoding: snappy' --data-binary @sample.snappy http://ingest-gw.metrics.svc.cluster.local/api/v1/push; done; echo",
+      "focus": 3,
+      "id": "write",
+      "interpret": "数一数 200 和 503 各几个。这里只有状态码，503 背后的原因得看网关的响应正文或日志。",
+      "label": "向写入网关连推 10 次样本"
+    },
+    {
+      "after": "NAME       READY   UP-TO-DATE   AVAILABLE   AGE\ningester   9/9     9            9           214d\n0",
+      "before": "NAME       READY   UP-TO-DATE   AVAILABLE   AGE\ningester   3/9     9            3           214d\n3",
+      "command": "kubectl get deploy ingester -n metrics; kubectl get pods -n metrics -l app=ingester --field-selector=status.phase=Pending --no-headers | wc -l",
+      "focus": 3,
+      "id": "ingesters",
+      "interpret": "READY 是就绪数和期望数，AVAILABLE 是可用副本数，最后那一行是 Pending 的 Pod 数。先看缺了几个，再看其中几个卡在 Pending。",
+      "label": "看生产 ingester 的就绪数和 Pending 数"
+    },
+    {
+      "after": "NAMESPACE   LAST SEEN   TYPE     REASON      OBJECT                         MESSAGE\nmetrics     38m         Normal   Preempted   pod/ingester-5d8f6c7b9-4hx2m   Preempted by pod 8f2c41d0-6b7e-4f19-a3c5-0e9d7b2a1f64 on node node-04\nmetrics     38m         Normal   Preempted   pod/ingester-5d8f6c7b9-w7c5d   Preempted by pod 2b6d93e1-8c4a-4d27-b1f0-7e3a9c5d4f82 on node node-05\nmetrics     35m         Normal   Preempted   pod/ingester-5d8f6c7b9-k9p3t   Preempted by pod 1c7e9a52-3d4f-4b8a-9e06-5f2a8c3d7b10 on node node-07\nmetrics     35m         Normal   Preempted   pod/ingester-5d8f6c7b9-j2r6s   Preempted by pod 5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b on node node-06\nmetrics     32m         Normal   Preempted   pod/ingester-5d8f6c7b9-7vq4n   Preempted by pod 6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a on node node-04",
+      "before": "NAMESPACE   LAST SEEN   TYPE     REASON      OBJECT                         MESSAGE\nmetrics     11m         Normal   Preempted   pod/ingester-5d8f6c7b9-4hx2m   Preempted by pod 8f2c41d0-6b7e-4f19-a3c5-0e9d7b2a1f64 on node node-04\nmetrics     11m         Normal   Preempted   pod/ingester-5d8f6c7b9-w7c5d   Preempted by pod 2b6d93e1-8c4a-4d27-b1f0-7e3a9c5d4f82 on node node-05\nmetrics     8m          Normal   Preempted   pod/ingester-5d8f6c7b9-k9p3t   Preempted by pod 1c7e9a52-3d4f-4b8a-9e06-5f2a8c3d7b10 on node node-07\nmetrics     8m          Normal   Preempted   pod/ingester-5d8f6c7b9-j2r6s   Preempted by pod 5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b on node node-06\nmetrics     5m          Normal   Preempted   pod/ingester-5d8f6c7b9-7vq4n   Preempted by pod 6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a on node node-04",
+      "command": "kubectl get events -A --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -6",
+      "focus": 1,
+      "id": "events",
+      "interpret": "OBJECT 是被抢占的 Pod，MESSAGE 里有抢占者的 UID 和节点，拿 UID 去找抢占者是谁。LAST SEEN 是相对时间，两次查询比较时要扣掉查询间隔。",
+      "label": "查最近的抢占事件"
+    },
+    {
+      "after": "NS         NAME                       UID                                    PRIO   CLASS    PHASE\nmetrics    ingester-5d8f6c7b9-q2w8r   1c7e9a52-3d4f-4b8a-9e06-5f2a8c3d7b10   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-m4x1z   5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-z8n6v   6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-b3k7p   9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d   1000   medium   Running",
+      "before": "NS         NAME                       UID                                    PRIO   CLASS    PHASE\nmetrics    ingester-5d8f6c7b9-7vq4n   0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d   0      <none>   Running\nmetrics    ingester-5d8f6c7b9-q2w8r   1c7e9a52-3d4f-4b8a-9e06-5f2a8c3d7b10   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-m4x1z   5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-z8n6v   6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a   1000   medium   Running\nmetrics    ingester-5d8f6c7b9-b3k7p   9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d   1000   medium   Pending\ntenant-b   ingester-7f4c9d8b6-a1b2c   8f2c41d0-6b7e-4f19-a3c5-0e9d7b2a1f64   1000   medium   Running\ntenant-b   ingester-7f4c9d8b6-d3e4f   2b6d93e1-8c4a-4d27-b1f0-7e3a9c5d4f82   1000   medium   Running",
+      "command": "kubectl get pods -A -l app=ingester -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,PRIO:.spec.priority,CLASS:.spec.priorityClassName,PHASE:.status.phase",
+      "focus": 2,
+      "id": "prio",
+      "interpret": "拿事件里的 UID 在这张表里找抢占者，记下它的 NS、PRIO 和 CLASS，再和被抢占的那个比。PRIO 是 Pod 实际的优先级数值，同一个工作负载的 Pod 也可能不一样。",
+      "label": "列出 ingester 的 UID、优先级和状态"
+    },
+    {
+      "after": "NAME                      VALUE        GLOBAL-DEFAULT   AGE    PREEMPTIONPOLICY\ncritical                  100000000    false            19h    PreemptLowerPriority\nhigh                      1000000      false            19h    PreemptLowerPriority\nlow                       100          false            19h    PreemptLowerPriority\nmedium                    1000         true             19h    PreemptLowerPriority\nsystem-cluster-critical   2000000000   false            214d   PreemptLowerPriority\nsystem-node-critical      2000001000   false            214d   PreemptLowerPriority",
+      "before": "NAME                      VALUE        GLOBAL-DEFAULT   AGE    PREEMPTIONPOLICY\ncritical                  100000000    false            18h    PreemptLowerPriority\nhigh                      1000000      false            18h    PreemptLowerPriority\nlow                       100          false            18h    PreemptLowerPriority\nmedium                    1000         true             18h    PreemptLowerPriority\nsystem-cluster-critical   2000000000   false            214d   PreemptLowerPriority\nsystem-node-critical      2000001000   false            214d   PreemptLowerPriority",
+      "command": "kubectl get priorityclass",
+      "focus": 0,
+      "id": "pc",
+      "interpret": "看 VALUE、GLOBAL-DEFAULT 和 PREEMPTIONPOLICY：数值多大、是不是新 Pod 的默认值、允不允许抢低优先级的。默认类不会回头改已有的 Pod。",
+      "label": "看集群里的 PriorityClass"
+    },
+    {
+      "after": "Name:               node-04\n  memory             51Gi (82%)  51Gi (82%)\nName:               node-05\n  memory             50Gi (80%)  50Gi (80%)\nName:               node-06\n  memory             51Gi (82%)  51Gi (82%)\nName:               node-07\n  memory             50Gi (80%)  50Gi (80%)\nName:               node-08\n  memory             38Gi (61%)  38Gi (61%)\nName:               node-09\n  memory             38Gi (61%)  38Gi (61%)",
+      "before": "Name:               node-04\n  memory             58Gi (93%)  58Gi (93%)\nName:               node-05\n  memory             59Gi (95%)  59Gi (95%)\nName:               node-06\n  memory             57Gi (92%)  57Gi (92%)\nName:               node-07\n  memory             59Gi (95%)  59Gi (95%)",
+      "command": "kubectl describe nodes -l pool=metrics | grep -E '^Name:|^  memory'",
+      "focus": 1,
+      "id": "capacity",
+      "interpret": "每个节点的 memory 行先列 requests、再列 limits，括号里是占可分配量的比例，都不是实际用量。按单个节点看余量，几台的空余拼不成一块。",
+      "label": "看 metrics 节点池的内存请求占比"
+    }
+  ],
+  "related": [
+    "scheduler",
+    "controllers",
+    "hpa-pdb",
+    "pending-fit"
+  ],
+  "required": [
+    "events",
+    "prio",
+    "pc"
+  ],
+  "revision": 1,
+  "scene": "schedule",
+  "source": {
+    "factDate": "2019-07-19（事故）；复盘页面元数据为 2019-07-25",
+    "kind": "公开复盘",
+    "links": [
+      {
+        "title": "Grafana Labs：How a production outage was caused using Kubernetes pod priorities",
+        "url": "https://grafana.com/blog/how-a-production-outage-was-caused-using-kubernetes-pod-priorities/"
+      },
+      {
+        "title": "Kubernetes 文档：Pod Priority and Preemption",
+        "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/"
+      }
+    ],
+    "note": "原复盘写明的事实：Grafana Labs 的 Tom Wilkie 记录了 2019 年 7 月的一次故障。团队新增 4 个 PriorityClass 并把 medium 设为默认后，新客户的 Cortex ingester 取得 medium，抢占了没有优先级的生产 ingester。ReplicaSet 补建的 Pod 继续抢占，最终生产 ingester 全部被抢占，写入失败约 26 至 30 分钟，恢复阶段还出现反向代理 OOM。原作者通过扩容底层 Kubernetes 集群恢复。\n\n本演练的命名空间、节点、数值、事件、网关与命令输出都是教学模拟，写入协议简化为多数副本可写。PriorityClass 创建时即设为默认、旧 Pod 为 0、补建对象采用新默认值，是案例给定背景。表格节选没有完整创建和删除时间，也没有默认值变更历史，实际需按 UID 和控制器归属补查。\n\n实验命令未经课程作者在主机或集群上执行，属于未实测步骤，预期按官方文档与机制推演，实际输出以读者环境为准。",
+    "testedEnvironment": "Kubernetes 版本未披露；演练输出为教学模拟"
+  },
+  "summary": "10:02 新租户上线，几分钟内生产 ingester 接连终止重建，写入大面积返回 503，节点全都 Ready。",
+  "symptom": "10:02，新租户 tenant-b 的 ingester 上线。10:03 到 10:09，metrics 命名空间的生产 ingester 陆续终止并重建，新建的 Pod 大多 Pending。写入网关返回 503，提示可写副本不足。所有节点都是 Ready。",
+  "tags": [
+    "PriorityClass",
+    "globalDefault",
+    "抢占",
+    "Preempted",
+    "Pending",
+    "ReplicaSet",
+    "调度",
+    "PodDisruptionBudget"
+  ],
+  "title": "新租户刚上线，生产写入就开始大面积 503",
+  "verify": [
+    "ingesters",
+    "events",
+    "write"
+  ],
+  "wrap": "前一天新增了 4 个 PriorityClass，medium 一创建就设成了 globalDefault，可生产 ingester 没声明优先级类，存量 Pod 还是 0。10:02 tenant-b 的 ingester 带着 1000 上线，metrics 节点池的内存请求已经到了 92% 到 95%，放不下就去抢 0 优先级的生产副本；被抢走的由 ReplicaSet 补建，补建的又拿到 medium 的 1000，回头再抢剩下的旧副本。最后 9 个只剩 3 个就绪，网关按多数副本可写的模型开始回 503。先把 tenant-b 缩到 0、节点池扩了 2 台，生产 ingester 回到 9/9，10 次写入全是 200。medium 现在还是全局默认，生产 ingester 要在维护窗口显式设成 high，globalDefault 留不留还得评审。"
+}

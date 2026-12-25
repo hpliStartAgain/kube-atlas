@@ -1,0 +1,196 @@
+{
+  "api-storm": {
+    "wrong": [
+      "kubectl rollout restart deploy/coredns -n kube-system"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl delete ds/node-telemetry --context=breakglass --namespace=observability",
+      "git -C ~/deploy-config revert --no-edit a1c9e2f"
+    ]
+  },
+  "cni-fail": {
+    "wrong": [
+      "rm /var/lib/cni/networks/atlas-net/198.51.100.100"
+    ],
+    "compensate": [],
+    "repair": [
+      "cni-gc --check",
+      "sleep 300",
+      "cni-gc --check",
+      "cni-gc --release-orphans atlas-net"
+    ]
+  },
+  "cpu-latency": {
+    "wrong": [
+      "kubectl scale deploy/search-api -n search --replicas=6"
+    ],
+    "compensate": [
+      "kubectl scale deploy/search-api -n search --replicas=3"
+    ],
+    "repair": [
+      "node use node-a",
+      "dnf upgrade kernel-4.18.0-147.2.1.el8_1",
+      "reboot",
+      "node use node-b",
+      "dnf update kernel",
+      "reboot",
+      "node use node-c",
+      "dnf update kernel",
+      "reboot"
+    ]
+  },
+  "cri-timeout": {
+    "wrong": [
+      "systemctl restart containerd"
+    ],
+    "compensate": [
+      "systemctl start containerd"
+    ],
+    "repair": [
+      "sleep 95"
+    ]
+  },
+  "disk-pressure": {
+    "wrong": [
+      "crictl rmi --prune"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n render patch deploy/pdf-render --type=strategic -p '{\"spec\":{\"template\":{\"spec\":{\"volumes\":[{\"name\":\"tmp\",\"emptyDir\":{\"sizeLimit\":\"2Gi\"}}],\"containers\":[{\"name\":\"pdf-render\",\"volumeMounts\":[{\"name\":\"tmp\",\"mountPath\":\"/tmp\"}]}]}}}}'",
+      "kubectl -n render set image deploy/pdf-render pdf-render=registry.example/atlas/pdf-render:3.4.1"
+    ]
+  },
+  "dns-delay": {
+    "wrong": [
+      "kubectl scale deploy/coredns -n kube-system --replicas=6"
+    ],
+    "compensate": [
+      "kubectl scale deploy/coredns -n kube-system --replicas=2"
+    ],
+    "repair": [
+      "kubectl apply -f - <<'EOF'\n{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"metadata\":{\"name\":\"node-local-dns\",\"namespace\":\"kube-system\"},\"spec\":{\"template\":{\"metadata\":{\"labels\":{\"k8s-app\":\"node-local-dns\"}},\"spec\":{\"hostNetwork\":true,\"containers\":[{\"name\":\"node-cache\",\"image\":\"node-cache:1.23.1\"}]}}}}\nEOF"
+    ]
+  },
+  "missing-rule": {
+    "wrong": [
+      "systemctl restart systemd-networkd"
+    ],
+    "compensate": [],
+    "repair": [
+      "printf '[Network]\\nManageForeignRoutes=no\\nManageForeignRoutingPolicyRules=no\\n' > /etc/systemd/networkd.conf.d/10-keep-cni.conf",
+      "crictl stop cni-agent",
+      "node use node-c",
+      "printf '[Network]\\nManageForeignRoutes=no\\nManageForeignRoutingPolicyRules=no\\n' > /etc/systemd/networkd.conf.d/10-keep-cni.conf",
+      "crictl stop cni-agent",
+      "node use node-e",
+      "printf '[Network]\\nManageForeignRoutes=no\\nManageForeignRoutingPolicyRules=no\\n' > /etc/systemd/networkd.conf.d/10-keep-cni.conf",
+      "crictl stop cni-agent"
+    ]
+  },
+  "mount-fail": {
+    "wrong": [
+      "kubectl scale deploy/wiki -n wiki --replicas=2"
+    ],
+    "compensate": [
+      "kubectl scale deploy/wiki -n wiki --replicas=1"
+    ],
+    "repair": [
+      "kubectl -n wiki patch deploy/wiki --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/strategy\",\"value\":{\"type\":\"Recreate\"}}]'"
+    ]
+  },
+  "oom-restart": {
+    "wrong": [
+      "kubectl set resources deploy/imgworker -n media --requests=memory=512Mi"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n media patch cm/imgworker-config --type=json -p '[{\"op\":\"replace\",\"path\":\"/data/WORKER_CONCURRENCY\",\"value\":\"4\"}]'",
+      "kubectl scale deploy/imgworker -n media --replicas=6",
+      "kubectl rollout restart deploy/imgworker -n media"
+    ]
+  },
+  "pending-fit": {
+    "wrong": [
+      "kubectl set resources deploy/report-worker -n batch --requests=memory=8Gi --limits=memory=8Gi"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl set resources deploy/report-worker -n batch --requests=cpu=250m,memory=640Mi --limits=memory=1Gi"
+    ]
+  },
+  "policy-deny": {
+    "wrong": [
+      "kubectl delete netpol/default-deny-egress -n shop"
+    ],
+    "compensate": [
+      "kubectl apply -f - <<'EOF'\n{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"name\":\"default-deny-egress\",\"namespace\":\"shop\"},\"spec\":{\"podSelector\":{},\"policyTypes\":[\"Egress\"],\"egress\":[]}}\nEOF"
+    ],
+    "repair": [
+      "kubectl apply -f allow-dns-egress.yaml"
+    ]
+  },
+  "priority-chain": {
+    "wrong": [
+      "kubectl delete pod/ingester-5d8f6c7b9-b3k7p -n metrics"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n tenant-b scale deploy/ingester --replicas=0",
+      "clusterctl scale metrics --nodes=2"
+    ]
+  },
+  "probe-loop": {
+    "wrong": [
+      "kubectl set resources deploy/orders-api -n shop --limits=memory=2Gi"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n shop patch deploy/orders-api --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/0/startupProbe\",\"value\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":8080},\"periodSeconds\":5,\"failureThreshold\":24}}]'"
+    ]
+  },
+  "pull-fail": {
+    "wrong": [
+      "kubectl -n report patch deploy/report-api --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"Always\"}]'"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n report patch deploy/report-api --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/nodeSelector\",\"value\":{\"kubernetes.io/arch\":\"amd64\"}}]'"
+    ]
+  },
+  "pvc-pending": {
+    "wrong": [
+      "kubectl -n cache patch deploy/report-cache --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}]'"
+    ],
+    "compensate": [
+      "kubectl -n cache patch deploy/report-cache --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"pool\":\"batch\"}}}}}'"
+    ],
+    "repair": [
+      "kubectl scale deploy/report-cache -n cache --replicas=0",
+      "kubectl delete pvc/report-cache-data -n cache",
+      "kubectl apply -n cache -f report-cache-data.yaml",
+      "kubectl scale deploy/report-cache -n cache --replicas=1"
+    ]
+  },
+  "rollout-stuck": {
+    "wrong": [
+      "kubectl -n shop patch deploy/web --type=merge -p '{\"spec\":{\"strategy\":{\"rollingUpdate\":{\"maxUnavailable\":\"100%\"}}}}'"
+    ],
+    "compensate": [],
+    "repair": [
+      "kubectl -n shop patch cm/web-config --type=merge -p '{\"data\":{\"features.yaml\":\"winterPromo: true\"}}'",
+      "kubectl rollout restart deploy/web -n shop"
+    ]
+  },
+  "service-selector": {
+    "wrong": [
+      "kubectl delete po/web-a -n atlas-lab"
+    ],
+    "compensate": [
+      "kubectl apply -f web-a.yaml"
+    ],
+    "repair": [
+      "kubectl -n atlas-lab set selector service/atlas-web app=web"
+    ]
+  }
+}

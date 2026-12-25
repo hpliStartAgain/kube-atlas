@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-从 12 月 13 日晚开始，media 命名空间的 imgworker 每个副本每两小时重启 3 到 5 次。kubectl top 显示内存在 380 Mi 左右，limit 是 512Mi。每次重启都有几十个任务失败，重新排队。按应用的容量说明，worker 进程本身空载时约占 80 MiB 内存。
+从 12 月 13 日晚开始，media 命名空间的 imgworker 每个副本每两小时重启 3 到 5 次。kubectl top 显示内存在 380 Mi 上下，limit 是 512Mi。每次重启都有几十个任务失败，重新排队。按应用的容量说明，worker 进程空载时本身约占 80 MiB。
 
 影响：图片处理失败率约 15%，队列积压超过 5,000 个任务，商品图上新要晚好几个小时。
 
 <details>
 <summary>看案情提要</summary>
 
-12 月 13 日晚起，图片 worker 隔 20 到 45 分钟就重启一次，监控内存却一直低于 limit。
+12 月 13 日晚起，图片 worker 隔 20 到 45 分钟就重启一次，监控里的内存却一直低于 limit。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl get pods -n media -l app=imgworker
 <details>
 <summary>看检查线索</summary>
 
-对照 RESTARTS、最近一次重启距今的时间和 AGE，分别记录每个副本。累计次数除以对象年龄只能得到粗略的长期频率，最近一次时间错开也不能还原完整重启过程。若要找开始恶化的时刻或比较前后频率，需要重启历史，并先确认是否更换过 Pod。
+看每个副本的 RESTARTS、括号里上次重启距今多久，以及 AGE。累计次数除以年龄，只是个粗略的长期频率。
 
 </details>
 
@@ -57,7 +57,7 @@ kubectl describe pod imgworker-7c4b9d8f5-hn4x7 -n media | sed -n '/Last State:/,
 <details>
 <summary>看检查线索</summary>
 
-先看 Last State 是否有终止记录。有记录时对照 Reason、Exit Code 与 Started、Finished，再看 Restart Count。Limits 是容器内存上限。终止记录说明那次运行怎样结束，具体原因还需其他证据；记录为空时按当前查询范围读取。
+先看 Last State 有没有终止记录，有就看 Reason、Exit Code 和 Started、Finished，算出这一次跑了多久。Limits 是容器的内存上限。
 
 </details>
 
@@ -88,7 +88,7 @@ kubectl top pod -n media -l app=imgworker
 <details>
 <summary>看检查线索</summary>
 
-kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit 证明不了从没超过。这一列适合看常态水位。
+kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit，中间照样可能冲高过。这一列适合看常态水位。
 
 </details>
 
@@ -113,7 +113,7 @@ U=$(crictl pods --name imgworker -o json | jq -r '.items[0].metadata.uid' | tr -
 <details>
 <summary>看检查线索</summary>
 
-第一行是所选 Pod 层 cgroup 的 memory.max，单位为字节，memory.events 的 max、oom、oom\_kill 分别记录触及上限、进入 OOM 和被 OOM killer 杀死的进程次数。先把 crictl 选到的 Pod UID 与 Kubernetes 对象对上，确认路径、层级和计数范围，再与容器终止记录关联。计数会随 cgroup 生命周期变化，前后若换了 Pod，应各自在自己的观察窗口内比较增量，不能把归零当成旧计数减少。
+第一行是 Pod 这一层 cgroup 的 memory.max，单位字节。memory.events 里 max 是撞上上限的次数，oom 是进入 OOM 的次数，oom\_kill 是被 OOM killer 杀掉的进程数。先看清 crictl 选中的是哪个 Pod。
 
 </details>
 
@@ -141,7 +141,7 @@ journalctl -k --since '-2h' | grep 'Memory cgroup out of memory' | tail -2; echo
 <details>
 <summary>看检查线索</summary>
 
-按时间和 Killed process 后的 PID、进程名读取记录，total-vm 是虚拟地址空间，anon-rss 与 file-rss 是不同类型的驻留内存，单位按日志的 kB 读。Memory cgroup out of memory 提示发生了 cgroup 范围的 OOM，但这几行没有 Pod UID 或 cgroup 路径，仍需补查归属。count 覆盖整台节点最近两小时，不能直接当成某一个容器的终止次数。
+按时间、PID 和进程名读每条记录，anon-rss 和 file-rss 是两类驻留内存，单位 kB。这几行没有 Pod UID 或 cgroup 路径，count 也是整台节点两小时的总数。
 
 </details>
 
@@ -167,7 +167,7 @@ promtool query instant http://prometheus.ops.example:9090 'quantile_over_time(0.
 <details>
 <summary>看检查线索</summary>
 
-三段依次是 ConfigMap 中的并发值、配置提交记录、单任务峰值指标在一天窗口内的 p99，指标单位为字节。提交和配置不代表进程已经采用它，关联重启时间前还需核对部署生效时间与实际并发。可用基础占用加并发数乘单任务读数粗估需求，但 p99 不是最大值，各任务也未必同时到峰值，不能当作确定的内存上界。
+三段依次是当前并发值、最近两次配置提交、单任务内存峰值在一天里的 p99（字节）。拿基础占用加并发数乘单任务读数，可以粗估一下需求，p99 不是最大值。
 
 </details>
 
@@ -192,7 +192,7 @@ curl -s http://imgworker.media.svc.cluster.local:9090/stats
 <details>
 <summary>看检查线索</summary>
 
-queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数与失败数。比较前后先核对采样时间，滚动一小时窗口的变化不等于两个采样点之间的增量。要把某次失败归到重启上，仍需任务时间、失败原因和对应容器的终止记录。
+queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数和失败数。这是滚动窗口，不是两次采样之间的增量。
 
 </details>
 
@@ -271,56 +271,52 @@ kubectl -n media set resources deployment imgworker --requests=memory=512Mi
 
 ### 判断说明
 
-- 内存泄漏，随运行时间增长（不成立）：重启与提高并发的时间接近，使任务并发成为优先核查项，但间隔不固定排除不了泄漏。这里没有给出同一进程从启动到终止的内存曲线。若要区分泄漏和任务峰值，应对照活动任务、内存分类与增长趋势，而不只看重启间隔。
-- 节点内存不足，Pod 被驱逐（不成立）：上次终止记录是 OOMKilled，不是 Pod 的 Evicted 状态，支持先查 OOM。内核片段提示发生了 cgroup 范围的 OOM，但没有提供可直接关联该 Pod 的路径。容器层、Pod 父层或节点其他压力仍需按 UID、cgroup 和时间区分，不能据节点日志就认定是这个容器自己的上限。
-- 采样值低于 limit，是内核误杀（不成立）：采样低于 limit 并不与 OOMKilled 矛盾，它可能错过短暂的内存压力。memory.events 的事件和内核 OOM 行还能提供线索，但必须先确认采样对象及层级，RSS 也不能直接当成整个 cgroup 的记账量。137 不是 OOM 的充分证明，计数不增长时还要核对是否换了 cgroup 或发生其他终止。
-- 并发调高后峰值超过 limit（成立）：配置记录显示并发从 2 调到 8，时间与重启开始接近。用基础占用约 80 MiB 加上 8 × 单任务 p99 约 58 MiB，粗估需求约 544 MiB，提示可能超出 512 MiB 预算。p99 不是任务最大值，任务也未必同时到峰值，因此这个算式只支持优先假设，仍需活动任务与同层内存事件核实。
+- 内存泄漏，随运行时间增长（不成立）：隔一阵就死、重启后又能撑一会儿，像极了内存泄漏。可重启是从并发调到 8 之后才开始的，两件事挨得很近，先查并发更对路。至于是不是同时也在漏，要看同一进程从启动到被杀的内存曲线。
+- 节点内存不足，Pod 被驱逐（不成立）：内存出事，有人会先想到节点不够、Pod 被驱逐。可上次终止记录写的是 OOMKilled，不是 Evicted，74 次重启都记在同一个容器上，是容器在原地被杀、又被拉起来。
+- 采样值低于 limit，是内核误杀（不成立）：监控一直离 512Mi 还差一百多兆，被杀得莫名其妙，于是怀疑内核误杀。可 kubectl top 是隔一阵采一次的工作集，短暂的冲高很容易落在两次采样之间，采样偏低和 OOMKilled 并不矛盾。Pod 父 cgroup 的 memory.events 里也实打实记着 oom\_kill。
+- 并发调高后峰值超过 limit（成立）：并发从 2 调到 8 的时间，和重启开始的时间挨得很近。80 MiB 的底子加上 8 × 58 MiB，粗估约 544 MiB，比 512 MiB 的上限多出一截，几张大图赶到一起就会撞线。
 
 ### 处置说明
 
-- 并发降到 4，副本扩到 6（有效）：把每 Pod 并发降到 4 后，沿用原有读数粗估需求为 80 + 4 × 58 ≈ 312 MiB，相对 512 MiB 有更大余量，但不是确定上界。3 × 8 与 6 × 4 的配置总并发都是 24，实际吞吐仍取决于任务、CPU 和调度，需用完成数与失败数验证。实际变更还要同步配置仓库，复查同一对象的 OOM 事件、重启和队列。
-- 把 memory limit 提到 4Gi（不采用）：更高的 limit 可能缓解触及当前预算的 OOM，但不能保证消除泄漏、祖先 cgroup 限制或节点压力。上限放大 8 倍时，还要评估大图峰值、requests 与节点可承载量。只有同对象的内存观察支持增加预算，并完成容量评估后，才适合调整。
-- 只提高 memory requests（不采用）：仅提高 requests 没有直接提高已显示的 512Mi 容器上限，不能据此解决单次内存分配的预算问题。requests 会影响调度和部分资源压力处理，实际 OOM 还要核对容器及祖先 cgroup 的限制。若问题是节点资源保障不足，再结合事件评估请求量。
-- 每 30 分钟定时重启 worker（不采用）：定时重启没有降低任务并发或单任务内存需求，还会主动打断正在处理的任务。只有同一进程的内存曲线支持缓慢泄漏，且暂时无法修复时，才可能作为经评估的临时措施。它不能代替本案对并发与内存预算的核查。
+- 并发降到 4，副本扩到 6（有效）：每个 Pod 的并发降到 4，按原来的读数粗估需求约 80 + 4 × 58 ≈ 312 MiB，离 512 MiB 有了富余。副本从 3 扩到 6，3 × 8 和 6 × 4 都是 24，总并发没少，吞吐以完成数和失败数为准。改完同步配置仓库，再看新 Pod 有没有 OOM 事件和重启、队列有没有消下去。
+- 把 memory limit 提到 4Gi（不采用）：OOM 了就加内存，最省事。可上限一下放大 8 倍，节点扛不扛得住、requests 要不要跟着调，都得重新评估；要是另有泄漏或祖先 cgroup 的限制，加了也只是死得晚一点。先把并发和预算这笔账算清，再决定要不要动 limit。
+- 只提高 memory requests（不采用）：有人觉得 requests 给高一点，内存就更有保障。可 requests 管的是调度和资源紧张时的处理顺序，512Mi 的容器上限一点没动，任务一冲高照样撞线。
+- 每 30 分钟定时重启 worker（不采用）：反正隔一阵就死，干脆每 30 分钟重启一次，赶在撞墙前重来。可并发还是 8，单任务也没变小，刚重启的进程一样会撞线，定时重启还会主动打断正在处理的任务。真查实是缓慢泄漏又一时修不了，才拿它临时顶一顶。
 
 ### 证据解释
 
-**查看 imgworker 的 Pod**：对照 RESTARTS、最近一次重启距今的时间和 AGE，分别记录每个副本。累计次数除以对象年龄只能得到粗略的长期频率，最近一次时间错开也不能还原完整重启过程。若要找开始恶化的时刻或比较前后频率，需要重启历史，并先确认是否更换过 Pod。
+**查看 imgworker 的 Pod**：看每个副本的 RESTARTS、括号里上次重启距今多久，以及 AGE。累计次数除以年龄，只是个粗略的长期频率。
 
-**查看容器状态与内存上限**：先看 Last State 是否有终止记录。有记录时对照 Reason、Exit Code 与 Started、Finished，再看 Restart Count。Limits 是容器内存上限。终止记录说明那次运行怎样结束，具体原因还需其他证据；记录为空时按当前查询范围读取。
+**查看容器状态与内存上限**：先看 Last State 有没有终止记录，有就看 Reason、Exit Code 和 Started、Finished，算出这一次跑了多久。Limits 是容器的内存上限。
 
-**查看 Pod 的内存使用**：kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit 证明不了从没超过。这一列适合看常态水位。
+**查看 Pod 的内存使用**：kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit，中间照样可能冲高过。这一列适合看常态水位。
 
-**在节点上读取 Pod cgroup 的上限与内存事件**：第一行是所选 Pod 层 cgroup 的 memory.max，单位为字节，memory.events 的 max、oom、oom\_kill 分别记录触及上限、进入 OOM 和被 OOM killer 杀死的进程次数。先把 crictl 选到的 Pod UID 与 Kubernetes 对象对上，确认路径、层级和计数范围，再与容器终止记录关联。计数会随 cgroup 生命周期变化，前后若换了 Pod，应各自在自己的观察窗口内比较增量，不能把归零当成旧计数减少。
+**在节点上读取 Pod cgroup 的上限与内存事件**：第一行是 Pod 这一层 cgroup 的 memory.max，单位字节。memory.events 里 max 是撞上上限的次数，oom 是进入 OOM 的次数，oom\_kill 是被 OOM killer 杀掉的进程数。先看清 crictl 选中的是哪个 Pod。
 
-**查看内核的 cgroup OOM 记录**：按时间和 Killed process 后的 PID、进程名读取记录，total-vm 是虚拟地址空间，anon-rss 与 file-rss 是不同类型的驻留内存，单位按日志的 kB 读。Memory cgroup out of memory 提示发生了 cgroup 范围的 OOM，但这几行没有 Pod UID 或 cgroup 路径，仍需补查归属。count 覆盖整台节点最近两小时，不能直接当成某一个容器的终止次数。
+**查看内核的 cgroup OOM 记录**：按时间、PID 和进程名读每条记录，anon-rss 和 file-rss 是两类驻留内存，单位 kB。这几行没有 Pod UID 或 cgroup 路径，count 也是整台节点两小时的总数。
 
-**查看并发配置的变更与单任务内存峰值**：三段依次是 ConfigMap 中的并发值、配置提交记录、单任务峰值指标在一天窗口内的 p99，指标单位为字节。提交和配置不代表进程已经采用它，关联重启时间前还需核对部署生效时间与实际并发。可用基础占用加并发数乘单任务读数粗估需求，但 p99 不是最大值，各任务也未必同时到峰值，不能当作确定的内存上界。
+**查看并发配置的变更与单任务内存峰值**：三段依次是当前并发值、最近两次配置提交、单任务内存峰值在一天里的 p99（字节）。拿基础占用加并发数乘单任务读数，可以粗估一下需求，p99 不是最大值。
 
-**查看 worker 的任务统计**：queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数与失败数。比较前后先核对采样时间，滚动一小时窗口的变化不等于两个采样点之间的增量。要把某次失败归到重启上，仍需任务时间、失败原因和对应容器的终止记录。
+**查看 worker 的任务统计**：queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数和失败数。这是滚动窗口，不是两次采样之间的增量。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：提高并发后，同一个 worker 可能同时承担更多任务内存，因而是本案优先采用的 OOM 解释。已见的 OOMKilled 证明上一次容器终止与 OOM 有关，而 80 + 8 × 58 ≈ 544 MiB 只是基于单任务 p99 的需求估算。它既不是实测峰值，也不表示受限 cgroup 曾稳定占用 544 MiB，具体触发过程还需同一对象的任务与内存记录。
+**原因**：12 月 13 日 18:20，imgworker 的并发从 2 调到 8，一个 worker 同时扛的任务从 2 个变成 8 个，内存跟着涨。底子约 80 MiB，单任务 p99 约 58 MiB，8 个一起跑粗估要 544 MiB，超过了 512 MiB 的上限。冲高时撞上 cgroup 的内存上限，内核回收不出来，就把进程杀了，Last State 记成 OOMKilled。
 
-**机制**：cgroup v2 用 memory.max 限制对应层级的内存。触及限制时内核尝试回收，memory.events 的 max 可增加，无法满足分配时可能进入 OOM 并杀死进程。匿名页能否回收与交换等条件有关，文件页也可能因脏页回写等原因无法立即释放，不能按内存类别一概判断。
+**机制**：容器的内存上限落在 cgroup v2 的 memory.max 上。用量一碰到上限，内核先回收，memory.events 里的 max 加一；回收不出来、分配又必须满足，就触发 OOM，挑进程杀掉。主进程被杀，容器以 137 退出，kubelet 记一笔 OOMKilled，再把它拉起来。
 
-查到的容器 Last State 是 OOMKilled、退出码 137，运行约 37 分钟。kubectl top 的 371 至 392 Mi 是其他采样时刻的工作集，不是被杀瞬间的总记账量。本案给定 memevents 选中的 Pod 是 hn4x7，但命令本身只取本节点第一个匹配项，现场仍要把 crictl 的 UID 与 Kubernetes 对象对上。
+这个 worker 的上限是 512 MiB，Pod 父 cgroup 的 memory.max 读出来是 536870912 字节，正好 512 MiB。并发是 2 时，80 MiB 底子加两个任务，离上限很远。并发调到 8 以后，按单任务 p99 算（一天窗口里是 60817408 字节，约 58 MiB），8 个一起跑要 544 MiB 左右，比上限多出 32 MiB。不用每个任务都到峰值，几张大图赶到一起就够撞线了。现场的样子也对得上：Last State 是 OOMKilled、退出码 137，这一轮只跑了约 37 分钟；父 cgroup 的 memory.events 里 max 记了 10,417 次，oom\_kill 记了 74 次；内核两小时里记了 4 次 OOM，被杀进程的 anon-rss 约 500 MiB、file-rss 约 10 MiB。
 
-命令读取 Pod 父 cgroup，而容器 Limits 来自容器层。所给父层 memory.max 为 536870912 字节，即 512 MiB，这是这个教学样本的读数，不能从容器 limit 自动推出其他环境的父层上限。max 为 10,417、oom\_kill 为 74，只能先归到所读 cgroup 的事件范围，不能把它与容器的 74 次重启当作一一对应。父子 cgroup 的限制、事件汇总方式与生命周期都需核实。
+让人迷糊的是 kubectl top，它一直显示 371 到 392 Mi，离上限还有一百多兆。它是隔一段时间采一次的工作集，冲高时间很短，正好落在两次采样之间。监控看着有余量、容器照样被 OOM 杀，这两件事并不矛盾。要留个心眼的是 544 MiB 这个数：它是按 p99 线性相加的估算，不是实测峰值，只说明预算偏紧，哪一次具体怎么撞上的，要看那一刻有几个任务在跑。
 
-内核两小时计数为 4，日志中的进程有约 500 MiB anon-rss 和约 10 MiB file-rss。这些行没有 Pod UID 或 cgroup 路径，既不能直接认定四次都属于 imgworker，也不能把进程 RSS 相加当成整个 cgroup 的精确用量。需要完整 OOM 上下文与 PID、cgroup 归属来关联终止。
+处置把每个 Pod 的并发降到 4、副本扩到 6，总并发还是 24。单个 worker 粗估需求降到约 312 MiB，离上限留出两百来兆。复验时六个副本跑了 2 小时 10 分钟没有重启，每个约 260 Mi；近一小时失败 0、完成 2,950、积压 40，改之前每小时要失败 212 个。复验时单任务 p99 略有变化，312 MiB 是按原读数算的预算参考。
 
-配置提交在 12 月 13 日 18:20 将并发从 2 调到 8，当前配置也为 8，但实际生效时间与活动任务数仍需进程记录。单任务指标在一天窗口内的 p99 为 60817408 字节，约 58 MiB。用基础占用 80 MiB 线性相加得到 544 MiB，说明预算可能偏紧，不能证明任务曾同时达到这个数。每小时失败 212 个也没有逐任务原因，不能全部归到 OOM。
+**预防**：定并发时把底子、同时跑的任务数和单任务内存分布一起算，p99 拿来初筛，再给高峰和超大输入留余量。监控里写明看的是容器层还是 Pod 父层的内存事件，终止记录按 UID 关联。应用侧可以按图片尺寸限并发，再用完成数、失败率和尾延迟验证容量。
 
-复验中，新 Pod 的事件计数为 0，不能与旧 Pod 的累计值直接相减，需在新对象内观察后续增量。六个副本的快照显示运行 2 小时 10 分钟且零重启，每 Pod 约 260 Mi。当前并发为 4，单任务指标 p99 也略有变化，粗估需求约 312 MiB 仍只是预算参考。任务统计展示近一小时零失败、完成 2,950、积压 40，支持这些复验样本改善，持续性要在可比负载与完整窗口下继续确认。
-
-**预防**：将基础占用、活动任务数和任务内存分布一起纳入并发预算，p99 估算用于筛查，另留高峰和异常输入的余量。监控时明确是容器还是 Pod 父层的内存事件，以 UID 和 cgroup 生命周期关联终止记录。应用侧可按图片尺寸限制任务并发，再用完成数、失败率与尾延迟验证容量。
-
-**边界与反例**：OOMKilled、节点驱逐与全局 OOM 需分开核查。Evicted 也可能涉及临时存储等资源，不能只按内存解释。cgroup 范围 OOM 可能来自祖先限制，进程 RSS、工作集与 cgroup 总记账量不是同一口径。页缓存并非随时都能回收，匿名内存也受交换配置影响。泄漏、任务峰值和节点压力可以并存，应以同对象、同窗口的记录区分。
+**边界与反例**：OOMKilled、节点驱逐和全局 OOM 是三种不同的死法，要分开查。进程 RSS、工作集和 cgroup 的总记账量也不是同一个口径。
 
 </details>
 
@@ -367,7 +363,7 @@ oom_kill 0
 oom_group_kill 0
 ```
 
-第一行是所选 Pod 层 cgroup 的 memory.max，单位为字节，memory.events 的 max、oom、oom\_kill 分别记录触及上限、进入 OOM 和被 OOM killer 杀死的进程次数。先把 crictl 选到的 Pod UID 与 Kubernetes 对象对上，确认路径、层级和计数范围，再与容器终止记录关联。计数会随 cgroup 生命周期变化，前后若换了 Pod，应各自在自己的观察窗口内比较增量，不能把归零当成旧计数减少。
+第一行是 Pod 这一层 cgroup 的 memory.max，单位字节。memory.events 里 max 是撞上上限的次数，oom 是进入 OOM 的次数，oom\_kill 是被 OOM killer 杀掉的进程数。先看清 crictl 选中的是哪个 Pod。
 
 </details>
 
@@ -390,7 +386,7 @@ imgworker-58d6f9c7b-p5t6j   1/1     Running   0          2h10m
 imgworker-58d6f9c7b-w9h4s   1/1     Running   0          2h10m
 ```
 
-对照 RESTARTS、最近一次重启距今的时间和 AGE，分别记录每个副本。累计次数除以对象年龄只能得到粗略的长期频率，最近一次时间错开也不能还原完整重启过程。若要找开始恶化的时刻或比较前后频率，需要重启历史，并先确认是否更换过 Pod。
+看每个副本的 RESTARTS、括号里上次重启距今多久，以及 AGE。累计次数除以年龄，只是个粗略的长期频率。
 
 </details>
 
@@ -407,7 +403,7 @@ curl -s http://imgworker.media.svc.cluster.local:9090/stats
 {"queue":40,"done_last_hour":2950,"failed_last_hour":0}
 ```
 
-queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数与失败数。比较前后先核对采样时间，滚动一小时窗口的变化不等于两个采样点之间的增量。要把某次失败归到重启上，仍需任务时间、失败原因和对应容器的终止记录。
+queue 是当前积压，done\_last\_hour 和 failed\_last\_hour 是最近一小时的完成数和失败数。这是滚动窗口，不是两次采样之间的增量。
 
 </details>
 
@@ -444,7 +440,7 @@ Limits:
 Requests:
 ```
 
-先看 Last State 是否有终止记录。有记录时对照 Reason、Exit Code 与 Started、Finished，再看 Restart Count。Limits 是容器内存上限。终止记录说明那次运行怎样结束，具体原因还需其他证据；记录为空时按当前查询范围读取。
+先看 Last State 有没有终止记录，有就看 Reason、Exit Code 和 Started、Finished，算出这一次跑了多久。Limits 是容器的内存上限。
 
 </details>
 
@@ -467,7 +463,7 @@ imgworker-58d6f9c7b-p5t6j   851m         266Mi
 imgworker-58d6f9c7b-w9h4s   829m         258Mi
 ```
 
-kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit 证明不了从没超过。这一列适合看常态水位。
+kubectl top 给的是周期采样的工作集。内存几秒内冲高又被杀掉时，采样点可能落在冲高之前或重启之后，读数低于 limit，中间照样可能冲高过。这一列适合看常态水位。
 
 </details>
 
@@ -484,7 +480,7 @@ journalctl -k --since '-2h' | grep 'Memory cgroup out of memory' | tail -2; echo
 count=0
 ```
 
-按时间和 Killed process 后的 PID、进程名读取记录，total-vm 是虚拟地址空间，anon-rss 与 file-rss 是不同类型的驻留内存，单位按日志的 kB 读。Memory cgroup out of memory 提示发生了 cgroup 范围的 OOM，但这几行没有 Pod UID 或 cgroup 路径，仍需补查归属。count 覆盖整台节点最近两小时，不能直接当成某一个容器的终止次数。
+按时间、PID 和进程名读每条记录，anon-rss 和 file-rss 是两类驻留内存，单位 kB。这几行没有 Pod UID 或 cgroup 路径，count 也是整台节点两小时的总数。
 
 </details>
 
@@ -506,9 +502,16 @@ e91b2d4 12-13 18:20 imgworker: raise WORKER_CONCURRENCY 2 -> 8 for holiday backl
 {} => 59244544 @[1797308400]
 ```
 
-三段依次是 ConfigMap 中的并发值、配置提交记录、单任务峰值指标在一天窗口内的 p99，指标单位为字节。提交和配置不代表进程已经采用它，关联重启时间前还需核对部署生效时间与实际并发。可用基础占用加并发数乘单任务读数粗估需求，但 p99 不是最大值，各任务也未必同时到峰值，不能当作确定的内存上界。
+三段依次是当前并发值、最近两次配置提交、单任务内存峰值在一天里的 p99（字节）。拿基础占用加并发数乘单任务读数，可以粗估一下需求，p99 不是最大值。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+memevents 这条命令只取本节点第一个匹配的 Pod，本案给定它选中的是 hn4x7，现场要用 crictl 的 UID 和 Kubernetes 对象对一下。它读的是 Pod 父 cgroup，容器的 Limits 来自容器层；父层 512 MiB 是这个教学样本的读数，别的环境要实际读。max 和 oom\_kill 只算所读 cgroup 的事件，和容器的 74 次重启不是一一对应。内核 OOM 日志没有 Pod UID 和 cgroup 路径，4 次不一定都是 imgworker，进程 RSS 加起来也不等于 cgroup 用量。配置提交写的是 18:20，实际生效时间和活动任务数要看进程记录。每小时 212 个失败没有逐任务原因，不全是 OOM。新 Pod 的事件计数从 0 开始，不要和旧 Pod 的累计值相减。复验样本好转了，能不能持续要在可比负载下多看几个窗口。Evicted 也可能是临时存储引起的。cgroup 范围的 OOM 可能来自祖先层的限制。页缓存不一定随时能回收，匿名内存受交换配置影响。泄漏、任务峰值和节点压力可以同时存在，要用同一对象、同一窗口的记录区分。
 
 </details>
 
@@ -525,7 +528,7 @@ cgroup v2，上限 512 MiB，基础匿名用量 80 MiB，没有交换，也没�
 | --- | --- | --- | --- | --- | --- |
 | A | 4 个 | 20 MiB | 模型总用量 160 MiB | 80 加 4 乘 20 得 160，低于上限。这组任务不会因此触发 OOM，现场还要核对同一 cgroup 里其他被记账的内存。 | 对照活动任务数、同一 cgroup 的内存分类和上限，不能只看采样的工作集。 |
 | B | 4 个 | 58 MiB | 模型总用量 312 MiB | 80 加 4 乘 58 得 312，仍在上限以下。单个任务变大不一定导致终止，关键看同时记账的总量。 | 把任务并发的时间段和匿名内存变化对起来，再查同一时段 OOM 事件的增量。 |
-| C | 8 个 | 20 MiB | 模型总用量 240 MiB | 80 加 8 乘 20 得 240，任务数翻倍后仍有余量。只看并发数，推不出内存会超限。 | 比较并发配置和实际活动的任务数，再核对内存事件和终止时间。 |
+| C | 8 个 | 20 MiB | 模型总用量 240 MiB | 80 加 8 乘 20 得 240，任务数翻倍后仍有余量。只看并发数，看不出内存会不会超限。 | 比较并发配置和实际活动的任务数，再核对内存事件和终止时间。 |
 | D | 8 个 | 58 MiB | 544 MiB 需求触发模型 OOM | 80 加 8 乘 58 得 544。没有交换、回收不掉的匿名需求超过 512 MiB，会在分配时触发 OOM，用量并不会稳定停在 544。 | 关联同一 cgroup 的上限事件、OOM 终止记录和任务时刻，单凭退出码 137 定不了因。 |
 
 | 数值对照 | A | B | C | D |
@@ -540,7 +543,7 @@ cgroup v2，上限 512 MiB，基础匿名用量 80 MiB，没有交换，也没�
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要一个可丢弃的 Kubernetes 集群（kind 即可），能拉取 python:3.12-alpine。查看内核记录要登录节点，kind 里可以用 docker exec 进入节点容器，这一步只读。实验 Pod 的内存上限是 64Mi，OOM 只发生在它自己的 cgroup 里。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
+需要一个可丢弃的 Kubernetes 集群（kind 即可），能拉取 python:3.12-alpine。查看内核记录要登录节点，kind 里可以用 docker exec 进入节点容器，这一步只读。实验 Pod 的内存上限是 64Mi，OOM 只发生在它自己的 cgroup 里。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -617,9 +620,9 @@ journalctl -k --since '-10m' | grep 'Memory cgroup out of memory' | tail -1
 <details>
 <summary>继续读相关主题</summary>
 
-- [进程以 137 结束，从哪里查原因](memory-oom.md)
-- [文件写了 80 MiB，内存只限 50 MiB](page-cache.md)
-- [节点有压力，先读条件和时间](node-pressure.md)
+- [进程以 137 退出，谁杀的？](memory-oom.md)
+- [内存只给 50 MiB，怎么写完了 80 MiB 的文件？](page-cache.md)
+- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
 - [CPU 只用了三成，p99 为什么快到 2 秒？](cpu-latency.md)
 
 </details>

@@ -115,10 +115,10 @@ lab.py: cleanup() → recheck own task and cgroup
 
 ## 关联阅读
 
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
-- [沿 Task PID 找到父 shim](shim-task.md)
-- [机器有空闲 CPU，任务却在等配额](cpu-quota.md)
-- [沿着 Pod UID 找到节点上的进程](kubelet-sync.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
+- [容器配置查得到，Task 列表里却没有它](shim-task.md)
+- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
+- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
 
 ---
 

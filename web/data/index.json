@@ -1,0 +1,1120 @@
+[
+  {
+    "group": "kernel",
+    "id": "ns-handles",
+    "minutes": 25,
+    "order": 1,
+    "revision": 1,
+    "summary": "把容器进程和宿主进程的 Namespace 句柄一类一类比过去。NSpid、UID 映射、cgroup 路径各回答一个问题，合起来才看得出隔离到了哪一步。",
+    "tags": [
+      "Namespace",
+      "NSpid",
+      "inode",
+      "UID",
+      "UTS",
+      "Time"
+    ],
+    "title": "容器和宿主的 user 句柄一样，算没隔离吗？"
+  },
+  {
+    "group": "kernel",
+    "id": "pid-proc",
+    "minutes": 35,
+    "order": 2,
+    "revision": 1,
+    "summary": "子进程进了新的 PID Namespace，/proc 还是外层那份挂载。两次采样对照着看，编号从哪儿来，列表又从哪儿来。",
+    "tags": [
+      "PID 1",
+      "procfs",
+      "unshare",
+      "fork",
+      "ENOMEM",
+      "strace"
+    ],
+    "title": "自己是 PID 1，ps 却列出了一屏宿主进程"
+  },
+  {
+    "group": "kernel",
+    "id": "signals",
+    "minutes": 30,
+    "order": 3,
+    "revision": 1,
+    "summary": "应用由一个包装 shell 拉起，停止信号可能先落到包装进程身上。顺着进程身份、信号位图和 Pod 配置看，业务到底收到了什么，退出的子进程又由谁来 wait。",
+    "tags": [
+      "exec",
+      "nsenter",
+      "SIGTERM",
+      "PID 1",
+      "zombie",
+      "pause"
+    ],
+    "title": "TERM 发出去了，进程怎么还在？"
+  },
+  {
+    "group": "kernel",
+    "id": "mount-propagation",
+    "minutes": 30,
+    "order": 4,
+    "revision": 1,
+    "summary": "在私有子空间里重读 /proc 的挂载记录，看传播标记怎么变。再拿一个 bind 的小文件，把「改文件内容」和「挂载事件」分开。",
+    "tags": [
+      "mountinfo",
+      "private",
+      "shared",
+      "slave",
+      "bind mount"
+    ],
+    "title": "挂载表分开了，新挂载还会传过去吗？"
+  },
+  {
+    "group": "kernel",
+    "id": "cpu-quota",
+    "minutes": 35,
+    "order": 5,
+    "revision": 1,
+    "summary": "同一段计算先在 1 核下跑，再压到 0.2 核，最后放回来。每次都看 CPU 时间和节流增量怎么变，顺便分清 v1、v2 的单位。",
+    "tags": [
+      "cpu.max",
+      "cpu.stat",
+      "CFS",
+      "quota",
+      "shares",
+      "weight"
+    ],
+    "title": "机器明明有空闲 CPU，任务却在等配额"
+  },
+  {
+    "group": "kernel",
+    "id": "memory-oom",
+    "minutes": 35,
+    "order": 6,
+    "revision": 1,
+    "summary": "一个小的匿名映射实验，一个一直分配到被杀的旧实验，限制各不相同。把记账、事件和退出状态一样样摆出来，看一次终止该从哪儿查起。",
+    "tags": [
+      "OOM",
+      "137",
+      "SIGKILL",
+      "memcg",
+      "memory.events",
+      "ENOMEM"
+    ],
+    "title": "进程以 137 退出，谁杀的？"
+  },
+  {
+    "group": "kernel",
+    "id": "page-cache",
+    "minutes": 30,
+    "order": 7,
+    "revision": 1,
+    "summary": "文件累计写了多长、此刻有多少页留在内存、working set 估出来多少，三样分开读。再用一个 ext4 小样本，看 fsync、unlink 和进程退出各一步之后记账怎么变。",
+    "tags": [
+      "page cache",
+      "inactive_file",
+      "working set",
+      "memsw",
+      "writeback",
+      "PSI"
+    ],
+    "title": "内存只给 50 MiB，怎么写完了 80 MiB 的文件？"
+  },
+  {
+    "group": "kernel",
+    "id": "pids-limit",
+    "minutes": 30,
+    "order": 8,
+    "revision": 1,
+    "summary": "组里原有的 shell、业务线程，连同观察命令自己，都会占任务名额。用组外快照看创建和退出，再顺着祖先链看还剩多少额度。",
+    "tags": [
+      "pids.max",
+      "EAGAIN",
+      "线程",
+      "task_struct",
+      "pids.events"
+    ],
+    "title": "pids.max=5，为什么起不了五个子进程？"
+  },
+  {
+    "group": "kernel",
+    "id": "overlay-copy",
+    "minutes": 35,
+    "order": 9,
+    "revision": 1,
+    "summary": "自己搭一套 OverlayFS，两层 lower 里放同名文件，upper 一开始是空的。追加、删除、再重建，每做一步就去 lower、upper、merged 各看一眼。",
+    "tags": [
+      "OverlayFS",
+      "copy-up",
+      "whiteout",
+      "lowerdir",
+      "upperdir",
+      "metacopy"
+    ],
+    "title": "从 merged 改文件，upper 里留下了什么？"
+  },
+  {
+    "group": "kernel",
+    "id": "root-switch",
+    "minutes": 30,
+    "order": 10,
+    "revision": 1,
+    "summary": "在私有挂载空间里准备一个可信 rootfs，分别读用户态文件、内核版本和路径视图。程序加载时依赖什么、切根之后手里还攥着什么，分两头看。",
+    "tags": [
+      "rootfs",
+      "pivot_root",
+      "chroot",
+      "uname",
+      "runc",
+      "动态链接器"
+    ],
+    "title": "文件就在新根里，execve 为什么报 ENOENT？"
+  },
+  {
+    "group": "kernel",
+    "id": "capabilities",
+    "minutes": 35,
+    "order": 11,
+    "revision": 1,
+    "summary": "UID、有效能力、NoNewPrivs、Seccomp 一项项从 /proc 里读出来。收紧其中一项，看另外几项跟不跟着变，最后再看挂载。",
+    "tags": [
+      "Capabilities",
+      "no_new_privs",
+      "Seccomp",
+      "User Namespace",
+      "最小权限"
+    ],
+    "title": "drop ALL 写进去了，线程身上真的没能力了吗？"
+  },
+  {
+    "group": "runtime",
+    "id": "oci-bundle",
+    "minutes": 28,
+    "order": 1,
+    "revision": 1,
+    "summary": "不做镜像。把一个静态程序放进 rootfs，再把入口、挂载、命名空间和资源上限一项项写进 config.json。",
+    "tags": [
+      "OCI",
+      "runc",
+      "rootfs",
+      "namespace",
+      "cgroup",
+      "config.json"
+    ],
+    "title": "没有镜像，只有一个程序，能让 runc 跑起来吗？"
+  },
+  {
+    "group": "runtime",
+    "id": "runc-life",
+    "minutes": 23,
+    "order": 2,
+    "revision": 1,
+    "summary": "created、running、stopped、删除，一个状态一个状态地查，看 runc 命令和业务进程各自在什么时候结束。",
+    "tags": [
+      "runc",
+      "OCI lifecycle",
+      "created",
+      "stopped",
+      "退出码"
+    ],
+    "title": "create 之后，程序启动了吗？"
+  },
+  {
+    "group": "runtime",
+    "id": "shim-task",
+    "minutes": 25,
+    "order": 3,
+    "revision": 1,
+    "summary": "从 Pod 的容器 ID 找到 Task，再看宿主 PID 和它的父进程，弄清 containerd 里的配置记录和正在跑的进程怎么对上。",
+    "tags": [
+      "containerd",
+      "shim",
+      "Task",
+      "metadata",
+      "PID",
+      "Runtime v2"
+    ],
+    "title": "容器配置查得到，Task 列表里却没有它"
+  },
+  {
+    "group": "runtime",
+    "id": "image-snapshot",
+    "minutes": 26,
+    "order": 4,
+    "revision": 1,
+    "summary": "从平台 manifest 一路追到 blob、解包和快照，看镜像内容走到哪一步，才成为容器能挂上的文件系统。",
+    "tags": [
+      "OCI Image",
+      "digest",
+      "content store",
+      "snapshotter",
+      "unpack",
+      "platform"
+    ],
+    "title": "镜像都拉完了，容器的根目录在哪？"
+  },
+  {
+    "group": "runtime",
+    "id": "cri-sandbox",
+    "minutes": 26,
+    "order": 5,
+    "revision": 1,
+    "summary": "顺着 kubelet 发出的 CRI 请求，把 Pod、sandbox 和业务容器的身份一一对上，再追到节点上的 Task 和网络设置。",
+    "tags": [
+      "CRI",
+      "crictl",
+      "sandbox",
+      "pause",
+      "containerd",
+      "CNI"
+    ],
+    "title": "业务容器重启了，Pod 的 IP 为什么没变？"
+  },
+  {
+    "group": "runtime",
+    "id": "veth-pair",
+    "minutes": 25,
+    "order": 6,
+    "revision": 1,
+    "summary": "两端 netns 之间隔着一个网桥，发一次请求，对着接口归属、路由和四个端点的计数一段段看。",
+    "tags": [
+      "veth",
+      "netns",
+      "RX",
+      "TX",
+      "路由",
+      "link state"
+    ],
+    "title": "左边发出去了，右边没收到，帧卡在了哪一段？"
+  },
+  {
+    "group": "runtime",
+    "id": "bridge-fdb",
+    "minutes": 25,
+    "order": 7,
+    "revision": 1,
+    "summary": "左端的邻居表和网桥的 FDB 分开读，再跟着 ARP 请求、回复和之后的数据帧，看两张表各自怎么长出来。",
+    "tags": [
+      "Linux bridge",
+      "FDB",
+      "ARP",
+      "MAC",
+      "flood",
+      "STP"
+    ],
+    "title": "第一次通信，网桥还不认识对方，帧往哪儿走？"
+  },
+  {
+    "group": "runtime",
+    "id": "route-nat",
+    "minutes": 30,
+    "order": 8,
+    "revision": 1,
+    "summary": "给同一条连接记下每次转换前后的地址和端口，再看策略路由、conntrack 和回程路径。",
+    "tags": [
+      "route",
+      "ip rule",
+      "DNAT",
+      "SNAT",
+      "conntrack",
+      "nftables"
+    ],
+    "title": "后端已经回包了，客户端为什么还在等？"
+  },
+  {
+    "group": "runtime",
+    "id": "cni-ipam",
+    "minutes": 27,
+    "order": 9,
+    "revision": 1,
+    "summary": "从一次网络附件的输入和返回结果出发，一路追到接口、地址分配记录和 DEL 的回执。",
+    "tags": [
+      "CNI",
+      "IPAM",
+      "ADD",
+      "CHECK",
+      "DEL",
+      "host-local"
+    ],
+    "title": "ADD 失败了，那个 IP 还占着吗？"
+  },
+  {
+    "group": "runtime",
+    "id": "vxlan-mtu",
+    "minutes": 29,
+    "order": 10,
+    "revision": 1,
+    "summary": "顺着 VXLAN 的内外两层路径算包长，再用尺寸边界、PMTU 反馈和请求结果去验证 MTU 这个猜测。",
+    "tags": [
+      "VXLAN",
+      "MTU",
+      "PMTU",
+      "DF",
+      "VTEP",
+      "offload"
+    ],
+    "title": "小包能通，大请求怎么就卡住了？"
+  },
+  {
+    "group": "runtime",
+    "id": "volume-mount",
+    "minutes": 27,
+    "order": 11,
+    "revision": 1,
+    "summary": "先看同一个路径实际挂的是什么，再对照容器 ID、Pod UID 和卷归谁，判断一个文件能活多久。",
+    "tags": [
+      "mount",
+      "bind",
+      "emptyDir",
+      "PVC",
+      "rootfs",
+      "生命周期"
+    ],
+    "title": "容器重启以后，/data 里的文件有时还在、有时没了"
+  },
+  {
+    "group": "cluster",
+    "id": "pod-journey",
+    "minutes": 25,
+    "order": 1,
+    "revision": 1,
+    "summary": "提交一个两副本的 Deployment，顺着副本数、ownerReferences、绑定和容器状态往下查，看一次 apply 是怎么从 API 对象一路变成节点上的进程的。每一段都有自己负责的组件和字段。",
+    "tags": [
+      "Deployment",
+      "ReplicaSet",
+      "Pod",
+      "控制循环",
+      "绑定",
+      "ownerReferences",
+      "事件",
+      "kubectl apply",
+      "Pending"
+    ],
+    "title": "apply 成功后，Pod 还在等谁？"
+  },
+  {
+    "group": "cluster",
+    "id": "api-admission",
+    "minutes": 25,
+    "order": 2,
+    "revision": 1,
+    "summary": "管理员和 limited-sa 提交同一个 Pod。先弄清请求是谁发的、被允许做什么，再读服务端的响应，用 can-i、服务端 dry-run 和审计把授权和对象约束分开。",
+    "tags": [
+      "RBAC",
+      "认证",
+      "授权",
+      "准入",
+      "401",
+      "403",
+      "422",
+      "dry-run",
+      "审计",
+      "ServiceAccount",
+      "PodSecurity"
+    ],
+    "title": "两次都是 Forbidden，拦下请求的是同一层吗？"
+  },
+  {
+    "group": "cluster",
+    "id": "etcd-watch",
+    "minutes": 25,
+    "order": 3,
+    "revision": 1,
+    "summary": "改一次 ConfigMap 看版本怎么变，再分别拿过期的和刚读到的版本去 WATCH。最后把历史压缩、存储配额和多数派分开看，各管哪一段。",
+    "tags": [
+      "etcd",
+      "resourceVersion",
+      "LIST",
+      "WATCH",
+      "410 Gone",
+      "压缩",
+      "informer",
+      "配额",
+      "法定多数",
+      "备份"
+    ],
+    "title": "断线回来，拿旧的 resourceVersion 还接得上吗？"
+  },
+  {
+    "group": "cluster",
+    "id": "controllers",
+    "minutes": 25,
+    "order": 4,
+    "revision": 1,
+    "summary": "在 atlas-web 上做删除和扩缩容，对照 DESIRED、CURRENT、READY 和对象身份。再顺着事件、工作队列和缓存，跟一次期望变更是怎么被处理的。",
+    "tags": [
+      "控制循环",
+      "ReplicaSet",
+      "工作队列",
+      "幂等",
+      "expectations",
+      "退避",
+      "调谐",
+      "observedGeneration",
+      "informer"
+    ],
+    "title": "删掉一个 Pod，怎么又冒出来一个？"
+  },
+  {
+    "group": "cluster",
+    "id": "scheduler",
+    "minutes": 25,
+    "order": 5,
+    "revision": 1,
+    "summary": "把一个独立 Pod 删掉重建，只多加一个不存在的节点标签条件。先读 PodScheduled 和 nodeName，再顺着事件区分标签、资源和污点，最后看绑定这一步是怎么做的。",
+    "tags": [
+      "调度",
+      "Pending",
+      "Unschedulable",
+      "nodeSelector",
+      "亲和性",
+      "污点",
+      "requests",
+      "可分配资源",
+      "绑定",
+      "抢占"
+    ],
+    "title": "Pod 一直 Pending，先看它绑没绑上节点"
+  },
+  {
+    "group": "cluster",
+    "id": "kubelet-sync",
+    "minutes": 30,
+    "order": 6,
+    "revision": 1,
+    "summary": "从 API 里的 Pod UID 出发，在节点上找到 sandbox、业务容器、task 和 cgroup，看这几样靠什么串起来。最后对照 kubelet 的回报链路，弄清 API 里的状态是什么时候的。",
+    "tags": [
+      "kubelet",
+      "PLEG",
+      "CRI",
+      "sandbox",
+      "containerd",
+      "shim",
+      "cgroup",
+      "SyncPod",
+      "静态 Pod",
+      "状态回报"
+    ],
+    "title": "API 里的 Running Pod，在节点上是哪个进程"
+  },
+  {
+    "group": "cluster",
+    "id": "probes",
+    "minutes": 25,
+    "order": 7,
+    "revision": 1,
+    "summary": "两个 HTTP 后端用 /work/ready 文件做就绪检查，一个个删掉再放回，每一步都对照 Pod 状态、EndpointSlice 和请求结果。最后用一个反复退出的容器，看重启和退避归谁管。",
+    "tags": [
+      "readiness",
+      "liveness",
+      "startup",
+      "探针",
+      "CrashLoopBackOff",
+      "重启退避",
+      "restartCount",
+      "就绪",
+      "EndpointSlice"
+    ],
+    "title": "删掉一个 ready 文件，哪些状态会跟着变"
+  },
+  {
+    "group": "cluster",
+    "id": "service-path",
+    "minutes": 25,
+    "order": 8,
+    "revision": 1,
+    "summary": "两个 web 后端挂在 atlas-web Service 下面，先改 selector、再改 targetPort，每次只动一个字段。每一步都对照 EndpointSlice 的地址、ready 和端口，再从 Service 和直连两条路各发一次请求。",
+    "tags": [
+      "Service",
+      "EndpointSlice",
+      "kube-proxy",
+      "selector",
+      "targetPort",
+      "ClusterIP",
+      "数据面",
+      "控制信息",
+      "curl",
+      "connection refused"
+    ],
+    "title": "Pod 都好好的，经 Service 就是连不上"
+  },
+  {
+    "group": "cluster",
+    "id": "dns-path",
+    "minutes": 25,
+    "order": 9,
+    "revision": 1,
+    "summary": "短名和带末尾点的名字对照着查，顺着客户端配置、节点缓存、CoreDNS 和上游，看一次解析走过哪里。查询应答、对象同步和完整 HTTP 请求的时间分开看。",
+    "tags": [
+      "DNS",
+      "CoreDNS",
+      "resolv.conf",
+      "ndots",
+      "搜索域",
+      "NodeLocal DNS",
+      "TTL",
+      "NXDOMAIN",
+      "kube-dns",
+      "解析延迟"
+    ],
+    "title": "外部域名偶尔慢，集群内名字却很快"
+  },
+  {
+    "group": "cluster",
+    "id": "ingress-tls",
+    "minutes": 25,
+    "order": 10,
+    "revision": 1,
+    "summary": "一次 HTTPS 请求过入口要走三段，握手选证书、按 Host/path 找路由、再转给后端。先找到认领它的控制器，再把证书、路由规则和后端访问拆开，一段一段验。",
+    "tags": [
+      "Ingress",
+      "IngressClass",
+      "TLS",
+      "证书",
+      "Gateway API",
+      "HTTPRoute",
+      "502",
+      "404",
+      "pathType",
+      "SNI"
+    ],
+    "title": "HTTPS 不通，先看卡在握手还是路由"
+  },
+  {
+    "group": "cluster",
+    "id": "network-policy",
+    "minutes": 25,
+    "order": 11,
+    "revision": 1,
+    "summary": "同一个 client 发 DNS 查询和 HTTP 请求，先记基线，再一条条往上加出站和入站策略。每加一条，就看两条路各自通不通，读懂允许规则是怎么合起来的。",
+    "tags": [
+      "NetworkPolicy",
+      "egress",
+      "ingress",
+      "默认拒绝",
+      "DNS 出站",
+      "CNI",
+      "policyTypes",
+      "podSelector",
+      "namespaceSelector"
+    ],
+    "title": "加了一条出站策略，DNS 还查得动吗"
+  },
+  {
+    "group": "cluster",
+    "id": "pvc-csi",
+    "minutes": 30,
+    "order": 12,
+    "revision": 1,
+    "summary": "一块卷从申请到能读写，要走过供应、绑定、关联节点、节点挂载几段，删的时候还有回收。从 StorageClass 和 PVC 事件读起，顺着 PV、VolumeAttachment 和节点挂载一路查到文件读写。",
+    "tags": [
+      "PVC",
+      "PV",
+      "StorageClass",
+      "CSI",
+      "WaitForFirstConsumer",
+      "VolumeAttachment",
+      "Attach",
+      "Mount",
+      "拓扑",
+      "回收策略"
+    ],
+    "title": "PVC 一直 Pending，卡在存储的哪一段"
+  },
+  {
+    "group": "cluster",
+    "id": "rollout",
+    "minutes": 30,
+    "order": 13,
+    "revision": 1,
+    "summary": "给 atlas-web 改一次模板、再改坏一次就绪检查，跟着新旧 ReplicaSet、可用副本和端点看发布走到哪了。业务请求的结果另外记，最后再读一份停滞的实测记录。",
+    "tags": [
+      "滚动更新",
+      "maxSurge",
+      "maxUnavailable",
+      "修订",
+      "回滚",
+      "readiness",
+      "ProgressDeadlineExceeded",
+      "ReplicaSet",
+      "rollout"
+    ],
+    "title": "请求一直成功，发布却卡住了"
+  },
+  {
+    "group": "cluster",
+    "id": "node-pressure",
+    "minutes": 25,
+    "order": 14,
+    "revision": 1,
+    "summary": "节点赶走 Pod 有两条路，一条是 kubelet 看本地资源信号，一条是控制面收不到心跳。把 Ready、Lease、资源信号和 Pod 事件排到同一条时间线上，再分别算两边的计时。",
+    "tags": [
+      "NodeReady",
+      "租约",
+      "Lease",
+      "驱逐",
+      "Evicted",
+      "DiskPressure",
+      "MemoryPressure",
+      "QoS",
+      "污点",
+      "容忍",
+      "inode"
+    ],
+    "title": "Pod 被驱逐了，是节点有压力还是失联了"
+  },
+  {
+    "group": "cluster",
+    "id": "observe-slo",
+    "minutes": 30,
+    "order": 15,
+    "revision": 1,
+    "summary": "拿一组请求计数和十个延迟值，自己把可用性、错误预算、燃烧率和分位数算一遍，再换成直方图桶看估计差多少。算对了口径，再决定按 RED 还是 USE 往下查。",
+    "tags": [
+      "SLI",
+      "SLO",
+      "错误预算",
+      "燃烧率",
+      "分位数",
+      "直方图",
+      "histogram_quantile",
+      "RED",
+      "USE",
+      "告警"
+    ],
+    "title": "告警面板上的预算和 p99，自己算一遍"
+  },
+  {
+    "group": "cluster",
+    "id": "hpa-pdb",
+    "minutes": 25,
+    "order": 16,
+    "revision": 1,
+    "summary": "先看指标 API 和 CPU requests，用一个小样本算出原始推荐，再读行为限制和副本状态。维护那边单独看 PDB 的健康数和 Eviction API，两个控制过程别搅在一起。",
+    "tags": [
+      "HPA",
+      "PDB",
+      "利用率",
+      "requests",
+      "metrics-server",
+      "稳定窗口",
+      "Eviction API",
+      "drain",
+      "disruptionsAllowed",
+      "容差"
+    ],
+    "title": "CPU 早就超了目标，HPA 怎么一动不动？"
+  },
+  {
+    "group": "cluster",
+    "id": "cluster-ops",
+    "minutes": 25,
+    "order": 17,
+    "revision": 1,
+    "summary": "组件版本、证书、控制面健康、维护对象，一项项读出基线，再看 drain 预演到底覆盖了什么。禁调度、驱逐和真正恢复分开看，升级顺序和回退材料提前备好。",
+    "tags": [
+      "kubeadm",
+      "版本偏差",
+      "证书轮换",
+      "升级顺序",
+      "cordon",
+      "drain",
+      "PDB",
+      "恢复演练",
+      "readyz"
+    ],
+    "title": "动手维护之前，哪些读数让你停下来？"
+  },
+  {
+    "group": "cluster",
+    "id": "management-plane",
+    "minutes": 25,
+    "order": 18,
+    "revision": 1,
+    "summary": "先认清手里的 context 走的是管理代理还是下游直连，再从直连入口读 API、看工作负载、发一次业务请求。Helm release、agent 和隧道各属一层，放到最后分开读。",
+    "tags": [
+      "管理面",
+      "Rancher",
+      "Helm",
+      "下游集群",
+      "cluster agent",
+      "ACE",
+      "release",
+      "三方合并",
+      "单集群边界"
+    ],
+    "title": "管理界面说 Unavailable，下游集群未必出事"
+  },
+  {
+    "alertTime": "15:08",
+    "group": "incidents",
+    "id": "api-storm",
+    "impact": "多个服务之间的调用失败，用户请求的错误率在涨。kubectl 时而 429、时而等到超时，想回滚或扩容都下不去手。",
+    "level": "挑战",
+    "minutes": 35,
+    "order": 1,
+    "revision": 1,
+    "summary": "15:08 起，好几个命名空间的服务调用失败，值班跑 kubectl 也频繁收到 429 或超时。",
+    "tags": [
+      "API Server",
+      "LIST",
+      "API Priority and Fairness",
+      "429",
+      "TooManyRequests",
+      "CoreDNS",
+      "SERVFAIL",
+      "DaemonSet",
+      "审计日志",
+      "break-glass"
+    ],
+    "title": "多个服务同时报错，值班的 kubectl 也开始超时"
+  },
+  {
+    "alertTime": "06:18 UTC",
+    "group": "incidents",
+    "id": "missing-rule",
+    "impact": "失联节点上的工作负载全部中断，控制面联系不上这些节点的 kubelet。自动伸缩已经在用新节点替换失联实例，本地盘上的数据会随实例删除一起丢掉。",
+    "level": "挑战",
+    "minutes": 35,
+    "order": 2,
+    "revision": 1,
+    "summary": "06:18 UTC 起，3 个跑了 41 天的老节点接连 NotReady，06:34 新补的节点却正常。",
+    "tags": [
+      "NotReady",
+      "ip rule",
+      "策略路由",
+      "lookup local",
+      "systemd-networkd",
+      "ManageForeignRoutingPolicyRules",
+      "unattended-upgrades",
+      "ip route get"
+    ],
+    "title": "清晨一批节点接连失联，新补的节点却没事"
+  },
+  {
+    "alertTime": "11:00",
+    "group": "incidents",
+    "id": "dns-delay",
+    "impact": "大约 1% 的下单请求要多等 5 秒。部分前端请求超时后重试，后端压力跟着被放大。",
+    "level": "挑战",
+    "minutes": 30,
+    "order": 3,
+    "revision": 1,
+    "summary": "11:00 起，cart 调 inventory 的 p99 隔一阵就冲到 5 秒多，p50 一直在 5 ms 以内。",
+    "tags": [
+      "DNS",
+      "5 秒",
+      "conntrack",
+      "insert_failed",
+      "DNAT",
+      "A/AAAA",
+      "NodeLocal DNSCache",
+      "single-request-reopen",
+      "tcpdump"
+    ],
+    "title": "偶尔有请求正好多等 5 秒"
+  },
+  {
+    "alertTime": "search-api 迁到 64 核的新机型后",
+    "group": "incidents",
+    "id": "cpu-latency",
+    "impact": "搜索接口约 1% 的请求超过前端 1 秒的超时，用户看到「搜索失败，请重试」。",
+    "level": "挑战",
+    "minutes": 30,
+    "order": 4,
+    "revision": 1,
+    "summary": "search-api 迁到 64 核新机型后，p99 涨到近 2 秒，每个 Pod 的 CPU 却只用了 limit 的三成。",
+    "tags": [
+      "CPU limit",
+      "CFS",
+      "限流",
+      "nr_throttled",
+      "cpu.stat",
+      "cfs_quota_us",
+      "尾延迟",
+      "内核回归"
+    ],
+    "title": "CPU 只用了三成，p99 为什么快到 2 秒？"
+  },
+  {
+    "alertTime": "10:02",
+    "group": "incidents",
+    "id": "priority-chain",
+    "impact": "生产指标写入大面积失败。客户端开始重试，写入网关的请求量迅速上升。",
+    "level": "进阶",
+    "minutes": 25,
+    "order": 5,
+    "revision": 1,
+    "summary": "10:02 新租户上线，几分钟内生产 ingester 接连终止重建，写入大面积返回 503，节点全都 Ready。",
+    "tags": [
+      "PriorityClass",
+      "globalDefault",
+      "抢占",
+      "Preempted",
+      "Pending",
+      "ReplicaSet",
+      "调度",
+      "PodDisruptionBudget"
+    ],
+    "title": "新租户刚上线，生产写入就开始大面积 503"
+  },
+  {
+    "alertTime": "15:20",
+    "group": "incidents",
+    "id": "service-selector",
+    "impact": "经 Service 访问首页的请求全部失败。监控没报进程退出，也没报 Pod 未就绪。",
+    "level": "入门",
+    "minutes": 15,
+    "order": 6,
+    "revision": 1,
+    "summary": "15:20 开始，客户端访问 atlas-web 一直连不上。两个 Pod 都在跑，一次也没重启过。",
+    "tags": [
+      "Service",
+      "selector",
+      "EndpointSlice",
+      "targetPort",
+      "curl: (7)",
+      "Couldn't connect to server",
+      "kubectl get endpointslices",
+      "标签"
+    ],
+    "title": "两个 Pod 都是 Ready，为什么首页还打不开？"
+  },
+  {
+    "alertTime": "01:00",
+    "group": "incidents",
+    "id": "pending-fit",
+    "impact": "当天的报表生成不出来，队列里积压了 1,800 多个任务，早上的经营报表会缺。",
+    "level": "入门",
+    "minutes": 20,
+    "order": 7,
+    "revision": 1,
+    "summary": "01:00 扩出的 4 个报表副本全部 Pending。事件说内存不足，节点内存使用率却只有四成左右。",
+    "tags": [
+      "Pending",
+      "FailedScheduling",
+      "Insufficient memory",
+      "requests",
+      "可分配资源",
+      "taint",
+      "kubectl top",
+      "调度"
+    ],
+    "title": "内存还空着一大半，扩出来的副本却排不上"
+  },
+  {
+    "alertTime": "16:32",
+    "group": "incidents",
+    "id": "probe-loop",
+    "impact": "订单查询和下单接口全部返回 503。旧版本 3.7.2 读不了迁移后的新表结构，不能直接回滚。",
+    "level": "入门",
+    "minutes": 20,
+    "order": 8,
+    "revision": 1,
+    "summary": "16:32 发布 3.8.0 后，订单服务 3 个副本 9 分钟里各重启 6 次，接口全部 503。",
+    "tags": [
+      "CrashLoopBackOff",
+      "livenessProbe",
+      "startupProbe",
+      "Exit Code 143",
+      "SIGTERM",
+      "connection refused",
+      "Recreate",
+      "数据库迁移"
+    ],
+    "title": "发布 3.8.0 后，订单服务一直在重启"
+  },
+  {
+    "alertTime": "",
+    "group": "incidents",
+    "id": "oom-restart",
+    "impact": "图片处理失败率约 15%，队列积压超过 5,000 个任务，商品图上新要晚好几个小时。",
+    "level": "进阶",
+    "minutes": 25,
+    "order": 9,
+    "revision": 1,
+    "summary": "12 月 13 日晚起，图片 worker 隔 20 到 45 分钟就重启一次，监控里的内存却一直低于 limit。",
+    "tags": [
+      "OOMKilled",
+      "Exit Code 137",
+      "memory.events",
+      "oom_kill",
+      "cgroup v2",
+      "memory.max",
+      "并发",
+      "kubectl top"
+    ],
+    "title": "内存没到上限，图片 worker 却隔一阵就重启"
+  },
+  {
+    "alertTime": "09:30",
+    "group": "incidents",
+    "id": "pull-fail",
+    "impact": "报表导出容量只有预期的一半，导出请求在排队，一部分超过网关 30 秒的超时，返回 504。",
+    "level": "入门",
+    "minutes": 20,
+    "order": 10,
+    "revision": 1,
+    "summary": "09:30 扩容新增的 2 个副本停在 ImagePullBackOff，老副本用的是同一个镜像标签。",
+    "tags": [
+      "ImagePullBackOff",
+      "ErrImagePull",
+      "no match for platform in manifest",
+      "多架构镜像",
+      "image index",
+      "arm64",
+      "kubernetes.io/arch",
+      "crictl pull"
+    ],
+    "title": "同一个镜像标签，为什么只有一半副本拉得下来？"
+  },
+  {
+    "alertTime": "14:10",
+    "group": "incidents",
+    "id": "cni-fail",
+    "impact": "批处理吞吐只有预期的 70%，夜间报表任务在积压，照这样赶不上业务约定的 18:00 出数。",
+    "level": "进阶",
+    "minutes": 30,
+    "order": 11,
+    "revision": 1,
+    "summary": "14:10 扩容后，node-b 上的 4 个新副本一直卡在 ContainerCreating，别的节点都正常。",
+    "tags": [
+      "ContainerCreating",
+      "FailedCreatePodSandBox",
+      "CNI",
+      "host-local",
+      "IPAM",
+      "地址泄漏",
+      "bridge",
+      "crictl"
+    ],
+    "title": "扩容后，只有 node-b 上的新 Pod 一直起不来"
+  },
+  {
+    "alertTime": "13:40",
+    "group": "incidents",
+    "id": "pvc-pending",
+    "impact": "报表服务拿不到缓存，每次查询都直接打到数据库，汇总页响应从约 0.4 秒变成约 8 秒，数据库读负载明显上升。",
+    "level": "进阶",
+    "minutes": 25,
+    "order": 12,
+    "revision": 1,
+    "summary": "13:40 上线的 report-cache 25 分钟后还是 Pending，PVC 已经 Bound，batch 节点也很空。",
+    "tags": [
+      "Pending",
+      "FailedScheduling",
+      "volume node affinity conflict",
+      "PersistentVolume",
+      "StorageClass",
+      "volumeBindingMode",
+      "WaitForFirstConsumer",
+      "可用区"
+    ],
+    "title": "卷已经绑好了，报表缓存还是排不上节点"
+  },
+  {
+    "alertTime": "",
+    "group": "incidents",
+    "id": "disk-pressure",
+    "impact": "被驱逐的 Pod 上正在跑的渲染任务全部失败，PDF 生成失败率约 18%。同一节点上的其他工作负载也被驱逐过。",
+    "level": "进阶",
+    "minutes": 25,
+    "order": 13,
+    "revision": 1,
+    "summary": "12 月 11 日升级后，三台渲染节点轮流出现 DiskPressure，已经有十几个 Pod 被驱逐。",
+    "tags": [
+      "DiskPressure",
+      "Evicted",
+      "ephemeral-storage",
+      "容器可写层",
+      "overlayfs",
+      "emptyDir",
+      "sizeLimit",
+      "kubelet 驱逐"
+    ],
+    "title": "DiskPressure 在三台渲染节点之间来回跳"
+  },
+  {
+    "alertTime": "15:02",
+    "group": "incidents",
+    "id": "rollout-stuck",
+    "impact": "16:00 要上线的冬季促销页依赖 1.8.0，现在访问返回 404。同一条流水线上的其他发布都在排队。",
+    "level": "入门",
+    "minutes": 15,
+    "order": 14,
+    "revision": 1,
+    "summary": "15:02 起 web 发布到 1.8.0，十分钟后报进度超时，线上 4 个副本还在跑 1.7.4。",
+    "tags": [
+      "rollout",
+      "ProgressDeadlineExceeded",
+      "readinessProbe",
+      "ConfigMap",
+      "maxSurge",
+      "maxUnavailable",
+      "ReplicaSet"
+    ],
+    "title": "发布等了 18 分钟，线上还是旧版本"
+  },
+  {
+    "alertTime": "10:00",
+    "group": "incidents",
+    "id": "policy-deny",
+    "impact": "加购物车成功率从 99.9% 跌到 3% 左右，下单转化跟着下滑。",
+    "level": "进阶",
+    "minutes": 20,
+    "order": 15,
+    "revision": 1,
+    "summary": "10:00 shop 命名空间启用出口默认拒绝，10:05 起加购物车接口大量 500，redis 监控却正常。",
+    "tags": [
+      "NetworkPolicy",
+      "默认拒绝",
+      "出口策略",
+      "DNS",
+      "CoreDNS",
+      "i/o timeout",
+      "namespaceSelector"
+    ],
+    "title": "redis 好好的，加购物车却一直报 500"
+  },
+  {
+    "alertTime": "20:15",
+    "group": "incidents",
+    "id": "mount-fail",
+    "impact": "2.11.3 有附件上传缺陷，2.12.0 就是修复版本。升级卡着的这段时间，用户上传附件一直失败，浏览和编辑页面不受影响。",
+    "level": "进阶",
+    "minutes": 20,
+    "order": 16,
+    "revision": 1,
+    "summary": "20:15 wiki 升级到 2.12.0，新 Pod 22 分钟了还在 ContainerCreating，旧 Pod 照常服务。",
+    "tags": [
+      "ContainerCreating",
+      "Multi-Attach",
+      "FailedAttachVolume",
+      "FailedMount",
+      "ReadWriteOnce",
+      "VolumeAttachment",
+      "RollingUpdate",
+      "Recreate"
+    ],
+    "title": "wiki 升级了 22 分钟，新 Pod 还没建起来"
+  },
+  {
+    "alertTime": "10:01",
+    "group": "incidents",
+    "id": "cri-timeout",
+    "impact": "report-api 只剩 1 个副本对外，导出接口 P95 从约 0.9 秒涨到约 3.8 秒，还没有请求失败。",
+    "level": "挑战",
+    "minutes": 35,
+    "order": 17,
+    "revision": 1,
+    "summary": "node-d 上新建的 report-api 副本 10:04:11 报创建超时，过了 12 秒又报容器名已被保留。",
+    "tags": [
+      "CreateContainerError",
+      "CRI",
+      "DeadlineExceeded",
+      "context deadline exceeded",
+      "failed to reserve container name",
+      "attempt",
+      "runtime-request-timeout",
+      "containerd"
+    ],
+    "title": "刚报完创建超时，容器名又说被占了"
+  }
+]

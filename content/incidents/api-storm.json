@@ -4,9 +4,16 @@
   "revision": 1,
   "group": "incidents",
   "title": "多个服务同时报错，值班的 kubectl 也开始超时",
-  "summary": "15:08 起，多个命名空间的服务调用失败，值班执行 kubectl 也频繁收到 429 或超时。",
-  "symptom": "15:08 起，shop 命名空间的 checkout 健康检查约一半失败，失败的请求拿不到 HTTP 状态码，其他命名空间的服务也有类似报错。更早的 15:01 已经有一条 API Server 延迟告警。值班人员执行 kubectl 时多次收到 429 或超时，眼下只能靠集群内一个已经打开的调试容器和集群外的监控继续查。集群约有 1,200 个节点。",
-  "impact": "多个服务之间的调用失败，用户请求的错误率上升。kubectl 有时收到 429，有时等到超时，值班人员很难及时回滚或扩容。",
+  "summary": "15:08 起，好几个命名空间的服务调用失败，值班跑 kubectl 也频繁收到 429 或超时。",
+  "symptom": "15:08 起，shop 的 checkout 健康检查掉了约一半，失败的请求连 HTTP 状态码都拿不到，别的命名空间也有类似报错。更早的 15:01 已经来过一条 API Server 延迟告警。值班跑 kubectl 屡次收到 429 或超时，眼下只剩集群里一个已经开着的调试容器和集群外的监控能用。集群约 1,200 个节点。",
+  "impact": "多个服务之间的调用失败，用户请求的错误率在涨。kubectl 时而 429、时而等到超时，想回滚或扩容都下不去手。",
+  "opening": "15:08 开始好几个命名空间一起报错，checkout 健康检查掉了一半，15:01 还先来过一条 API Server 延迟告警。kubectl 现在动不动就 429 或者超时，能用的只有集群里一个开着的调试容器和外面的监控，省着点用。",
+  "hints": [
+    "这么多服务一起出事，先别盯着哪一个服务。它们共同依赖的东西里，哪个最近也不舒服？",
+    "去看 API Server 这几分钟在忙什么：哪类请求最多、是谁发的。再翻翻配置仓库当天有什么提交。",
+    "从集群外的监控和审计日志下手：`promtool query instant http://prometheus.ops.example:9090 'topk(3, sum by (verb, resource, scope) (rate(apiserver_request_total{verb=\"LIST\"}[5m])))'`，再用 `jq -r 'select(.verb==\"list\" and .objectRef.resource==\"pods\" and .requestReceivedTimestamp > \"2026-12-15T07:19:00Z\") | .userAgent' /var/log/kubernetes/audit/audit.log | sort | uniq -c | sort -rn | head -4` 看是谁在读。"
+  ],
+  "wrap": "14:49 配置仓库启用了 node-telemetry DaemonSet，约 1,200 个节点每分钟各列一次全集群的 Pod，Pod LIST 从平时每秒 0.3 次涨到 20.8 次，API Server 扛不住，开始回 429。15:06 重建的那个 CoreDNS 副本拿不到 Service 和 EndpointSlice 数据，对没同步的记录回 SERVFAIL，业务调用跟着失败。用应急身份删掉 DaemonSet、回滚那次提交以后，LIST 回到 0.3，429 归零，DNS 四次都是 NOERROR，checkout 20 次全是 200。高频 LIST 和 CoreDNS 冷启动是这次演练的设定，原复盘只说了一种随集群规模变贵的 API 操作压垮了控制面。",
   "level": "挑战",
   "scene": "control",
   "minutes": 35,
@@ -37,7 +44,7 @@
       "before": "200 000 200 200 000 000 200 000 200 200 000 200 000 000 200 200 000 200 000 000",
       "after": "200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200",
       "focus": 4,
-      "interpret": "逐个数 HTTP 状态码，分开记录成功响应、5xx 和 000 的占比。5xx 表示收到了服务端错误响应，仍需查日志才能区分是应用还是中间代理返回的。000 是 curl 没拿到 HTTP 状态码的记号，单靠它分不清解析、连接或等待响应的失败，需另查退出码和分段耗时。"
+      "interpret": "数一数 200 和 000 各占多少。000 是 curl 没拿到状态码的记号，解析、连接、等响应哪一段失败它都这么记。"
     },
     {
       "id": "kubectl",
@@ -46,7 +53,7 @@
       "before": "Error from server (TooManyRequests): the server has received too many requests and has asked us to try again later (get nodes)",
       "after": "NAME        STATUS   ROLES    AGE    VERSION\nnode-0001   Ready    <none>   212d   v1.31.4\nnode-0002   Ready    <none>   212d   v1.31.4",
       "focus": 1,
-      "interpret": "遇到 TooManyRequests，先记下请求的资源和发生时间，这是服务端拒绝请求的线索。仅凭这条错误，不能断定 APF（API 请求的优先级与公平性控制）的某个队列已满，也不知道其他身份的请求分到了哪里，需另查响应头中的分类信息和对应的 APF 指标。若返回节点表，STATUS 只反映所列节点的状态，这一次查询成功也不能代表 API 已持续恢复。"
+      "interpret": "记下报错的资源和时刻。TooManyRequests 是服务端在拒绝请求，至于 APF（API Server 按优先级和公平性给请求排队的机制）哪个队列满了，这一行看不出来。"
     },
     {
       "id": "api-metrics",
@@ -55,7 +62,7 @@
       "before": "{resource=\"pods\", scope=\"cluster\", verb=\"LIST\"} => 20.8 @[1797319440]\n{resource=\"nodes\", scope=\"cluster\", verb=\"LIST\"} => 0.4 @[1797319440]\n{resource=\"endpointslices\", scope=\"cluster\", verb=\"LIST\"} => 0.3 @[1797319440]\n{} => 37.2 @[1797319440]\n{} => 0.034 @[1797319440]",
       "after": "{resource=\"nodes\", scope=\"cluster\", verb=\"LIST\"} => 0.4 @[1797320460]\n{resource=\"pods\", scope=\"cluster\", verb=\"LIST\"} => 0.3 @[1797320460]\n{resource=\"endpointslices\", scope=\"cluster\", verb=\"LIST\"} => 0.3 @[1797320460]\n{} => 0 @[1797320460]\n{} => 0.019 @[1797320460]",
       "focus": 1,
-      "interpret": "三段输出按命令顺序读取：LIST 速率按 verb、resource、scope 分组，429 是每秒速率，etcd 请求的 p99 以秒计。对照 @ 后的采样时刻和相同窗口的历史基线，分别比较请求量与存储延迟。这里没有按客户端或 APF 优先级分组，也没有 API 总延迟，来源和瓶颈还要另查。"
+      "interpret": "三段依次是按 verb、resource、scope 分组的 LIST 速率、每秒 429 数、etcd 请求 p99（秒）。拿它们和平时的基线比，看是请求量涨了还是存储变慢了。这里没有按客户端分组。"
     },
     {
       "id": "audit-ua",
@@ -64,7 +71,7 @@
       "before": "6114 node-telemetry/0.9.0 (linux/amd64) kubernetes/client-go\n  41 kube-controller-manager/v1.31.4 (linux/amd64) kubernetes/3c1f2a7/system:serviceaccount:kube-system:replicaset-controller\n  12 kube-scheduler/v1.31.4 (linux/amd64) kubernetes/3c1f2a7/scheduler\n   7 kubectl/v1.31.4 (linux/amd64) kubernetes/3c1f2a7",
       "after": "43 kube-controller-manager/v1.31.4 (linux/amd64) kubernetes/3c1f2a7/system:serviceaccount:kube-system:replicaset-controller\n12 kube-scheduler/v1.31.4 (linux/amd64) kubernetes/3c1f2a7/scheduler\n 9 kubectl/v1.31.4 (linux/amd64) kubernetes/3c1f2a7\n 3 coredns/1.11.3 (linux/amd64) kubernetes/client-go",
       "focus": 0,
-      "interpret": "左边是匹配条数，右边是客户端自报的 userAgent。先核对文件覆盖时段、请求范围和审计阶段去重口径，再把条数除以覆盖秒数，与同一时段的监控比较。命令用字符串 > 比较时间下界，等于下界字符串的记录不计入。userAgent 还需和调用身份等记录核对。",
+      "interpret": "左边是条数，右边是客户端自报的 userAgent。看排第一的是谁，比第二名多出多少。条数要除以日志覆盖的秒数才能跟监控比。",
       "afterCommand": "jq -r 'select(.verb==\"list\" and .objectRef.resource==\"pods\" and .requestReceivedTimestamp > \"2026-12-15T07:36:00Z\") | .userAgent' /var/log/kubernetes/audit/audit.log | sort | uniq -c | sort -rn | head -4"
     },
     {
@@ -74,7 +81,7 @@
       "before": "status: NOERROR\nstatus: SERVFAIL\nstatus: SERVFAIL\nstatus: NOERROR",
       "after": "status: NOERROR\nstatus: NOERROR\nstatus: NOERROR\nstatus: NOERROR",
       "focus": 3,
-      "interpret": "逐次记录 status，NOERROR 表示 DNS 处理未报告错误，是否包含所需地址还要另看答案。SERVFAIL 表示这次解析未能完成，单看返回码分不清是哪一个副本或哪一段依赖出了问题。要和业务请求关联，需把名称、客户端和时间对上，不能把另一轮查询的结果直接算到某次 000 上。"
+      "interpret": "逐次看 status。NOERROR 是这次解析没报错，SERVFAIL 是没解析成，数数四次里各占几次。"
     },
     {
       "id": "coredns-log",
@@ -83,7 +90,7 @@
       "before": "CONTAINER       IMAGE           CREATED          STATE     NAME      ATTEMPT   POD ID          POD\n5c1e0a7f2b9d4   c69fa2e9cbf5f   18 minutes ago   Running   coredns   0         d2a91c4e7f0b3   coredns-7d9c6b5f4-p2x8k\n[WARNING] plugin/kubernetes: starting server with unsynced Kubernetes API\n[ERROR] plugin/kubernetes: Failed to watch *v1.EndpointSlice: failed to list *v1.EndpointSlice: the server has received too many requests and has asked us to try again later (get endpointslices.discovery.k8s.io)\n[ERROR] plugin/kubernetes: Failed to watch *v1.Service: failed to list *v1.Service: the server was unable to return a response in the time allotted, but may still be processing the request (get services)",
       "after": "CONTAINER       IMAGE           CREATED          STATE     NAME      ATTEMPT   POD ID          POD\n5c1e0a7f2b9d4   c69fa2e9cbf5f   35 minutes ago   Running   coredns   0         d2a91c4e7f0b3   coredns-7d9c6b5f4-p2x8k",
       "focus": 3,
-      "interpret": "用容器表中的 CREATED、ATTEMPT 和 POD 确认日志属于哪个副本、哪次运行，再读错误里的插件名、资源类型和 API 响应。若出现同步或 LIST、watch 失败，记录受影响的对象，区分容器在运行和服务数据已同步这两件事。这里只保留近 5 分钟日志的末尾，定位先后顺序或确认同步状态需要另查完整日志。"
+      "interpret": "先看容器表的 CREATED 和 ATTEMPT，弄清是哪个副本、跑了多久；再看日志里是哪个插件、哪种资源、API 回了什么。只截了最近 5 分钟的末尾几行。"
     },
     {
       "id": "change-log",
@@ -92,29 +99,29 @@
       "before": "a1c9e2f 14:49 platform-bot telemetry: enable node-telemetry DaemonSet in all clusters\n7e30b11 13:12 shop-ci checkout: bump image to 4.12.0",
       "after": "c52d9a0 15:33 oncall Revert \"telemetry: enable node-telemetry DaemonSet in all clusters\"\na1c9e2f 14:49 platform-bot telemetry: enable node-telemetry DaemonSet in all clusters\n7e30b11 13:12 shop-ci checkout: bump image to 4.12.0",
       "focus": 0,
-      "interpret": "按提交时间、作者和主题整理变更，再与已知告警和调用失败的时间比较。提交时间不等于上线时间，候选变更是否已经影响集群，还要查部署生效记录。"
+      "interpret": "按时间看当天的提交，和 15:01、15:08 两个时刻摆在一起。提交时间不等于上线时间。"
     }
   ],
   "hypotheses": [
     {
       "label": "CoreDNS 副本不够或自身故障",
       "correct": false,
-      "reason": "截取的 CoreDNS 日志显示向 API Server 列举数据失败，说明先要核查它的数据依赖，单凭 SERVFAIL 还不足以决定扩容 DNS。副本资源和完整日志没有展示，自身故障也不能完全排除。若 API 访问已恢复而解析仍失败，再继续查 CoreDNS。"
+      "reason": "解析出了 SERVFAIL，自然会想到 CoreDNS 副本不够或者自己坏了。可截到的日志里，CoreDNS 是在向 API Server 列数据时失败的，毛病出在它的数据来源上。API 访问恢复以后解析还失败，再回头查它自己。"
     },
     {
       "label": "13:12 的 checkout 发布带进了缺陷",
       "correct": false,
-      "reason": "checkout 的提交在 13:12，业务报错从 15:08 开始，其他命名空间也受影响，因此这次单服务发布不是当前最有力的解释。但 000 只表示没有拿到 HTTP 状态码，没有 5xx 也排除不了应用或发布问题。还需核对实际部署时刻、请求阶段和对应日志。"
+      "reason": "checkout 是当天唯一发过版的业务，嫌疑很自然。可它 13:12 就发了，报错 15:08 才开始，别的命名空间也一起出事，一个服务的发布撑不起这么大的面。"
     },
     {
       "label": "etcd 变慢拖垮了 API Server",
       "correct": false,
-      "reason": "当前查询里 etcd 请求的 p99 约为 34 ms，全集群 Pod LIST 为每秒 20.8 次，相比给定基线约高 70 倍，优先支持核查请求负载。这里的倍数属于聚合指标，不能直接归到一个客户端。一次存储延迟读数也排除不了早先或局部的存储问题，还要比较同期历史。"
+      "reason": "API Server 慢，常见的原因是 etcd 慢。可 etcd 请求 p99 只有约 34 ms，倒是全集群 Pod LIST 到了每秒 20.8 次，比给定基线高约 70 倍，压力在请求这一侧。"
     },
     {
       "label": "新上线的客户端压垮了 API Server",
       "correct": true,
-      "reason": "Pod LIST 速率明显高于给定基线，匹配到的审计条目大多带 node-telemetry 的 userAgent，配置仓库也有启用它的提交。本案将这个客户端的高开销读取设为故障源。实际确认前，仍要核对审计区间、请求身份、读取范围与部署生效时间，429 本身不能证明某个 APF 队列已满。"
+      "reason": "Pod LIST 速率远高于基线，审计里的条目大多带 node-telemetry 的 userAgent，配置仓库也有 14:49 启用它的提交，几条线都指向同一个客户端。本案把它的高开销读取设为故障源。"
     }
   ],
   "fixes": [
@@ -122,25 +129,25 @@
       "label": "用应急身份删掉遥测 DaemonSet",
       "command": "# 1. 暂停配置同步，避免删除后被重新下发（演练模拟）\n# 2. 用不经普通优先级队列的应急管理身份删除遥测 DaemonSet\nkubectl --context=breakglass -n observability delete daemonset node-telemetry --wait=false\n# 3. 确认 LIST 速率回落后，在配置仓库回滚 a1c9e2f，再恢复同步\ngit -C ~/deploy-config revert --no-edit a1c9e2f",
       "correct": true,
-      "reason": "先冻结配置同步，再移除本案设定的负载来源，避免 DaemonSet 被重新下发。本案假设 breakglass 身份已有可用的应急访问配置，context 的名字不会自动带来豁免或独立队列，实际要预先核对 FlowSchema、优先级配置与访问能力。入口仍不可达时，可参照原复盘评估 API 入口限流或扩容，再复查 API 指标、DNS 和业务请求，最后完成配置仓库回滚并恢复同步。"
+      "reason": "先冻结配置同步，不然删掉的 DaemonSet 会被重新下发，再用应急身份把负载来源拿掉。应急通道要靠提前配好、验过的 FlowSchema 和优先级，context 叫 breakglass 不会自动带来豁免。删完复查 API 指标、DNS 和业务请求，最后在配置仓库里回滚、恢复同步。"
     },
     {
       "label": "滚动重启 CoreDNS",
       "command": "kubectl -n kube-system rollout restart deployment coredns",
       "correct": false,
-      "reason": "日志提示 CoreDNS 获取服务数据受阻，先重启它没有消除这项依赖。新副本可能再次无法同步，还可能替换掉已有可用记录的副本，重启命令本身也依赖 API Server。确认 API 访问正常而问题留在 CoreDNS 自身后，再评估重启。"
+      "reason": "DNS 在报错，重启 CoreDNS 看着最直接。可它报的是拿不到服务数据，新副本一样同步不上，还会顶掉手上有可用记录的老副本；rollout restart 本身也要过拥塞的 API Server。"
     },
     {
       "label": "扩容 API Server 实例",
       "command": "# 演练模拟：为控制面增加 2 个 API Server 实例",
       "correct": false,
-      "reason": "扩容可能给控制面争取余量，原复盘也把它作为并行恢复措施。但本案设定的高开销客户端仍在持续发起请求，新实例还需要完成初始化，不能保证只扩容就结束故障。是否有效要看扩容后的请求负载、拒绝和延迟。"
+      "reason": "API Server 扛不住就加实例，原复盘也把扩容当作并行的恢复手段，能给控制面争点余量。可 node-telemetry 还在一刻不停地发请求，新实例初始化也要时间，光靠扩容收不了场。"
     },
     {
       "label": "把 checkout 回滚到上一版",
       "command": "kubectl -n shop rollout undo deployment checkout",
       "correct": false,
-      "reason": "目前的跨命名空间症状、API 请求负载和 DNS 日志，使单独回滚 checkout 缺少足够依据。回滚操作也可能被拥塞的 API 入口拒绝或拖延。若部署时间与受影响请求能够对应，且应用证据支持版本回归，再评估回滚。"
+      "reason": "checkout 当天发过版，回滚看着稳妥。可症状跨了好几个命名空间，API 负载和 DNS 日志都指向别处；回滚命令还得过拥塞的 API 入口，可能被拒，也可能一直拖着。"
     }
   ],
   "required": [
@@ -154,13 +161,14 @@
     "svc-errors"
   ],
   "debrief": {
-    "cause": "本案将 14:49 启用的节点遥测 DaemonSet 设为负载来源：约 1,200 个节点每分钟各读取一次全集群 Pod，API Server 因高开销请求而过载。CoreDNS 冷启动副本无法完成服务数据同步，是演练用来解释 DNS 失败的机制。探针展示了请求负载、拒绝、同步失败和业务错误，但没有逐次关联到每一条失败请求。",
-    "mechanism": "读取开销要同时考虑频率和返回对象量。本案给定约 1,200 个节点、每节点每分钟 1 次、全集群约 36,000 个 Pod，重复读取会带来很大的处理量。实际成本还取决于读取范围、缓存、分页和版本。APF 可以让过量请求排队，也可以直接拒绝，收到 429 并不能区分走了哪一种路径，更不能说明不同客户端共用一个队列。\n\n监控中，全集群 Pod LIST 为每秒 20.8 次，给定基线约每秒 0.3 次，429 约每秒 37 次，etcd 请求 p99 约 34 ms。这组数据支持先查请求负载，但还不足以排除整个时段的存储异常。审计命令匹配到 6,114 条带 node-telemetry 名称的记录。命令本身只筛起点，不限定结束时间、集群范围，也不按 auditID 合并阶段。本案另给定两份教学日志的截止时刻、预先筛选范围和每请求一条的去重假设，具体口径见来源。不能只把 6,114 除以 300 秒就与全集群 LIST 速率等同。真实采集需核对同一时间窗、请求范围和重复阶段，再查认证身份与来源地址；userAgent 只用于缩小核查范围。\n\n14:49 的提交、15:01 的延迟告警和 15:08 的调用失败构成候选时间线，提交何时生效仍需部署记录。本案另给定这个 CoreDNS 副本于 15:06 重建。日志里的未同步告警和 Service、EndpointSlice 列举失败，与冷启动副本尚未拿到服务数据的机制相符。kubernetes 插件未同步时可能对未同步记录返回 SERVFAIL，但这不代表所有 DNS 副本都会失效。\n\n业务 20 次请求中有 10 次打印 000，独立的 DNS 查询有两次 SERVFAIL。000 没有标明失败阶段，DNS 查询也不是这些请求的逐次记录，因此不能把所有 000 都归到解析。5xx 若出现，只能证明收到了服务端错误响应，返回方还可能是中间代理。需要同一客户端、同一请求时段的分段耗时、退出码和日志，才能继续缩小范围。\n\n复验中，Pod LIST 回到每秒 0.3 次，429 查询为 0，etcd p99 为 19 ms。四次 DNS 查询都是 NOERROR，业务 20 次均返回 200，说明这些复验样本改善。CoreDNS 表里 ATTEMPT 未变，截取范围内没有日志行，不能单凭这两项确认已同步或持续无错误。配置仓库出现回滚提交，是否已在集群生效还需部署回执。",
-    "prevention": "节点级组件上线前，按节点数、读取频率与对象量估算 API 负载，优先使用 watch、本地缓存和合适的过滤范围。分阶段发布时同时观察请求速率、延迟与拒绝。应急身份和 APF 分类要预先配置并演练，核对实际匹配的 FlowSchema 和优先级，不能靠 context 名称假定有恢复通道。",
-    "boundary": "原复盘没有披露具体 API 操作、DNS 组件、APF 分类和缓存位置。高频 Pod LIST、CoreDNS 冷启动与应急身份配置均是本案的教学设定。若要核实现场原因，先补齐同窗口的审计、部署记录和客户端请求证据。存储延迟升高、只有个别名称失败或 API 正常而解析持续失败时，应分别沿对应证据继续查。"
+    "cause": "14:49 的一次提交启用了节点遥测 DaemonSet node-telemetry。约 1,200 个节点上的副本每分钟各读一次全集群的 Pod，API Server 被这些高开销请求压垮，开始用 429 拒绝请求。15:06 重建的 CoreDNS 副本向 API Server 同步不到服务数据，对还没同步的记录回 SERVFAIL，业务请求跟着失败。高频 LIST 和 CoreDNS 冷启动都是本案按公开复盘设定的机制。",
+    "mechanism": "一次 LIST 有多贵，要看频率，也要看每次带回多少对象。本案给定约 1,200 个节点、每个节点每分钟读一次、全集群约 36,000 个 Pod，算下来每分钟要返回约 4,300 万个 Pod 对象。API Server 的 APF（API Priority and Fairness，按优先级排队的限流）扛不住，就对过量请求排队或直接回 429。\n\n监控把这条线画得很清楚。全集群 Pod LIST 每秒 20.8 次，给定基线约每秒 0.3 次；429 约每秒 37 次；etcd 请求 p99 约 34 ms，存储不慢，慢的是请求太多。审计里匹配到 6,114 条带 node-telemetry 名字的记录。时间线也接得上：14:49 提交，15:01 延迟告警，15:08 调用开始失败。\n\nDNS 是怎么被卷进来的？本案给定 15:06 有一个 CoreDNS 副本重建。新副本启动时要先向 API Server 列出 Service 和 EndpointSlice，这一步撞上了拥塞，日志里全是未同步告警和列举失败。CoreDNS 的 kubernetes 插件没同步完，就会对还没同步的记录回 SERVFAIL。业务 20 次请求里 10 次打印 000，独立的 DNS 查询有两次 SERVFAIL，一个出问题的 API 客户端就这样变成了大面积的业务报错。要留意的是 000 只说明没拿到状态码，没标明死在哪一段，这 10 次不能全算到解析头上。\n\n处置先冻结配置同步，再用应急身份删掉 DaemonSet。复验时 Pod LIST 回到每秒 0.3 次，429 为 0，etcd p99 为 19 ms，四次 DNS 查询都是 NOERROR，业务 20 次全是 200。",
+    "prevention": "节点级组件上线前，按节点数、读取频率和对象量估一下它给 API 带来多少负载，能用 watch、本地缓存和更窄的过滤范围，就别做全量 LIST。分阶段发布时一起盯请求速率、延迟和拒绝。应急身份和 APF 分类提前配好、演练过，看清实际命中的是哪个 FlowSchema 和优先级。",
+    "boundary": "高频 Pod LIST、CoreDNS 冷启动和应急身份配置都是本案的教学设定，原复盘没有披露具体的 API 操作、DNS 组件、APF 分类和缓存位置。",
+    "note": "LIST 的实际成本还跟读取范围、缓存、分页和版本有关。收到 429 分不出是排队后被拒还是直接被拒，也看不出哪些客户端挤在同一个队列。一次 etcd 读数正常，更早或局部的存储问题也还可能有，要和同期历史比。审计命令只筛了起点，没限定结束时间和集群范围，也没按 auditID 合并阶段；本案另外给定了两份教学日志的截止时刻、预筛范围和每个请求一条的去重假设，所以 6,114 除以 300 秒并不等于全集群的 LIST 速率。真实采集要先对齐时间窗、请求范围和重复阶段，再查认证身份和来源地址，userAgent 只用来缩小范围。提交什么时候真正生效，要看部署记录。kubernetes 插件没同步完不代表所有 DNS 副本都会失效；CoreDNS 副本资源和完整日志没看到，它自身的毛病没有完全排除。出现 5xx 也只说明收到了服务端错误，回它的可能是中间代理；要继续缩小，得有同一客户端、同一时段的分段耗时、退出码和日志。checkout 要真查，看实际部署时刻、请求停在哪一段和对应日志；部署时间能和受影响的请求对上、应用证据也指向版本回归时，再评估回滚。复验时 CoreDNS 的 ATTEMPT 没变，截取范围内也没有日志行，看不出它之后会不会再出错。配置仓库里的回滚提交在集群里生效没有，要看部署回执。应急入口还是进不去时，可以照原复盘评估 API 入口限流或扩容，扩容有没有用看请求负载、拒绝数和延迟。要核实现场原因，先补齐同一窗口的审计、部署记录和客户端请求证据。"
   },
   "lab": {
-    "requires": "一个可丢弃的 Kubernetes 集群（kind 即可），以及有集群管理员权限的 kubectl。开始前用 kubectl config current-context 确认目标。全部命令都是只读的，不制造请求压力，也不循环执行 LIST。这个实验只搭好观察入口，不复现过载。",
+    "requires": "一个可丢弃的 Kubernetes 集群（kind 即可），以及有集群管理员权限的 kubectl。开始前先跑 kubectl config current-context，看清楚目标。全部命令都是只读的，不制造请求压力，也不循环执行 LIST。这个实验只搭好观察入口，不复现过载。",
     "commands": [
       "kubectl config current-context && kubectl get nodes -o wide",
       "kubectl get flowschemas",

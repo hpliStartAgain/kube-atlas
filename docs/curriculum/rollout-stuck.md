@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-15:02 发布流水线把 shop 命名空间的 web 从 1.7.4 更新到 1.8.0。流水线一直等在 rollout status，15:12 报 progress deadline exceeded。线上 4 个副本都在服务，响应正常，返回的版本仍是 1.7.4。web 期望 4 个副本，滚动参数为 maxSurge 25%、maxUnavailable 0，配置来自 ConfigMap web-config，以卷的方式挂载到容器的 /etc/web。
+15:02 发布流水线把 shop 命名空间的 web 从 1.7.4 更新到 1.8.0。流水线一直等在 rollout status，15:12 报 progress deadline exceeded。线上 4 个副本都在服务，响应正常，返回的版本还是 1.7.4。web 期望 4 个副本，滚动参数为 maxSurge 25%、maxUnavailable 0，配置来自 ConfigMap web-config，以卷的方式挂载到容器的 /etc/web。
 
 影响：16:00 要上线的冬季促销页依赖 1.8.0，现在访问返回 404。同一条流水线上的其他发布都在排队。
 
 <details>
 <summary>看案情提要</summary>
 
-15:02 起 web 发布到 1.8.0，十分钟后报进度超时，线上 4 个副本仍在跑 1.7.4。
+15:02 起 web 发布到 1.8.0，十分钟后报进度超时，线上 4 个副本还在跑 1.7.4。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl rollout status deployment/web -n shop --timeout=10s
 <details>
 <summary>看检查线索</summary>
 
-读进度行与最后的状态，区分命令的等待时限和 Deployment 自己的进度期限。发布完成描述的是部署状态，业务响应与实际版本还需单独检查。进度超时也不表示已经自动回滚。
+看进度行和最后一行。progress deadline 是 Deployment 自己的进度期限，跟命令的 --timeout 不是一回事；超时了也不会自动回滚。
 
 </details>
 
@@ -53,7 +53,7 @@ kubectl get rs -n shop -l app=web
 <details>
 <summary>看检查线索</summary>
 
-用 NAME 和 AGE 辨认各 ReplicaSet，再比较 DESIRED、CURRENT、READY，区分期望、已建与就绪的副本数。按当前期望副本数换算滚动参数，maxSurge 向上取整，maxUnavailable 向下取整。表中没有镜像版本，若要确定哪组属于目标发布，还需核对模板。
+按 NAME 和 AGE 分清新旧两个 ReplicaSet，再比 DESIRED、CURRENT、READY。按 4 个副本换算滚动参数：maxSurge 向上取整，maxUnavailable 向下取整。
 
 </details>
 
@@ -77,7 +77,7 @@ kubectl get deployment web -n shop -o jsonpath='{range .status.conditions[*]}{.t
 <details>
 <summary>看检查线索</summary>
 
-把每行的条件类型、布尔值和 reason 连起来读：Available 描述可用副本条件，Progressing 描述发布进展。可用副本满足条件不代表本次业务请求成功，进展条件也不能代替新旧 ReplicaSet 的副本检查。
+每行是条件类型、真假和 reason。Available 说的是可用副本够不够，Progressing 说的是发布有没有在推进。
 
 </details>
 
@@ -100,7 +100,7 @@ kubectl describe pod web-7f9b6c4d8-qx5lt -n shop | sed -n '/^Events:/,$p'
 <details>
 <summary>看检查线索</summary>
 
-沿 Age、Reason 和 Message 区分调度、拉取、创建、启动与探针检查，并留意重复次数。若有 Unhealthy，读清探针类型及失败文本。这个事件片段不能完整证明重启历史，确认是否反复退出还需容器状态和终止记录。
+按 Age 和 Reason 区分调度、拉取、创建、启动和探针检查，留意 Unhealthy 的重复次数和失败文本。
 
 </details>
 
@@ -129,7 +129,7 @@ kubectl logs -n shop web-7f9b6c4d8-qx5lt --tail=3
 <details>
 <summary>看检查线索</summary>
 
-沿 level、msg 及出现的 err、path、reason 等字段，分清应用记录了什么动作和错误。涉及文件时，另查配置键与实际挂载路径是否对应。--tail=3 只有末尾三行，不能代替完整启动日志。
+看 msg、err 和 path：应用在读哪个文件、为什么失败、报的是不是未就绪。只取了末尾三行。
 
 </details>
 
@@ -178,7 +178,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://shop.atlas.example/promo/winter
 <details>
 <summary>看检查线索</summary>
 
-第一条请求返回促销页状态码，第二条请求读取首页的 x-version 响应头，两次观察要分开记录。它们可能落到不同副本，一组结果不能说明所有副本版本一致，也不能把首页版本直接归给前一次促销请求。
+第一行是促销页的状态码，第二行是首页响应头里的版本。两次请求可能落到不同副本，分开记。
 
 </details>
 
@@ -258,50 +258,52 @@ kubectl -n shop patch deployment web --type=json -p '[{"op":"remove","path":"/sp
 
 ### 判断说明
 
-- 集群资源不足，新副本无法调度（不成立）：新副本已经调度到 node-c 并启动，事件里没有 FailedScheduling。新副本停在 Pending、调度事件提示资源不足时，才查集群容量。
-- 新镜像启动后反复崩溃（不成立）：当前事件显示容器启动和持续的 readiness 失败，应用日志直接指向配置加载，现有证据不支持把反复崩溃作为本案原因。事件只截取了一段，没有 Back-off 或 Killing 不能证明从未退出。要确认或排除重启，需对照同一 Pod UID 下的 restartCount、lastState.terminated 和运行时启动终止记录，再读上一实例日志。
+- 集群资源不足，新副本无法调度（不成立）：新版本迟迟上不来，可能是没地方放新副本。可新副本已经调度到 node-c 并启动，事件里没有 FailedScheduling。
+- 新镜像启动后反复崩溃（不成立）：新镜像一启动就崩，也是卡发布的常见原因。可事件里是容器启动后持续的就绪失败，日志里是应用每 5 秒重试一次配置加载，撑不起反复崩溃这个说法。
 - 新版本缺少配置键，就绪检查不通过（成立）：新副本的日志反复报找不到 /etc/web/features.yaml，ConfigMap 里也没有这个键，应用在配置加载成功前让就绪检查返回 503。maxUnavailable 为 0，新副本不就绪，旧副本就一个也不缩，发布停在第一步。
-- maxUnavailable 为 0 让新旧副本互相等待（不成立）：maxSurge 换算后是 1，新副本已经建出来了，只要它就绪，控制器就会缩掉一个旧副本接着推进。真正挡住发布的是新副本不就绪。新 ReplicaSet 一个副本都没建出来，比如资源配额挡住了多出的副本时，才是这两个参数互相卡住。
+- maxUnavailable 为 0 让新旧副本互相等待（不成立）：maxUnavailable 设成 0，看着像新旧副本会互相等。可 maxSurge 换算后是 1，新副本已经建出来了，只要它就绪，控制器就会缩掉一个旧副本接着推进，挡住发布的是新副本不就绪。
 
 ### 处置说明
 
-- 补齐配置键后继续滚动（有效）：补齐缺的配置后，新副本能通过就绪检查，控制器按原策略逐个替换旧副本，全程不减少可用副本。改完复查发布状态、新旧 ReplicaSet 的副本数、促销页和线上版本。配置一时定不下来时，用 kubectl rollout undo 回到 1.7.4 同样安全，等配置备好再重新发布。
-- 重新触发一次滚动（不采用）：只会再生成一个模板相同、照样缺配置的 ReplicaSet，新副本还是不就绪。模板本身正确，只是需要让 Pod 重新读取已经更新的外部配置或证书时，才用它。
-- 放开 maxUnavailable 到 100%（不采用）：控制器会马上缩掉所有旧副本，新副本又都不就绪，Service 一个端点都不剩，线上从正常变成不可用。能接受短暂停服、需要尽快完成替换，并且新版本已经确认能就绪时，才这样放开。
-- 去掉新版本的就绪检查（不采用）：新副本会立刻被当成就绪并接收流量，但它没加载功能配置，错误会直接暴露给用户，发布也会把有缺陷的版本推完。去掉就绪检查，只适合检查本身写错、应用其实已经能服务的情况。
+- 补齐配置键后继续滚动（有效）：补齐缺的配置后，新副本能通过就绪检查，控制器按原策略逐个替换旧副本，全程不少一个可用副本。改完看发布状态、新旧 ReplicaSet 的副本数、促销页和线上版本。配置一时定不下来，用 kubectl rollout undo 回到 1.7.4 同样安全。
+- 重新触发一次滚动（不采用）：卡住了就再触发一次滚动，碰碰运气。可这只会再生成一个模板相同、照样缺配置的 ReplicaSet，新副本还是不就绪。
+- 放开 maxUnavailable 到 100%（不采用）：既然 maxUnavailable 0 不让缩，放开它，发布就能往下走。可控制器会马上缩掉所有旧副本，新副本又都不就绪，Service 一个端点都不剩，线上从正常变成不可用。
+- 去掉新版本的就绪检查（不采用）：就绪检查拦着，去掉它，新副本立刻就算就绪。可它没加载功能配置，错误会直接甩给用户，发布也会把有缺陷的版本一路推完。
 
 ### 证据解释
 
-**查看发布进度**：读进度行与最后的状态，区分命令的等待时限和 Deployment 自己的进度期限。发布完成描述的是部署状态，业务响应与实际版本还需单独检查。进度超时也不表示已经自动回滚。
+**查看发布进度**：看进度行和最后一行。progress deadline 是 Deployment 自己的进度期限，跟命令的 --timeout 不是一回事；超时了也不会自动回滚。
 
-**对比新旧 ReplicaSet**：用 NAME 和 AGE 辨认各 ReplicaSet，再比较 DESIRED、CURRENT、READY，区分期望、已建与就绪的副本数。按当前期望副本数换算滚动参数，maxSurge 向上取整，maxUnavailable 向下取整。表中没有镜像版本，若要确定哪组属于目标发布，还需核对模板。
+**对比新旧 ReplicaSet**：按 NAME 和 AGE 分清新旧两个 ReplicaSet，再比 DESIRED、CURRENT、READY。按 4 个副本换算滚动参数：maxSurge 向上取整，maxUnavailable 向下取整。
 
-**查看 Deployment 的状态条件**：把每行的条件类型、布尔值和 reason 连起来读：Available 描述可用副本条件，Progressing 描述发布进展。可用副本满足条件不代表本次业务请求成功，进展条件也不能代替新旧 ReplicaSet 的副本检查。
+**查看 Deployment 的状态条件**：每行是条件类型、真假和 reason。Available 说的是可用副本够不够，Progressing 说的是发布有没有在推进。
 
-**查看新副本的事件**：沿 Age、Reason 和 Message 区分调度、拉取、创建、启动与探针检查，并留意重复次数。若有 Unhealthy，读清探针类型及失败文本。这个事件片段不能完整证明重启历史，确认是否反复退出还需容器状态和终止记录。
+**查看新副本的事件**：按 Age 和 Reason 区分调度、拉取、创建、启动和探针检查，留意 Unhealthy 的重复次数和失败文本。
 
-**查看新副本的日志**：沿 level、msg 及出现的 err、path、reason 等字段，分清应用记录了什么动作和错误。涉及文件时，另查配置键与实际挂载路径是否对应。--tail=3 只有末尾三行，不能代替完整启动日志。
+**查看新副本的日志**：看 msg、err 和 path：应用在读哪个文件、为什么失败、报的是不是未就绪。只取了末尾三行。
 
 **查看 ConfigMap 中有哪些键**：输出是 web-config 里所有键的名字。按本案的挂载方式，每个键会在 /etc/web 下成为一个同名文件。拿这张列表和应用要读的文件对照。
 
-**检查促销页与线上版本**：第一条请求返回促销页状态码，第二条请求读取首页的 x-version 响应头，两次观察要分开记录。它们可能落到不同副本，一组结果不能说明所有副本版本一致，也不能把首页版本直接归给前一次促销请求。
+**检查促销页与线上版本**：第一行是促销页的状态码，第二行是首页响应头里的版本。两次请求可能落到不同副本，分开记。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：web 1.8.0 新增了对 /etc/web/features.yaml 的依赖，同批发布的 ConfigMap 变更却没有合入（演练设定），web-config 缺少 features.yaml 这个键。新副本找不到配置，就绪检查一直返回 503。滚动参数 maxUnavailable 为 0，新副本不就绪时控制器不缩旧副本，发布停在第一步，600 秒后报 ProgressDeadlineExceeded。
+**原因**：web 1.8.0 新增了对 /etc/web/features.yaml 的依赖，同批的 ConfigMap 变更却没合入（演练设定），web-config 里少了 features.yaml 这个键。新副本读不到配置，就绪检查一直回 503。滚动参数 maxUnavailable 为 0，新副本不就绪，控制器就不缩旧副本，发布停在第一步，600 秒后报 ProgressDeadlineExceeded。
 
-**机制**：Deployment 控制器按 maxSurge 和 maxUnavailable 算出每一步能多建、能缩减几个副本，新副本就绪后才继续替换。就绪检查失败不会重启容器，只是让 Pod 进不了 Service 的端点。progressDeadlineSeconds 到期后，控制器把 Progressing 条件置为 False，但不会自动回滚。
+**机制**：Deployment 控制器按 maxSurge 和 maxUnavailable 算出每一步能多建几个、能缩几个副本，新副本就绪了才接着往下换。就绪检查失败不会重启容器，只是让 Pod 进不了 Service 的端点。progressDeadlineSeconds 到期，控制器把 Progressing 条件置为 False，但不会自动回滚。
 
-回头看证据。发布只更新了 1 个新副本，之后再无进展，超过默认 600 秒的进度期限。4 个副本下 maxSurge 25% 向上取整为 1，maxUnavailable 0 就是一个都不能少：先多建 1 个新副本，等它就绪再缩 1 个旧副本。新 ReplicaSet 有 1 个副本但 READY 为 0，旧 ReplicaSet 4 个全部就绪，一个也没缩。Available=True 说明仍满足可用副本条件，Progressing=False 说明发布进度异常，业务功能要另看请求结果。新副本已有调度与启动记录，就绪检查在 18 分钟里记录了 214 次失败，返回 503。这个事件片段没有给出完整退出历史，不能由此断定没有重启。日志显示 1.8.0 要读 /etc/web/features.yaml，文件不存在，应用日志给出的重试间隔为 5 秒，配置加载前报告未就绪。这描述了应用重试，是否另有进程退出，需要以同一 Pod UID、容器实例的 restartCount、lastState.terminated 和运行时记录确认或排除。web-config 里只有 app.yaml 和 log.yaml 两个键，缺的正是 1.8.0 发布说明新增的 features.yaml。促销页 404，线上版本仍是 1.7.4。
+按这次的参数算，4 个副本下 maxSurge 25% 向上取整是 1，maxUnavailable 0 就是一个都不能少：先多建 1 个新副本，等它就绪，再缩 1 个旧副本。15:02 发布开始，新 ReplicaSet web-7f9b6c4d8 建出了 1 个副本。可它启动后要读 /etc/web/features.yaml，文件不存在，日志里每 5 秒重试一次。配置加载前它一直报未就绪，就绪检查 18 分钟里失败了 214 次，回的都是 503。web-config 里只有 app.yaml 和 log.yaml，缺的正是 1.8.0 发布说明新增的 features.yaml。新副本 READY 为 0，旧 ReplicaSet web-6d5f8c7b9 的 4 个副本就一个也不缩，发布卡在第一步，15:12 超过默认 600 秒的进度期限。
 
-修复后的复验分两层。状态层：web-config 补上了 features.yaml，新副本日志显示配置加载成功并报告就绪，重建的新副本事件片段展示了启动记录，就绪情况还要与副本状态一起看。新 ReplicaSet 4 个全部就绪，旧的缩到 0，发布显示完成。业务层：促销页返回 200，线上版本为 1.8.0。
+所以状态看起来是矛盾的：Available=True，因为 4 个旧副本还在扛，线上照常服务；Progressing=False，因为发布不动了。促销页依赖 1.8.0，访问 /promo/winter 是 404，线上返回的版本还是 1.7.4。好在 maxUnavailable 是 0，卡住的这段时间老页面照常能用。
 
-**预防**：应用配置和镜像版本放在同一次发布里提交、评审。发布前校验 ConfigMap 是否包含新版本要求的键。流水线遇到 ProgressDeadlineExceeded 时告警，并附上新副本的就绪失败原因。
+处置给 web-config 补上 features.yaml，删掉卡住的新副本，让它重建时挂上完整配置。新副本日志显示配置加载成功并报告就绪，控制器接着把滚动走完：新 ReplicaSet 4 个全部就绪，旧的缩到 0，发布显示完成，促销页返回 200，线上版本变成 1.8.0。
 
-**边界与反例**：新副本 Pending 时，先查调度。新副本 CrashLoopBackOff 时，先查进程为什么退出。新副本已就绪而发布仍不推进时，检查 Deployment 是否处于暂停状态（spec.paused）。ConfigMap 通过 subPath 挂载时，更新不会传到已经运行的容器，必须重建 Pod。
+**预防**：应用配置和镜像版本放在同一次发布里提交、评审。发布前检查 ConfigMap 里有没有新版本要求的键。流水线遇到 ProgressDeadlineExceeded 时告警，附上新副本的就绪失败原因。
+
+**边界与反例**：新副本已经就绪而发布仍不推进时，看看 Deployment 是不是处于暂停状态（spec.paused）。
 
 </details>
 
@@ -342,7 +344,7 @@ kubectl rollout status deployment/web -n shop --timeout=10s
 deployment "web" successfully rolled out
 ```
 
-读进度行与最后的状态，区分命令的等待时限和 Deployment 自己的进度期限。发布完成描述的是部署状态，业务响应与实际版本还需单独检查。进度超时也不表示已经自动回滚。
+看进度行和最后一行。progress deadline 是 Deployment 自己的进度期限，跟命令的 --timeout 不是一回事；超时了也不会自动回滚。
 
 </details>
 
@@ -361,7 +363,7 @@ web-6d5f8c7b9    0         0         0       12d
 web-7f9b6c4d8    4         4         4       24m
 ```
 
-用 NAME 和 AGE 辨认各 ReplicaSet，再比较 DESIRED、CURRENT、READY，区分期望、已建与就绪的副本数。按当前期望副本数换算滚动参数，maxSurge 向上取整，maxUnavailable 向下取整。表中没有镜像版本，若要确定哪组属于目标发布，还需核对模板。
+按 NAME 和 AGE 分清新旧两个 ReplicaSet，再比 DESIRED、CURRENT、READY。按 4 个副本换算滚动参数：maxSurge 向上取整，maxUnavailable 向下取整。
 
 </details>
 
@@ -379,7 +381,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://shop.atlas.example/promo/winter
 x-version: 1.8.0
 ```
 
-第一条请求返回促销页状态码，第二条请求读取首页的 x-version 响应头，两次观察要分开记录。它们可能落到不同副本，一组结果不能说明所有副本版本一致，也不能把首页版本直接归给前一次促销请求。
+第一行是促销页的状态码，第二行是首页响应头里的版本。两次请求可能落到不同副本，分开记。
 
 </details>
 
@@ -402,7 +404,7 @@ Available=True MinimumReplicasAvailable
 Progressing=True NewReplicaSetAvailable
 ```
 
-把每行的条件类型、布尔值和 reason 连起来读：Available 描述可用副本条件，Progressing 描述发布进展。可用副本满足条件不代表本次业务请求成功，进展条件也不能代替新旧 ReplicaSet 的副本检查。
+每行是条件类型、真假和 reason。Available 说的是可用副本够不够，Progressing 说的是发布有没有在推进。
 
 </details>
 
@@ -433,7 +435,7 @@ Events:
   Normal  Started    6m    kubelet            Started container: web
 ```
 
-沿 Age、Reason 和 Message 区分调度、拉取、创建、启动与探针检查，并留意重复次数。若有 Unhealthy，读清探针类型及失败文本。这个事件片段不能完整证明重启历史，确认是否反复退出还需容器状态和终止记录。
+按 Age 和 Reason 区分调度、拉取、创建、启动和探针检查，留意 Unhealthy 的重复次数和失败文本。
 
 </details>
 
@@ -460,7 +462,7 @@ level=info msg="feature flags loaded" path=/etc/web/features.yaml count=12
 level=info msg="ready" version=1.8.0
 ```
 
-沿 level、msg 及出现的 err、path、reason 等字段，分清应用记录了什么动作和错误。涉及文件时，另查配置键与实际挂载路径是否对应。--tail=3 只有末尾三行，不能代替完整启动日志。
+看 msg、err 和 path：应用在读哪个文件、为什么失败、报的是不是未就绪。只取了末尾三行。
 
 </details>
 
@@ -487,6 +489,13 @@ kubectl get configmap web-config -n shop -o json | jq '.data | keys'
 
 </details>
 
+<details>
+<summary>补充说明</summary>
+
+这次的事件片段没有完整的退出历史，没看到 Back-off 或 Killing，容器也可能退出过；要确认或排除重启，对照同一 Pod UID 下的 restartCount、lastState.terminated 和运行时的启动终止记录，再读上一个实例的日志。Available 和 Progressing 只描述部署状态，业务功能要另看请求结果。修复后重建的新副本事件片段只展示了启动记录，就绪情况要和副本状态一起看。新副本停在 Pending、调度事件提示资源不足时，才查集群容量。新 ReplicaSet 一个副本都建不出来，比如资源配额挡住了多出来的那个，才是 maxSurge 和 maxUnavailable 互相卡住。rollout restart 适合模板没问题、只需要让 Pod 重新读取已更新的外部配置或证书的情况。能接受短暂停服、新版本也确认能就绪时，才放开 maxUnavailable。去掉就绪检查，只适合检查本身写错、应用其实已经能服务的情况。新副本 CrashLoopBackOff 时，先查进程为什么退出。ConfigMap 通过 subPath 挂载时，更新不会传到已经运行的容器，必须重建 Pod。
+
+</details>
+
 ## 改变一个条件
 
 <details>
@@ -510,7 +519,7 @@ kubectl get configmap web-config -n shop -o json | jq '.data | keys'
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要 kind 或任意一次性测试集群，能拉取 busybox:1.36.1。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。需要身份核对、资源限额和回执恢复时，改用课程仓库里的 labs/kubernetes/rollout-lab.py。
+需要 kind 或任意一次性测试集群，能拉取 busybox:1.36.1。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。需要身份校验、资源限额和回执恢复时，改用课程仓库里的 labs/kubernetes/rollout-lab.py。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -571,9 +580,9 @@ kubectl -n "$NS" rollout undo deployment/web && kubectl -n "$NS" rollout status 
 <details>
 <summary>继续读相关主题</summary>
 
-- [发布进度和业务响应，分别看](rollout.md)
-- [一个 ready 文件，三处状态](probes.md)
-- [ReplicaSet 怎样处理副本变化](controllers.md)
+- [请求一直成功，发布却卡住了](rollout.md)
+- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
+- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
 - [发布 3.8.0 后，订单服务一直在重启](probe-loop.md)
 
 </details>

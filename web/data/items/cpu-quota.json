@@ -1,0 +1,143 @@
+{
+  "deep": [
+    {
+      "body": "cpu.max 的 quota/period 限的是一个周期里累计花掉的 CPU 时间。写 max 只表示这一层不设上限，祖先组可能更紧。v1 用两个 cfs 文件，写 -1 同样只取消本层配额。\n\n权重管的是抢的时候怎么分。v1 的 cpu.shares 和 v2 的 cpu.weight 取值范围、映射方式都不一样，shares=1024 不能照抄成 weight=1024。权重调得再高，也不会让已经设好的周期预算变多。\n\n想看内核怎么做，可以拿着受限组的 cpu.stat 去读 Linux v5.14 的 throttle_cfs_rq()。先找哪一段把时间花光的队列从可调度层级里摘掉，再找它靠哪个带宽周期恢复。主机明明有空闲 CPU，任务却还被节流，原因就在这条路径上。反过来，任务本身没多少活要跑，用量自然就低，这时别急着说配额没生效。",
+      "note": "2026-12-14 另一个 cgroup v1 容器样本是 quota=-1、shares=1024，说明加进资源组不等于有了硬上限。这两个值来自容器配置对照，不是第一步识别路径时读到的。",
+      "title": "配额花完了，空闲 CPU 也补不上"
+    },
+    {
+      "body": "设想 4 个线程能同时在 4 核上跑，100 ms 的总预算大约 25 ms 墙钟就用光了。这是理想推演，实际还要看 CPU 亲和性、工作间隙、组层级和调度实现。quota 不直接限线程数，能并发跑也不等于能一直跑。\n\n节流时间可能把好几个运行队列的等待都算进去，不能一概当成墙钟减 CPU 时间。业务请求慢，可能主要卡在锁、I/O、GC 或上游，看到节流不等于找到了主要延迟。\n\n线上要判断配额和业务表现的关系，就把组配额、祖先限制、cpu.stat 增量、可运行负载和请求延迟放在同一段时间里采，再做一个限定资源和时长的单变量对照。",
+      "note": "完整脚本还记了循环计数 iterations，当作同程序同条件下完成了多少工作的代理。解释器和任务启动都有开销，脱离这些条件比 iterations 没有意义。",
+      "title": "线程能一起跑，预算还是整组共用"
+    }
+  ],
+  "group": "kernel",
+  "id": "cpu-quota",
+  "lab": {
+    "cleanup": "回放不写资源配置。真跑时，固定脚本先看每个组的 cgroup.procs 已经空了，再删自己建的层级。组里还有任务、或者宿主压力不正常，就停下留着失败记录，别去挪别人的 PID。",
+    "commands": [
+      "python3 - <<'PY'\nimport json\nfrom pathlib import Path\na=json.loads(Path(\"labs/linux/measurements.json\").read_text())[\"topics\"][\"cgroup-v2\"][\"observations\"]\nfor x in a:\n print(x[\"cpuMax\"],x[\"workload\"][\"userSeconds\"],x[\"statDelta\"][\"nr_throttled\"],x[\"statDelta\"][\"throttled_usec\"])\nPY",
+      "python3 labs/linux/linux-lab.py"
+    ],
+    "expect": "公开回放的三组节流增量依次是 0、21、0，默认脚本只预览计划。真跑时每组 2 秒，总上限 180 秒，读数会随环境浮动。",
+    "requires": "在项目根目录用 Python 3 只读回放完整的三组数据。要在真机复现，先读一遍 Linux 实验包，再找一台独立、用完可丢的 Linux 按预检执行。别直接改正在用的 cgroup。"
+  },
+  "minutes": 35,
+  "nodes": [
+    "可运行任务",
+    "周期预算",
+    "CPU 执行",
+    "节流等待",
+    "统计采样"
+  ],
+  "order": 5,
+  "question": "每 100 ms 给 20 ms CPU 时间，两个线程同时跑，这 20 ms 怎么花？",
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "父组的预算仍然在卡这个叶组",
+      "叶组设成 max 后就不受祖先带宽限制",
+      "父组的计数只反映同级其他任务被限流"
+    ],
+    "prompt": "叶组 cpu.max=max 100000，父组 cpu.max=20000 100000。父组下只有这个叶组在持续跑，同期父组 Δnr_throttled=18。能得出哪个判断？",
+    "reason": "max 只取消了叶组这一层的配额，祖先的预算照样生效。父组下只有这一个叶组在跑，父组的节流增量就是它撞上了祖先的限制。\n\n以为设了 max 就彻底放开，是最常见的误会。同级负载这个可能，题目已经排除了。至于这些节流是不是业务延迟的主因，没有同期请求时序和对照，还下不了结论。"
+  },
+  "related": [
+    "memory-oom",
+    "pids-limit",
+    "pid-proc"
+  ],
+  "revision": 1,
+  "scene": "cpu",
+  "source": {
+    "factDate": "2026-12-15",
+    "kind": "现场实测",
+    "links": [
+      {
+        "title": "cgroup v2 CPU 控制器",
+        "url": "https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu"
+      },
+      {
+        "title": "CFS 带宽控制",
+        "url": "https://docs.kernel.org/scheduler/sched-bwc.html"
+      },
+      {
+        "title": "Linux v5.14 throttle_cfs_rq",
+        "url": "https://github.com/torvalds/linux/blob/v5.14/kernel/sched/fair.c#L4799"
+      }
+    ],
+    "note": "v2 单线程基线、受限与恢复三组对照采自 2026-12-15，完整版本见实测环境。宿主 PID 与 Namespace inode 以相等关系公开，数值保留，组与变量由 linux-lab.py 创建。\n\nv1 计时、配置与容器配额对照来自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。进程、路径及 Namespace 标识使用中性名称或相等关系。v2 路径格式、权重竞争与多线程时间线另作教学示例或原理推演。",
+    "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3"
+  },
+  "steps": [
+    {
+      "command": "cat /proc/self/cgroup\nfindmnt -t cgroup,cgroup2",
+      "evidence": "v1 为 2026-12-14 / cgroup v1 实录，v2 行展示路径格式；目录仍需结合挂载定位。",
+      "explain": "v1 把配额和周期分成 cpu.cfs_quota_us、cpu.cfs_period_us 两个文件，v2 合进一个 cpu.max。\n\n/proc 里看到的路径还要结合挂载根和 cgroup Namespace 才能找到真实目录，别直接拼到 /sys/fs/cgroup 后面就去读。",
+      "focus": 4,
+      "note": "路径是教学名称。v1 那行来自 2026-12-14 的 cgroup v1 实录，v2 那行只是展示路径格式。",
+      "output": "旧 v1：2:cpu,cpuacct:/atlas-demo\n新 v2：0::/atlas-demo\nv1：cpu.cfs_quota_us / cpu.cfs_period_us\nv2：cpu.max",
+      "title": "先看是 v1 还是 v2，进程到底在哪个组",
+      "why": "v1 和 v2 的控制文件、时间单位都不一样，先弄清读的是哪套、进程实际挂在哪个目录。"
+    },
+    {
+      "command": "python3 -c \"print(20000/100000)\"\n# 历史组：cat cpu.cfs_quota_us cpu.cfs_period_us cpu.stat",
+      "evidence": "2026-12-14，Linux 4.9 的配额计算与计时记录。",
+      "explain": "20000/100000 是 0.2，意思是这组任务每个周期一共能花 0.2 核的 CPU 时间。它不规定线程只能跑在哪颗 CPU 上。\n\n旧样本跑了 5.05s 墙钟，CPU 只用了 cpu_user=1.03s、cpu_sys=0.01s，51 个周期全被节流。大约五分之一的时间在跑，其余时间在等下一个周期。",
+      "focus": 1,
+      "note": "墙钟、进程 CPU 时间和组节流统计各有各的采样边界，数值大致对得上，但别写成严格的加减等式。",
+      "output": "0.2\n历史：wall=5.05s cpu_user=1.03s cpu_sys=0.01s\nnr_periods=51 nr_throttled=51\nthrottled_time=4024684812 ns",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "每个线程各有 20 ms，约 20 ms 墙钟后用完",
+          "整组共用 100 ms，什么时候用完看权重",
+          "整组共用 20 ms，约 10 ms 墙钟后用完"
+        ],
+        "prompt": "v2 设了 cpu.max=20000 100000，两个线程一直有活干，能同时占 2 核。不管祖先限制、调度开销和时间片，只算预算，会怎样？",
+        "reason": "20000 是整组在每个 100000 微秒周期里共用的 20 ms。两个线程一起花，理想情况下大约 10 ms 墙钟就花完了。\n\n按每个线程 20 ms 算，是把配额算了两遍。100 ms 是周期长度，不是预算；weight 决定抢的时候谁多谁少，也不会把硬预算变多。真实的耗尽和恢复还受运行队列、时间片和祖先组影响，这个理想值别当成实测的尾延迟。"
+      },
+      "title": "20 ms 一个周期，折合多少核",
+      "why": "把周期预算换算成核数，再对着墙钟和 CPU 时间看，后面的节流统计才读得懂。"
+    },
+    {
+      "command": "# 固定脚本建立独立叶组并从组外采样\n(c / \"cpu.max\").write_text(\"100000 100000\")\n# 同一段 2 秒单线程计算",
+      "evidence": "2026-12-15，独立 v2 叶组的 1 核基线，从组外采样。",
+      "explain": "2 秒左右的循环，userSeconds=2.016603，一次节流都没有。用户态时间比 2 秒还多一点，是因为它从解释器启动就开始算，墙钟是从循环开始才算。",
+      "focus": 2,
+      "note": "命令取自 linux-lab.py。c 是脚本建好的独立叶组，采样进程在组外。",
+      "output": "wallSeconds≈2.000\nuserSeconds=2.016603\nΔnr_periods=21\nΔnr_throttled=0\nΔthrottled_usec=0",
+      "title": "先跑一遍 1 核基线",
+      "why": "受限之前，先用同一个程序、同样时长跑出基线，不然分不清是负载变了还是配额在起作用。"
+    },
+    {
+      "command": "(c / \"cpu.max\").write_text(\"20000 100000\")\n# 同一计算前后读取 cpu.stat",
+      "evidence": "同日另一叶组使用 0.2 核配额，记录相同计算前后的增量。",
+      "explain": "墙钟还是 2 秒左右，userSeconds 掉到约 0.426671。21 个周期里有 21 次节流，Δthrottled_usec=1632851，配额实打实地卡住了这段计算。\n\n线上看节流，nr_throttled 除以 nr_periods 是被节流的周期占比，不是慢请求的占比。",
+      "focus": 3,
+      "note": "v2 的 throttled_usec 单位是微秒，v1 的 throttled_time 是纳秒，数字一样也不能直接比。",
+      "output": "wallSeconds≈2.000\nuserSeconds≈0.426671\nΔnr_periods=21\nΔnr_throttled=21\nΔthrottled_usec=1632851",
+      "title": "把预算压到 0.2 核",
+      "why": "写进新配额，再读同一段计算前后的 cpu.stat 增量，看这次负载是不是真撞上了节流。"
+    },
+    {
+      "command": "(c / \"cpu.max\").write_text(\"100000 100000\")\n# 新叶组再跑相同 2 秒计算",
+      "evidence": "同日恢复组与清理采样，父组始终保留 1 核限制。",
+      "explain": "回到 1 核，userSeconds=2.018397，节流增量是 0。三个样本用的都是独立叶组，父组一直限在 1 核，所以放开叶组并没有把保护全拆掉。所有样本的 emptyAfter 都是 true。\n\n这三组只跑了单线程。权重竞争、多线程的尾延迟、真实业务请求都没测，别据此说 P99 好了。",
+      "focus": 4,
+      "output": "userSeconds=2.018397\nΔnr_periods=20\nΔnr_throttled=0\nΔthrottled_usec=0\nemptyAfter=true（全部样本）",
+      "title": "把预算放回去，再跑一次",
+      "why": "新建一个叶组跑同一段计算，看预算放回来以后 CPU 时间和节流计数是不是也跟着回来。"
+    }
+  ],
+  "summary": "同一段计算先在 1 核下跑，再压到 0.2 核，最后放回来。每次都看 CPU 时间和节流增量怎么变，顺便分清 v1、v2 的单位。",
+  "tags": [
+    "cpu.max",
+    "cpu.stat",
+    "CFS",
+    "quota",
+    "shares",
+    "weight"
+  ],
+  "title": "机器明明有空闲 CPU，任务却在等配额"
+}

@@ -260,8 +260,8 @@ lab.py: cleanup() → get namespace --ignore-not-found
 ## 关联阅读
 
 - [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md)
-- [沿 Service 查一次连接失败](service-path.md)
-- [ReplicaSet 怎样处理副本变化](controllers.md)
+- [Pod 都好好的，经 Service 就是连不上](service-path.md)
+- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
 
 ---
 

@@ -1,20 +1,20 @@
 <a id="管理面与下游"></a>
 
-# 管理界面的状态，去下游再核对
+# 管理界面说 Unavailable，下游集群未必出事
 
-先识别管理代理与下游直连入口，再分别检查 API、工作负载和业务请求。Helm release、agent 与隧道放在各自层面读取，按实际证据判断影响范围。
+先认清手里的 context 走的是管理代理还是下游直连，再从直连入口读 API、看工作负载、发一次业务请求。Helm release、agent 和隧道各属一层，放到最后分开读。
 
 ## 本课问题
 
-管理界面显示 Unavailable，怎样直接核对目标集群与应用此刻的状态？
+管理界面显示 Unavailable。目标集群和上面的应用此刻到底怎样，怎么绕开管理面直接看？
 
 [动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/management-plane) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
 <a id="步骤-1区分管理面与下游上下文"></a>
 
-## 步骤 1：先确认上下文指向哪条访问路径
+## 步骤 1：先看清 context 走的是哪条路
 
-读取已有 context 与当前选择，核对入口是管理代理还是下游直连，确定后续读取属于哪个集群与身份。
+读一下已有的 context 和当前选的是哪个，弄清入口是管理代理还是下游直连，后面的读取属于哪个集群、用的谁的身份。
 
 ### 操作
 
@@ -30,21 +30,28 @@ kubectl config current-context
 （教学推演样例：列出管理面上下文与下游直连上下文，当前上下文以实际为准）
 ```
 
-context 的名字只是标签，还需在授权范围内确认它所用的入口与凭据。管理代理 context 与下游直连 context 可能访问同一个集群，却依赖不同通道，不能按名字认定已绕过管理面。
+context 的名字只是个标签，它到底走哪个入口、用哪份凭据，要在授权范围内另外看。管理代理 context 和下游直连 context 可能连的是同一个集群，但走的通道不一样，光看名字说明不了已经绕开了管理面。
 
-Rancher、Helm、GitOps 是不同的管理工具或控制层，经 API 等方式施加期望。下游集群有自己的 API Server、etcd、控制器与 kubelet。Rancher 场景可事先准备合适的 kubeconfig 或 ACE（Authorized Cluster Endpoint），是否真正直连、当前是否有权限要分别确认，不展示凭据内容。
+Rancher、Helm、GitOps 是不同的管理工具或控制层，通过 API 等方式往下游施加期望。下游集群有自己的 API Server、etcd、控制器和 kubelet。Rancher 场景可以提前备好合适的 kubeconfig 或 ACE（Authorized Cluster Endpoint），是不是真的直连、眼下有没有权限，要分开看，凭据内容不展示。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+输出为教学推演，列的是管理面和下游直连两类 context，当前 context 以实际为准。
 
 </details>
 
 <a id="步骤-2直连下游验证-api-与节点"></a>
 
-## 步骤 2：从已确认的直连入口读下游
+## 步骤 2：从直连入口读下游
 
-确认 downstream 是获授权的直连入口后，分别读 readyz、Node 状态和 Pod 列表。先保存采样结果，再与管理界面比较。
+先看清 downstream 确实是获授权的直连入口，再分别读 readyz、Node 状态和 Pod 列表。先把采样结果存下来，再去和管理界面比。
 
 ### 先预测
 
-只发生 Rancher server 不可用，下游控制面、节点与应用没有其他故障，业务请求不经过管理面。在这个模型中，已有工作负载会怎样？
+只是 Rancher server 挂了，下游控制面、节点和应用都没别的问题，业务请求也不经过管理面。这时候已经在跑的工作负载会怎样？
 
 1. 下游工作负载立即停止
 2. 所有下游 Pod 都被驱逐
@@ -68,15 +75,15 @@ nodes Ready
 非 Running Pod 列表为空（教学推演样例）
 ```
 
-教学输出中，目标 API Server 的 readyz 通过，节点 Ready，非 Running Pod 的筛选结果为空。这些只覆盖相应采样与字段：Running 不等于 Ready，筛选还会遗漏 Running 中的容器重启或未就绪，Completed 等非 Running 也未必是异常。
+教学输出里，目标 API Server 的 readyz 通过，节点 Ready，筛出来的非 Running Pod 是空的。这几项只覆盖各自的采样和字段。Running 不等于 Ready，这个筛选也漏掉了 Running 里容器在重启或未就绪的情况，Completed 这类非 Running 也不一定是异常。
 
-继续按目标工作负载查看条件、事件、重启和端点，再发业务请求，判断被测路径的影响。管理查询失败时，仍需沿直连路径取得这组下游证据。
+接着看目标工作负载的条件、事件、重启和端点，再发业务请求，判断被测的这条路有没有受影响。管理查询失败了，这组下游证据照样要从直连路径拿。
 
 答案：第 4 项。
 
-这里限定下游没有独立故障，其控制器与 kubelet 可继续处理本地期望。Rancher 不可用会影响依赖它的 UI、provisioning、升级或集中管理，但不会仅凭管理面离线就停止已有进程。
+题目限定了下游没有自己的故障，它的控制器和 kubelet 照常处理本地的期望。Rancher 挂了，依赖它的 UI、provisioning、升级和集中管理会受影响，但已经在跑的进程不会因为管理面离线就停下。
 
-驱逐要查下游自己的控制器、节点或 kubelet 事件。权限拒绝查具体身份，写入限制查 API/etcd 状态，不能由管理界面状态代替这些证据。实际环境中，继续用直连对象状态与业务请求核对下游是否存在独立故障。
+管理面不是下游的控制面，它停了，下游的控制器照样干活。驱逐要去查下游自己的控制器、节点或 kubelet 事件，权限被拒查具体身份，写入受限查 API/etcd 状态，这些都不能拿管理界面的状态顶替。在真实环境里，还是要用直连读到的对象状态和业务请求，看下游是不是另有故障。
 
 </details>
 
@@ -84,7 +91,7 @@ nodes Ready
 
 ## 步骤 3：从下游客户端发一次业务请求
 
-在已有状态之外，使用本课客户端访问目标 Service，确认本次请求是否取得预期正文。先按 lab 准备该组独占对象。
+光看状态还不够，用本课的客户端打一次目标 Service，看这次请求能不能拿到预期的正文。先按 lab 把这组独占对象建好。
 
 ### 操作
 
@@ -100,17 +107,24 @@ atlas-web
 （教学推演样例；需先按 lab 创建后端与客户端）
 ```
 
-这次教学请求返回 atlas-web，表示模型中这条集群内访问路径成功。API 就绪、工作负载状态和一次业务响应各提供一层证据，不是一个结论的重复证明。
+这次教学请求返回 atlas-web，模型里这条集群内的访问路径是通的。API 就绪、工作负载状态和一次业务响应各管一层，不是把同一个结论证了三遍。
 
-把三者按同一时间窗口核对，可判断所测目标与路径的情况。若外部入口或其他业务也在报错，再按对应路径核对。管理通道与业务可能同时有问题，各自需要继续定位。
+三者放在同一个时间窗口里对，就能判断所测目标和路径的情况。外部入口或别的业务也在报错的话，再按各自的路径去查。管理通道和业务可能同时出问题，那就各查各的。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+输出为教学推演，要先按 lab 建好后端和客户端。
 
 </details>
 
 <a id="步骤-4核对-helm-release-状态"></a>
 
-## 步骤 4：单独读取 Helm 的 release 记录
+## 步骤 4：Helm 的 release 记录单独读
 
-先确认 Helm 所用上下文、命名空间与 release。history 和 ./chart 的 dry-run 是独立示例，不属于 lab 创建裸 Pod 后必然存在的对象。
+先看清 Helm 用的是哪个上下文、命名空间和 release。history 和 ./chart 的 dry-run 是独立的示例，lab 建完裸 Pod 以后不会自动有这些对象。
 
 ### 操作
 
@@ -127,17 +141,24 @@ helm upgrade atlas-web ./chart -n atlas-mgmt --dry-run
 （教学推演样例：release 状态 deployed/failed；dry-run 渲染清单不应用）
 ```
 
-Helm 3 默认把 release 元数据存成其命名空间内的 Secret，名称按命名空间作用域。升级可结合旧清单、线上实际状态与新清单，采用相应三方合并处理，而不是简单把整个线上对象覆盖。
+Helm 3 默认把 release 元数据存成所在命名空间里的 Secret，名字按命名空间划分。升级时会拿旧清单、线上实际状态和新清单做三方合并，并不是把线上对象整个覆盖掉。
 
-release=failed 只说明 Helm 操作未成功，工作负载可能仍运行或部分更新，要继续读实际对象。--dry-run 渲染而不应用，但渲染内容仍可能包含敏感清单，需受控处理。没有相应 release 或合法 ./chart 时，应记录该观察不适用，不临时创建或修改它们。
+release=failed 只说明这次 Helm 操作没成功，工作负载可能还在跑，或者只更新了一部分，要接着读实际对象。--dry-run 只渲染不应用，但渲染出来的东西可能含敏感清单，要受控处理。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+输出为教学推演，release 状态是 deployed 或 failed，dry-run 只渲染清单。没有对应的 release 或合法的 ./chart 时，记一句这项观察不适用，不要临时去建或改。
 
 </details>
 
 <a id="步骤-5定位管理通道agent-与隧道"></a>
 
-## 步骤 5：再查 agent 与管理侧连接记录
+## 步骤 5：再查 agent 和管理侧的连接记录
 
-用同一目标与时间窗口读取下游 agent 状态及日志，核对查询通道。cattle-system 不存在时记录该分支不适用。
+用同一个目标、同一个时间窗口，去读下游 agent 的状态和日志，看查询通道怎么样了。没有 cattle-system 的话，记下这一支不适用。
 
 ### 操作
 
@@ -153,11 +174,18 @@ kubectl --context=<downstream> -n cattle-system logs deploy/cattle-cluster-agent
 （教学推演样例：cattle-cluster-agent Running 或异常；日志含隧道连接错误）
 ```
 
-Rancher 架构中的管理侧 cluster controller 与下游 cattle-cluster-agent 参与资源观察和管理通道。agent 主动建立连接，具体隧道、认证与重连状态需要对应日志，Running 本身不能证明通道正常。
+Rancher 架构里，管理侧的 cluster controller 和下游的 cattle-cluster-agent 一起负责资源观察和管理通道。连接是 agent 主动建的，隧道、认证和重连的情况都要看对应日志，agent 是 Running 说明不了通道正常。
 
-Rancher 的下游通信文档还描述了一条备用路径。在文档所述的 RKE2 或 K3s 部署中，cluster agent 不可用时，节点上的 rancher-system-agent 可以向 cluster controller 建立隧道。要判断眼前这次请求走了哪条路，得看对应时段的连接日志。
+Rancher 的下游通信文档里还写了一条备用路径。在文档说的 RKE2 或 K3s 部署里，cluster agent 不可用时，节点上的 rancher-system-agent 可以向 cluster controller 建隧道。眼前这次请求走的是哪条，得看那个时段的连接日志。
 
-agent、隧道或 Rancher server 的错误可以作为管理查询失败的调查方向，但仍应与直连下游结果对照，不因怀疑管理面就重启无证据异常的业务。
+agent、隧道或 Rancher server 报错，可以当作管理查询失败的调查方向，但还是要和直连下游的结果对照。只是怀疑管理面，就别去重启没有异常证据的业务。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+输出为教学推演，cattle-cluster-agent 可能是 Running 或异常，日志里带隧道连接错误。
 
 </details>
 
@@ -168,27 +196,27 @@ agent、隧道或 Rancher server 的错误可以作为管理查询失败的调�
 
 <a id="单集群边界与管理面分层"></a>
 
-### 下游本地控制与管理通道，分别依赖什么
+### 下游自己的控制和管理通道，各靠什么
 
-下游 Kubernetes 的 API Server、etcd、控制器、调度器与 kubelet 承担写入、调谐、调度和运行。Rancher、Helm、GitOps 等工具或系统向它施加期望，但不同管理产品的身份与依赖不能混称为同一套服务。
+下游 Kubernetes 的 API Server、etcd、控制器、调度器和 kubelet 负责写入、调谐、调度和运行。Rancher、Helm、GitOps 这些工具或系统往下游施加期望，但不同管理产品的身份和依赖各不相同，不能混成一套服务来说。
 
-在业务路径不经管理面、下游自身无其他故障的模型中，管理面失败影响相关管理操作，本地进程与调谐仍可继续。实际应用也可能依赖集中身份、配置或外部管理服务，是否受影响要沿具体路径发请求验证。
+业务路径不经过管理面、下游本身也没别的故障时，管理面失败只影响相关的管理操作，本地进程和调谐照常。实际的应用也可能依赖集中身份、配置或外部管理服务，受没受影响要沿具体路径发请求去验。
 
-先核对 Rancher 版本和下游集群的管理方式。正常情况下，cattle-cluster-agent 主动向管理侧的 cluster controller 打开隧道。若要查备用路径，先确认该部署支持 rancher-system-agent 接管连接，再把节点端的建连、重试时间与管理侧日志放在一起看。只看进程是否存活，分不清请求经过哪条通道。
+先看 Rancher 版本和下游集群是怎么被管的。正常情况下，cattle-cluster-agent 主动向管理侧的 cluster controller 打开隧道。要查备用路径，先确认这个部署支持 rancher-system-agent 接管连接，再把节点端的建连、重试时间和管理侧日志放在一起看。只看进程活没活着，分不清请求走了哪条通道。
 
-预先准备获授权的 kubeconfig 或 ACE，可在管理面有问题时提供独立访问选择。仍需确认 endpoint 确实直连、凭据当前可用和身份范围，不输出凭据内容。先查上下文与真实请求，不凭管理 UI 就判定所有工作负载状态。
+提前备好获授权的 kubeconfig 或 ACE，管理面出问题时就多一条独立的访问路。用之前还要看 endpoint 是不是真的直连、凭据眼下能不能用、身份能管到哪，凭据内容不输出。先查上下文和真实请求，不要凭管理 UI 就给所有工作负载下结论。
 
 <a id="helm-release-机制与影响证明顺序"></a>
 
-### release 修订与业务状态，不共用一个结论
+### release 修订和业务状态，各下各的结论
 
-Helm 3 的默认 Secret 存储保存 release 元数据，release 名以命名空间为范围。升级三方合并参考旧清单、线上状态与新清单。遇到线上漂移时，按对象类型与实际合并结果核对哪些字段被保留。
+Helm 3 默认用 Secret 存 release 元数据，release 名在命名空间内唯一。升级时的三方合并参考旧清单、线上状态和新清单。线上有漂移时，按对象类型和实际合并结果去看哪些字段保留了下来。
 
-history 读取修订，rollback 指向历史修订，upgrade --dry-run 渲染不应用。failed 可能留下部分更新或仍运行的旧对象，读 release 状态后，还要对照 API 对象、事件与业务请求。不能删除 release Secret 来处理等待，这会损失历史与回滚信息。
+history 读修订，rollback 指向某个历史修订，upgrade --dry-run 只渲染不应用。failed 可能留下一部分更新，或者旧对象还在跑，所以读完 release 状态，还要对照 API 对象、事件和业务请求。别为了解开等待去删 release Secret，那会把历史和回滚信息一起丢掉。
 
-从直连 API、节点、目标工作负载与请求取得证据，再将它们与管理通道、Rancher server、Helm 记录按时间对应。两条调查可以分别进行，业务成功不能代替管理通道健康，管理通道失败也不能代替业务影响证据。
+直连 API、节点、目标工作负载和业务请求拿到的证据，再和管理通道、Rancher server、Helm 记录按时间对齐。两条线可以分头查，业务成功，管理通道不一定健康；管理通道失败，业务也不一定受了影响。
 
-管理面和下游直连可能使用不同权限。把入口、身份、目标、时间和读数一同记录，后续即可按相同条件复查。
+管理面和下游直连用的权限可能不一样。把入口、身份、目标、时间和读数一起记下来，以后就能按同样的条件复查。
 
 </details>
 
@@ -199,12 +227,12 @@ history 读取修订，rollback 指向历史修订，upgrade --dry-run 渲染不
 
 | 对象 | 观察线索 |
 | --- | --- |
-| 管理面 | 查询实际经过哪个代理 |
+| 管理面 | 这次查询实际经过哪个代理 |
 | cluster agent 与隧道 | 连接方向和重连时刻是什么 |
-| 下游 API Server | 直连使用哪个 endpoint |
-| 下游控制器 | 哪个控制器处理期望 |
+| 下游 API Server | 直连用的是哪个 endpoint |
+| 下游控制器 | 哪个控制器在处理期望 |
 | 工作负载 Pod | 运行和就绪分别看哪里 |
-| 业务请求 | 正文是否来自目标后端 |
+| 业务请求 | 正文是不是来自目标后端 |
 
 </details>
 
@@ -212,7 +240,7 @@ history 读取修订，rollback 指向历史修订，upgrade --dry-run 渲染不
 
 换一个场景，再用刚才的机制判断一次。
 
-Rancher UI 显示 Unavailable，同一时段直连下游 readyz 通过，目标业务请求也成功。先按哪个方向继续？
+Rancher UI 显示 Unavailable，同一时段从直连入口读下游，readyz 通过，目标业务请求也成功。接下来先往哪个方向查？
 
 1. 立即重启全部下游工作负载
 2. 认定下游宕机，开始灾备切换
@@ -224,9 +252,9 @@ Rancher UI 显示 Unavailable，同一时段直连下游 readyz 通过，目标�
 
 答案：第 3 项。
 
-当前直连与业务证据支持先查管理查询通道，核对 cattle-cluster-agent、隧道与 Rancher server。它们解释了两条路径表现不同的可能性，尚需日志定位具体原因。
+直连和业务两边的证据都指向管理查询通道，先看 cattle-cluster-agent、隧道和 Rancher server。两条路径表现不一样，多半是这一段的原因，具体是什么还要看日志。
 
-这些证据没有支持重启全部业务、灾备切换或升级下游。若 agent 记录正常，再查管理侧 controller 与 server，若后续业务证据出现异常，也要按新的时间与路径调查实际影响。
+UI 上的 Unavailable 说的是管理通道，手上的直连证据并不支持去动下游。agent 记录要是正常，再去查管理侧的 controller 和 server。后面业务证据要是出了异常，也要按新的时间和路径去查实际影响。
 
 </details>
 
@@ -235,22 +263,22 @@ Rancher UI 显示 Unavailable，同一时段直连下游 readyz 通过，目标�
 <details>
 <summary>展开四种组合与验证方法（教学推演）</summary>
 
-管理查询和业务请求，各自得到了什么？
+管理查询和业务请求，各自拿到了什么？
 
-模型固定获授权的下游直连 API 可用、节点健康，业务请求不经过管理面。管理通道与应用异常可独立变化，只比较同一窗口。
+获授权的下游直连 API 可用、节点健康，业务请求不经过管理面。管理通道和应用异常可以各自变化，只在同一个窗口里比。
 
 | 组别 | 管理查询通道 | 下游业务请求 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 查询正常 | 返回预期正文 | 管理查询与业务请求都成功 | 管理查询与目标业务请求各自成功，按所测路径和窗口记录即可。 | 核对管理记录、直连对象和业务响应的时间及目标集群。 |
-| B | 查询正常 | 未返回预期正文 | 管理查询成功，业务请求失败 | 管理能读到集群，并不排除应用或数据面问题。 | 对照同一时段的应用事件、端点条件与失败响应，继续查实际业务路径。 |
-| C | 查询失败 | 返回预期正文 | 管理查询失败，业务正文正常 | 管理通道受阻时，模型中的下游业务仍可独立响应。 | 先保留直连与正文，再按同一时段的管理侧和 agent 日志核对通道。 |
-| D | 查询失败 | 未返回预期正文 | 管理与业务请求都失败 | 两项失败可同时出现，时间相近也不能单独证明管理故障导致业务失败。 | 分别读取下游应用、端点与管理通道记录，比较各自开始失败的时间。 |
+| A | 查询正常 | 返回预期正文 | 管理查询与业务请求都成功 | 管理查询和目标业务请求都通了，按所测的路径和窗口记下来就行。 | 对一下管理记录、直连对象和业务响应的时间，以及是不是同一个目标集群。 |
+| B | 查询正常 | 未返回预期正文 | 管理查询成功，业务请求失败 | 管理面能读到集群，不代表应用和数据面没问题。 | 把同一时段的应用事件、端点条件和失败响应放在一起，接着查实际的业务路径。 |
+| C | 查询失败 | 返回预期正文 | 管理查询失败，业务正文正常 | 管理通道断了，模型里的下游业务照样能自己响应。 | 先把直连结果和正文留好，再拿同一时段的管理侧和 agent 日志去查通道。 |
+| D | 查询失败 | 未返回预期正文 | 管理与业务请求都失败 | 两边可能同时出问题，时间挨得近，也证明不了是管理故障拖垮了业务。 | 下游应用、端点和管理通道的记录分开读，比一比各自从什么时候开始失败。 |
 
 </details>
 
 ## 独立复现与预检
 
-只在可丢弃测试集群使用获授权的 kubectl 身份，先确认当前上下文确为本课目标下游直连入口。可创建独占 Namespace atlas-mgmt 与其中后端、客户端 Pod 和 Service。Helm、Rancher 为可选观察，没有相应组件或 release 时记录不适用。已有同名对象不属于本课、镜像不可用、直连 readyz 失败，或 65 秒未 Ready 时停止，确认归属后清理。
+只在可丢弃的测试集群里，用获授权的 kubectl 身份操作，先确认当前上下文确实是本课目标下游的直连入口。可以建独占 Namespace atlas-mgmt，以及里面的后端、客户端 Pod 和 Service。Helm、Rancher 是可选观察，没有对应组件或 release 时记为不适用。碰到这几种情况就先停下：已有同名对象不归本课，镜像拉不到，直连 readyz 失败，或者 65 秒还没 Ready。弄清归属以后再清理。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -301,12 +329,12 @@ helm list -n atlas-mgmt
 kubectl -n cattle-system get pods
 ```
 
-预期与验证：分别记录所访问 API 的 readyz、节点与目标 Pod 条件，以及本课 Service 的正文。非 Running 筛选不能替代 Ready、重启和事件检查。Helm 与 cattle-system 按实际存在情况记录，lab 不创建 Helm release，也不制造管理面中断，因此不证明真实故障期间所有业务无影响。只创建本课测试对象，不重启既有工作负载或修改管理面。
+预期与验证：把所访问 API 的 readyz、节点和目标 Pod 的条件、本课 Service 的正文分别记下来。非 Running 的筛选代替不了 Ready、重启和事件检查。Helm 和 cattle-system 有什么记什么。lab 不建 Helm release，也不制造管理面中断。真实故障时业务会不会受影响，它回答不了。只建本课的测试对象，不重启已有的工作负载，也不改管理面。
 
 
 ## 清理
 
-核对 atlas-mgmt 归属后，执行 kubectl delete namespace atlas-mgmt --wait=true，再执行 kubectl get namespace atlas-mgmt --ignore-not-found，确认没有输出。只删除本课 Namespace，不修改 Rancher、Helm release 或 cattle-system。
+看清 atlas-mgmt 的归属后，执行 kubectl delete namespace atlas-mgmt --wait=true，再执行 kubectl get namespace atlas-mgmt --ignore-not-found，应当没有输出。只删本课的 Namespace，不改 Rancher、Helm release 或 cattle-system。
 
 ## 关联实测
 
@@ -332,13 +360,13 @@ kubectl -n cattle-system get pods
 
 ## 关联课程与演练
 
-- [维护前，逐项查版本、健康和预算](cluster-ops.md)
-- [沿 Service 查一次连接失败](service-path.md)
-- [换个身份创建 Pod](api-admission.md)
-- [发布进度和业务响应，分别看](rollout.md)
-- [WATCH 断了，旧版本还能接着用吗？](etcd-watch.md)
+- [动手维护之前，哪些读数让你停下来？](cluster-ops.md)
+- [Pod 都好好的，经 Service 就是连不上](service-path.md)
+- [两次都是 Forbidden，拦下请求的是同一层吗？](api-admission.md)
+- [请求一直成功，发布却卡住了](rollout.md)
+- [断线回来，拿旧的 resourceVersion 还接得上吗？](etcd-watch.md)
 
-上一篇：[维护前，逐项查版本、健康和预算](cluster-ops.md) · 下一篇：[多个服务同时报错，值班的 kubectl 也开始超时](api-storm.md)
+上一篇：[动手维护之前，哪些读数让你停下来？](cluster-ops.md) · 下一篇：[多个服务同时报错，值班的 kubectl 也开始超时](api-storm.md)
 
 ---
 

@@ -1,0 +1,187 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "emptyDir",
+          "同一 PVC"
+        ],
+        "label": "卷类型"
+      },
+      {
+        "choices": [
+          "只重建容器",
+          "换成新 Pod UID"
+        ],
+        "label": "生命周期事件"
+      }
+    ],
+    "cells": [
+      {
+        "check": "对照 Pod UID、容器 ID、卷名和实际挂载，再把文件内容读回来。",
+        "signal": "还能读到原 Pod 卷里的文件",
+        "why": "容器实例换了，Pod UID 没变，同一个 emptyDir 不会因为业务容器崩溃重建而被重新初始化。"
+      },
+      {
+        "check": "比较前后的 Pod UID 和 emptyDir 来源，弄清读的是新卷还是原 Pod 的卷。",
+        "signal": "新的 emptyDir 里没有原文件",
+        "why": "新 Pod UID 开启了一个新的临时卷生命周期。就算节点相同、目录名也像，旧的 emptyDir 也不保证数据还在。"
+      },
+      {
+        "check": "对同一个 PVC、PV 和挂载来源，再比较文件内容和容器实例。",
+        "signal": "还能读到原 PVC 后端的文件",
+        "why": "容器重建没动那个一直绑着的外部卷。数据还是要实际读回来，光凭容器在跑判断不了文件在不在。"
+      },
+      {
+        "check": "看新 Pod 的 claimName、PV 身份和实际读写结果，只看 Running 不够。",
+        "signal": "新 Pod 读到同一个后端的文件",
+        "why": "这里 PVC、PV 和后端数据都没换，重新挂载也成功了。文件能留下，靠的是卷的生命周期，跟前后路径名一样没关系。"
+      }
+    ],
+    "cues": [
+      "这个路径的初始内容在哪",
+      "写入实际改了哪个对象",
+      "挂载盖住了哪个路径",
+      "前后用的后端是不是同一个",
+      "这次替换换掉了哪种身份"
+    ],
+    "fixed": "标记文件已经写进卷并读回，挂载路径不变，替换后没有初始化复制，应用也没再写。同一个 PVC 一直绑着同一个 PV，后端数据保留，挂载成功。",
+    "question": "只换容器，或者换成新 Pod，原来的文件还在哪儿？"
+  },
+  "deep": [
+    {
+      "body": "Linux 进程沿着挂载树解析路径。bind mount 把已有的目录或文件放到另一个挂载点上显示，mount namespace 决定能看到哪些挂载，OverlayFS 给根层一个合并视图，卷还可以盖住其中的子路径。排查时把 source、mountPath、subPath 和实际的 mountinfo 一起看。\n\nunlink 文件、卸载挂载、删容器快照、删远端卷，动的是四个不同的对象。来源目录还在、容器路径里却看不到，可能只是没挂上，或者挂失败了。",
+      "title": "路径查找碰到挂载点时"
+    },
+    {
+      "body": "本课把「容器重启」限定为同一个 Pod UID 下业务容器实例的替换，把「Pod 替换」限定为出现了新的 UID。Kubernetes v1.34 的卷文档说，emptyDir 在容器崩溃后保留，Pod 生命周期结束后不保证还在。\n\nPVC 表达的是对持久卷的请求，数据还受 PV 回收策略和后端的保留、快照、备份影响。emptyDir.medium=Memory 用的是内存型文件系统，写进去的东西占对应的内存，分析 OOM 时别因为它叫「卷」就把它漏了。",
+      "title": "先用身份说清是哪一种「重启」"
+    }
+  ],
+  "group": "runtime",
+  "id": "volume-mount",
+  "lab": {
+    "cleanup": "只读查询不用回收，离线阅读也不会建 PVC。另外搭临时存储实验时，先按精确身份结束自己的 Pod，再看卸载和 PV 回收策略。备份和后端归属没弄清之前，别删 PVC、PV 或来源目录。",
+    "commands": [
+      "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml",
+      "# 已获准的自有容器内：cat /proc/self/mountinfo",
+      "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml"
+    ],
+    "expect": "把要查的路径一个个归到根层或者具体的卷上，再结合 Pod UID、容器 ID 和卷类型说清保存范围。能不能持久留下，还要联系后端条件和实际读写结果。",
+    "requires": "本课的文件和生命周期场景都是教学推演，没有真做容器重建、Pod 替换或 PVC 实验。可以离线读自己脱过敏的 Pod YAML，也可以在获准的教学 Pod 里只读 mountinfo。只查自己的对象，缺权限、卷归属或后端保留信息时就停。"
+  },
+  "minutes": 27,
+  "nodes": [
+    "镜像",
+    "可写层",
+    "挂载点",
+    "卷",
+    "Pod"
+  ],
+  "order": 11,
+  "question": "文件留不留得下，取决于它写在了哪儿，还是取决于这次换掉的是什么？",
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "镜像 tag、应用版本和启动参数",
+      "节点空闲磁盘、inode 和目录权限",
+      "CPU limit、重启间隔和探针参数",
+      "Pod UID、卷类型和实际挂载来源"
+    ],
+    "prompt": "应用容器 ID 变了，/data 里的文件也没了。先查哪组信息，能分清是容器重建还是 Pod 替换造成的？",
+    "reason": "先用新旧 Pod UID 判断是哪种替换，再用卷类型和实际挂载确定文件落在哪个对象上。\n\n文件没了，很多人第一反应是磁盘满了或者权限不对，可那查的是写入失败。镜像和启动参数解释的是初始内容为什么变了。这题要先弄清身份和保存范围。"
+  },
+  "related": [
+    "image-snapshot",
+    "pvc-csi",
+    "mount-propagation",
+    "mount-fail"
+  ],
+  "revision": 1,
+  "scene": "storage",
+  "source": {
+    "kind": "教学推演",
+    "links": [
+      {
+        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/volumes.md",
+        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/volumes.md"
+      },
+      {
+        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/persistent-volumes.md",
+        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/persistent-volumes.md"
+      },
+      {
+        "title": "opencontainers/runtime-spec v1.2.1: config.md",
+        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config.md"
+      },
+      {
+        "title": "containerd/containerd v1.7.29: docs/content-flow.md",
+        "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/docs/content-flow.md"
+      }
+    ],
+    "note": "机制依据 Kubernetes release-1.34 的卷和持久卷文档，以及 OCI、containerd 固定版本解释。文件覆盖、容器重建、Pod 替换、bind 与 PVC 都是教学对照，没有执行持久性实验。"
+  },
+  "steps": [
+    {
+      "command": "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml\n# 读取同一容器内 /proc/self/mountinfo",
+      "explain": "镜像里本来有 /data/default.txt，运行配置把一个 emptyDir 挂到了 /data，容器里一开始看到的是空目录。路径查找一进挂载点，就改看卷里的内容，镜像里的文件用不着先删。\n\n查的时候，先读 volumeMounts 的 name、mountPath、readOnly、subPath，再去 volumes 里找对应的类型。mountinfo 能看到当前的挂载点和文件系统来源，光翻镜像层列表，判断不了 /data 实际落在哪儿。",
+      "focus": 2,
+      "output": "教学推演：镜像原含 /data/default.txt；运行配置将 emptyDir 挂到 /data，容器内最初看到空目录。",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "可写层已经把镜像里的原文件删了",
+          "挂载以后这个路径改为显示卷的内容",
+          "kubelet 把镜像里的原文件搬到了卷里"
+        ],
+        "prompt": "镜像里有 /data/default.txt，给 /data 挂上一个空卷以后，容器里看不到这个文件了。为什么？",
+        "reason": "挂载改的是路径解析，原文件还好好地待在镜像下层。\n\n「被删了」是把它和 OverlayFS 的 whiteout 混了，那才是删除的语义。kubelet 也不会因为挂了卷，就自动把镜像里随便哪个目录拷进 emptyDir。真需要拷，得专门安排一个初始化动作。"
+      },
+      "title": "先看 /data 实际挂的是什么",
+      "why": "把 Pod 配置和容器里的 mountinfo 对照，弄清这个路径此刻指向哪个存储对象。"
+    },
+    {
+      "command": "# 仅在自有可丢弃实验中记录两个路径\n# /tmp/root-marker：未挂卷的根层路径\n# /data/volume-marker：emptyDir 挂载内路径",
+      "explain": "/tmp/root-marker 写进了容器的 active snapshot，/data/volume-marker 写进了 Pod 卷。两个文件名字差不多，归属和寿命完全不一样。\n\n重建容器一般会换一个新的可写层，所以在 Kubernetes 里，别指望写进根层的文件能一直留着。卷把数据和单个容器实例分开了，但能不能跨 Pod 留下来，还要看卷的类型。readOnlyRootFilesystem 只管根文件系统，不会顺手把所有 volumeMounts 都变成只读。",
+      "focus": 1,
+      "note": "场景是教学推演。",
+      "output": "教学推演：本次写入分别进入容器 active snapshot 与 Pod 卷；两个文件名相近，所有者和生命周期不同。",
+      "title": "两次写入，各归谁",
+      "why": "根层路径和挂载里的路径各留一个标记，再看它们分别属于哪个对象。"
+    },
+    {
+      "command": "# 阅读替换前后 Pod UID、容器 ID、restartCount 与文件检查结果\nkubectl -n \"$NS\" get pod \"$OWN_POD\" -o json",
+      "explain": "Pod UID 一样，容器 ID 变了。根层的 marker 不再保证还在，同一个 emptyDir 里的 volume-marker 还在。\n\n普通的应用崩溃，kubelet 会重建业务容器，不会连 Pod 卷一起重建。Pod UID 也变了的话，那就是换了一个 Pod，两件事别都叫「重启」。前后对文件时，还要看挂载路径变没变。",
+      "focus": 4,
+      "output": "教学推演：Pod UID 相同，容器 ID 改变；根层 marker 不再保证存在；同一 emptyDir 的 volume-marker 仍在。",
+      "title": "Pod UID 没变，只换了容器",
+      "why": "这一步只比较同一个 Pod 里业务容器实例换掉的情况，先把范围圈清楚。"
+    },
+    {
+      "command": "# 阅读新旧 Pod 的 UID、volumes 与 PVC claimName\n# 不在真实集群中为本课删除 Pod",
+      "explain": "新 Pod 拿到新的 UID，新的 emptyDir 一开始是空的。新 Pod 引用的如果还是那个一直绑定着的 PVC，数据可以接着在，前提是卷还在、也挂成功了。\n\nemptyDir 跟着 Pod 的生命周期走，新 Pod 就算还在同一个节点，也别指望按旧目录名找回来。PVC 的数据能留多久，还要看声明和后端存储的生命周期、访问模式、拓扑和回收策略。新 Pod Running 了，不代表里面的数据验过了。",
+      "focus": 3,
+      "output": "教学推演：新 Pod UID；新 emptyDir 初始为空。新 Pod 引用仍绑定的同一 PVC 时，数据可继续存在，前提是卷仍在且挂载成功。",
+      "title": "换成了一个新 Pod UID",
+      "why": "把新旧 UID、emptyDir 和 PVC 的引用放在一起读，看这次还是不是用的原来的存储。"
+    },
+    {
+      "command": "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml\nkubectl get pv \"$OWN_PV\" -o yaml\n# 只读检查 reclaimPolicy、claimRef 与挂载事件",
+      "explain": "存储释放以后怎么回收，Retain 和 Delete 的意思不一样。卸载容器的 bind mount，本身不会删它的来源目录。\n\nbind 是挂载手段，不管数据保存策略。hostPath 用的是节点上的来源，带着节点依赖和权限风险；PVC 由控制面和 CSI 这些组件管。想验保存范围，先查归属、备份、回收策略和读写证据，别拿删声明或删后端目录来做实验。",
+      "focus": 3,
+      "output": "教学推演：Retain 与 Delete 对释放后的回收有不同含义；卸载容器 bind mount 本身不删除其来源目录。",
+      "title": "卸载和后端回收，分开查",
+      "why": "进程结束了，接着看卷和来源目录归谁管，别把一次卸载当成数据删除。"
+    }
+  ],
+  "summary": "先看同一个路径实际挂的是什么，再对照容器 ID、Pod UID 和卷归谁，判断一个文件能活多久。",
+  "tags": [
+    "mount",
+    "bind",
+    "emptyDir",
+    "PVC",
+    "rootfs",
+    "生命周期"
+  ],
+  "title": "容器重启以后，/data 里的文件有时还在、有时没了"
+}

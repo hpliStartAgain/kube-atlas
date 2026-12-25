@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+const simulations = new Map();
+export function registerSimulation(itemId, engine, scenario) {
+  simulations.set(itemId, {engine, scenario});
+}
+export function simulationFor(itemId) { return simulations.get(itemId); }
 export const FORMAT = 'kube-atlas';
 export const VERSION = 1;
 export const LIMITS = Object.freeze({
@@ -30,11 +35,13 @@ export function emptyArchive() {
     lastRoute: '#/case/service-selector',
   };
 }
+let idSequence=0;
+export function randomId(){
+ return globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${(++idSequence).toString(36)}`;
+}
 export function newAttempt(item) {
-  const random =
-    globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   return {
-    id: `a-${random}`,
+    id: `a-${randomId()}`,
     itemId: item.id,
     revision: item.revision,
     createdAt: new Date().toISOString(),
@@ -54,6 +61,7 @@ export function probeCommand(probe, state = {}) {
 // Rendering and persistence share one grammar. Only store a destination that exists.
 export function canonicalRoute(raw, catalog, observations) {
   if (!text(raw, 180)) return null;
+  if (raw === '#/' || raw === '#') return '#/';
   const route = raw.replace(/\/+$/, '');
   if (/^#\/(courses|cases|records|labs)$/.test(route)) return route;
   const exercise = /^#\/(case|learn)\/([a-z0-9-]+)$/.exec(route);
@@ -75,6 +83,7 @@ export function canCompare(item, s) {
 }
 export function initialState(item) {
   return {
+    world: null, evidence: [], conclusion: '', resolved: false, lastChange: 0, rechecked: false, history: [],
     step: 0,
     executed: [],
     predictions: {},
@@ -103,10 +112,16 @@ export function initialState(item) {
     section: 'experiment',
   };
 }
+const defaultModelValidator=(_,values)=>plain(values)&&Object.keys(values).length===0;
+const replayCache = new WeakMap(),recentStates=new Map();
+function remember(attempt,value){replayCache.set(attempt,value);recentStates.delete(attempt);recentStates.set(attempt,true);if(recentStates.size>4){const oldest=recentStates.keys().next().value;recentStates.delete(oldest);replayCache.delete(oldest)}}
+export function cachedReplay(attempt,item,validator){validator??=defaultModelValidator;const c=replayCache.get(attempt);return c&&c.item===item&&c.validator===validator?c.state:replay(attempt,item,validator)}
+function copyState(state){return Object.fromEntries(Object.entries(state).map(([key,value])=>[key,key==='world'?structuredClone(value):Array.isArray(value)?[...value]:plain(value)?{...value}:value]))}
 export function replay(
   attempt,
   item,
-  validateModelValues = (_, values) => plain(values) && Object.keys(values).length === 0
+  validateModelValues = defaultModelValidator,
+  resume = null
 ) {
   assert(
     keys(attempt, ['id', 'itemId', 'revision', 'createdAt', 'notes', 'events']),
@@ -121,14 +136,19 @@ export function replay(
     Array.isArray(attempt.events) && attempt.events.length <= LIMITS.events,
     `每次练习最多 ${LIMITS.events} 个事件。`
   );
-  const s = initialState(item),
+  const s = resume ? copyState(resume.state) : initialState(item),
     incident = isCase(item);
-  let lastTime = Date.parse(attempt.createdAt);
+  const sim = incident ? simulations.get(item.id) : null;
+  if (sim && !resume) s.world = sim.engine.createWorld(item.id, sim.scenario);
+  if (sim && !resume) s.history.push({t: s.world.t, ...sim.engine.health(s.world, sim.scenario), changed: false});
+  let legacyComplete = resume?.legacyComplete ?? false;
+  let lastTime = resume?.lastTime ?? Date.parse(attempt.createdAt);
   const dkeys = (d, list) => assert(keys(d, list), '事件参数字段不合法。');
   const choice = (n, options) => assert(integer(n, 0, options.length - 1), '选项超出范围。');
   const observe = (e, command, output, label, kind) =>
     s.observations.push({ seq: e.seq, at: e.at, command, output, label, kind });
-  for (const [i, e] of attempt.events.entries()) {
+  for (let i=resume?.count??0;i<attempt.events.length;i++) {
+    const e=attempt.events[i];
     assert(
       keys(e, ['seq', 'at', 'type', 'data']) &&
         e.seq === i + 1 &&
@@ -144,6 +164,49 @@ export function replay(
       assert(['compare', 'restore', 'section'].includes(e.type), '先返回练习，再记录课堂操作或调查结果。');
     }
     switch (e.type) {
+      case 'exec': {
+        dkeys(d, ['line']);
+        assert(incident && text(d.line, 2000) && d.line.trim(), '命令为空或超过 2000 字符。');
+        assert(sim, '演练引擎尚未载入，请稍后重试。');
+        const result = sim.engine.exec(s.world, sim.scenario, d.line);
+        if (result.changed) {
+          legacyComplete = false;
+          s.lastChange = e.seq;
+          s.verified = [];
+          s.rechecked = false;
+          s.resolved = false;
+        }
+        for (const fact of result.facts ?? []) {
+          assert(item.probes.some(p => p.id === fact), '引擎返回了未知依据。');
+          if (!s.seen.includes(fact)) s.seen.push(fact);
+          if (!result.changed && result.code === 0 && e.seq > s.lastChange && item.verify.includes(fact) && !s.verified.includes(fact)) s.verified.push(fact);
+        }
+        if (!result.changed && result.code === 0 && e.seq > s.lastChange && ((result.facts ?? []).some(id => item.verify.includes(id)) || result.seen?.length > 0)) s.rechecked = true;
+        s.fixed = !!sim.engine.health(s.world, sim.scenario).ok;
+        s.history.push({t: s.world.t, ...sim.engine.health(s.world, sim.scenario), changed: !!result.changed, seq: e.seq});
+        s.observations.push({seq: e.seq, at: e.at, command: d.line, output: result.out, label: d.line, kind: '终端', ...result, t: s.world.t});
+        break;
+      }
+      case 'evidence':
+        dkeys(d, ['seq', 'on']);
+        assert(incident && typeof d.on === 'boolean' && s.observations.some(o => o.seq === d.seq && o.kind !== '处置反馈' && !o.changed && !o.unsupported), '这条输出无法用作依据。');
+        s.evidence = s.evidence.filter(seq => seq !== d.seq);
+        if (d.on) s.evidence.push(d.seq);
+        break;
+      case 'conclude':
+        dkeys(d, ['text']);
+        assert(incident && text(d.text, 2000), '判断最多 2000 字符。');
+        s.conclusion = d.text;
+        break;
+      case 'resolve':
+        dkeys(d, []);
+        assert(incident && sim, '演练引擎尚未载入。');
+        assert(sim.engine.health(s.world, sim.scenario).ok, '还没恢复，继续看看请求停在哪里。');
+        assert(s.rechecked, '改完还没回头看过，查一眼状态或再请求一次。');
+        assert(s.conclusion.trim(), '写一句你的判断，明天复盘时用得上。');
+        assert(s.evidence.length > 0, '从查过的输出里挑一条依据。');
+        s.resolved = true;
+        break;
       case 'section':
         dkeys(d, ['value']);
         assert(['experiment', 'principle', 'lab', 'timeline'].includes(d.value), '未知阅读位置。');
@@ -174,11 +237,6 @@ export function replay(
           '课堂操作无效。'
         );
         const step = item.steps[d.index];
-        assert(
-          item.steps.slice(0, d.index).every((_, j) => s.executed.includes(j)),
-          '先完成前面的操作。'
-        );
-        assert(!step.predict || Object.hasOwn(s.predictions, d.index), '先给出预测，再观察结果。');
         if (!s.executed.includes(d.index)) s.executed.push(d.index);
         s.step = d.index;
         s.focus = step.focus;
@@ -188,11 +246,8 @@ export function replay(
       case 'quiz':
         dkeys(d, ['choice']);
         assert(
-          !incident &&
-            s.mode === 'record' &&
-            s.executed.length === item.steps.length &&
-            item.steps.every((v, j) => !v.predict || Object.hasOwn(s.predictions, j)),
-          '先完成步骤和预测。'
+          !incident && s.mode === 'record',
+          '先还原课堂再作答。'
         );
         choice(d.choice, item.quiz.choices);
         s.quiz = d.choice;
@@ -333,15 +388,21 @@ export function replay(
       default:
         throw new Error(`未知事件类型：${e.type}`);
     }
+    if (sim && ['probe', 'fix'].includes(e.type)) {
+      if (e.type === 'probe' || s.fixEffective) sim.engine.applyLegacy(s.world, sim.scenario, e);
+      if (e.type === 'fix' && s.fixEffective) s.lastChange = e.seq;
+      s.history.push({t:s.world.t,...sim.engine.health(s.world,sim.scenario),changed:e.type==='fix'&&s.fixEffective,seq:e.seq});
+    }
+    legacyComplete = legacyComplete || (incident && item.required.every(v => s.seen.includes(v)) && !!item.hypotheses[s.hypothesis]?.correct && s.fixed && item.verify.every(v => s.verified.includes(v)));
     s.complete = incident
-      ? item.required.every((v) => s.seen.includes(v)) &&
+      ? s.resolved || legacyComplete || item.required.every((v) => s.seen.includes(v)) &&
         !!item.hypotheses[s.hypothesis]?.correct &&
         s.fixed &&
         item.verify.every((v) => s.verified.includes(v))
       : s.executed.length === item.steps.length &&
-        item.steps.every((v, j) => !v.predict || Object.hasOwn(s.predictions, j)) &&
         s.quiz === item.quiz.answer;
   }
+  remember(attempt,{state:s,item,validator:validateModelValues,legacyComplete,lastTime,count:attempt.events.length});
   return s;
 }
 export function appendEvent(attempt, item, type, data, validator) {
@@ -352,7 +413,10 @@ export function appendEvent(attempt, item, type, data, validator) {
     ...attempt,
     events: [...attempt.events, { seq: attempt.events.length + 1, at, type, data: structuredClone(data) }],
   };
-  replay(next, item, validator);
+  const check=validator??defaultModelValidator;
+  const previousState=replayCache.get(attempt);
+  const resume=previousState&&previousState.item===item&&previousState.validator===check?previousState:(replay(attempt,item,check),replayCache.get(attempt));
+  replay(next, item, check, resume);
   return next;
 }
 export function validateArchive(raw, catalog, validator, observations) {

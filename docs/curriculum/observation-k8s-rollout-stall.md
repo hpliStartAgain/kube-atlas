@@ -497,8 +497,8 @@ rollout-lab.py: verify ownership → inventory → delete exact Namespace → ge
 
 ## 关联阅读
 
-- [ReplicaSet 怎样处理副本变化](controllers.md)
-- [发布进度和业务响应，分别看](rollout.md)
+- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
+- [请求一直成功，发布却卡住了](rollout.md)
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 ---

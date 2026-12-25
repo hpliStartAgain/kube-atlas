@@ -116,8 +116,8 @@ pids.events max 增量=0
 
 ## 关联阅读
 
-- [一个进程，占了几个任务名额](pids-limit.md)
-- [先查两个进程共享哪些 Namespace](ns-handles.md)
+- [pids.max=5，为什么起不了五个子进程？](pids-limit.md)
+- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
 
 ---
 

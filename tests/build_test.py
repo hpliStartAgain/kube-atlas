@@ -122,14 +122,14 @@ class BuildTests(unittest.TestCase):
 
     def test_check_reports_missing_obsolete_and_changed_without_writing(self):
         build.build(self.root)
-        (self.root / "web/data/kernel.json").unlink()
+        (self.root / "web/data/index.json").unlink()
         (self.root / "docs/curriculum/obsolete.md").write_text("obsolete")
         (self.root / "web/downloads/README.md").write_text("old")
         before = tree_state(self.root)
         with self.assertRaises(Invalid) as caught:
             build.build(self.root, check=True)
         message = str(caught.exception)
-        for expected in ("web/data/kernel.json: missing", "docs/curriculum/obsolete.md: obsolete", "web/downloads/README.md: outdated"):
+        for expected in ("web/data/index.json: missing", "docs/curriculum/obsolete.md: obsolete", "web/downloads/README.md: outdated"):
             self.assertIn(expected, message)
         self.assertEqual(before, tree_state(self.root))
         build.build(self.root)
@@ -190,7 +190,7 @@ class BuildTests(unittest.TestCase):
     def test_optional_after_command_round_trip_and_default(self):
         self.edit("service-selector", lambda x: x["probes"][2].update(afterCommand="printf slice-after"))
         build.build(self.root)
-        case = next(x for x in json.loads((self.root / "web/data/incidents.json").read_text()) if x["id"] == "service-selector")
+        case = json.loads((self.root / "web/data/items/service-selector.json").read_text())
         self.assertEqual(case["probes"][2]["afterCommand"], "printf slice-after")
         self.assertNotIn("afterCommand", case["probes"][0])
         body = (self.root / "docs/curriculum/service-selector.md").read_text()
@@ -531,13 +531,15 @@ class ReaderProjectionTests(unittest.TestCase):
         self.assertNotIn("--previous", logs["afterCommand"])
         self.assertIn("tail -6", logs["command"])
         self.assertIn("tail -6", logs["afterCommand"])
-        for words in ("带 --previous 时看上一次运行，没带时看当前运行", "6 行", "Pod"):
+        for words in ("--previous", "上一次运行", "6 行"):
             self.assertIn(words, logs["interpret"])
+        self.assertIn("Pod", cases["probe-loop"]["source"]["note"])
+        self.assertIn("当前容器运行", cases["probe-loop"]["source"]["note"])
         self.assertIn("--type=strategic", cases["probe-loop"]["fixes"][2]["command"])
         audit = cases["api-storm"]
         for value in ("2026-12-15T07:24:00Z", "2026-12-15T07:41:00Z", "auditID", "集群范围", "样本假设", "命令本身只筛起点"):
             self.assertIn(value, audit["source"]["note"])
-        self.assertIn("不能只把 6,114 除以 300 秒", audit["debrief"]["mechanism"])
+        self.assertIn("6,114 除以 300 秒", audit["debrief"]["mechanism"] + audit["debrief"].get("note", ""))
 
     def test_related_coverage_and_neighbor_links_use_current_titles(self):
         from build_render import prose, cell

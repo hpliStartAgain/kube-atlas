@@ -58,10 +58,10 @@ ctr version 读到了 Client 和 Server，两者均为 v1.7.29，rc=0 表示这�
 
 ## 关联阅读
 
-- [沿 Task PID 找到父 shim](shim-task.md)
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
+- [容器配置查得到，Task 列表里却没有它](shim-task.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
 - [create 之后，程序启动了吗？](runc-life.md)
-- [沿着 Pod UID 找到节点上的进程](kubelet-sync.md)
+- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
 
 ---
 

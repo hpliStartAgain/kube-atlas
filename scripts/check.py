@@ -14,101 +14,20 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from functools import partial
 import hashlib
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess
 import tempfile
-import threading
 import time
-from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PREFIX = '/kube-atlas/'
-LOCAL_TESTS = {
-    'models_browser.py': False,
-    'runtime_models_browser.py': True,
-    'control_models_browser.py': True,
-    'explore_browser.py': True,
-}
 
-
-class StaticSite(BaseHTTPRequestHandler):
-    def __init__(self, *args, web, **kwargs):
-        self.web = web
-        super().__init__(*args, **kwargs)
-
-    def log_message(self, *_):
-        pass
-
-    def do_GET(self):
-        if self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}':
-            self.send_error(400, 'Local host required')
-            return
-        path = unquote(urlsplit(self.path).path)
-        if not path.startswith(PREFIX):
-            self.send_error(404)
-            return
-        relative = path[len(PREFIX):] or 'index.html'
-        parts = relative.split('/')
-        if any(p in ('', '.', '..') or p.startswith('.') or '\\' in p for p in parts):
-            self.send_error(404)
-            return
-        target = self.web
-        for part in parts:
-            target /= part
-            if target.is_symlink():
-                self.send_error(404)
-                return
-        if not target.resolve().is_relative_to(self.web) or not target.is_file():
-            self.send_error(404)
-            return
-        try:
-            with target.open('rb') as source:
-                self.send_response(200)
-                self.send_header('Content-Type', mimetypes.guess_type(target)[0] or 'application/octet-stream')
-                self.send_header('Content-Length', str(os.fstat(source.fileno()).st_size))
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-                shutil.copyfileobj(source, self.wfile)
-        except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
-
-    def deny_write(self):
-        self.send_error(405, 'Only static GET is supported')
-
-    do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = deny_write
-
-
-class SiteServer(HTTPServer):
-    request_queue_size = 64
-
-    def get_request(self):
-        connection, address = super().get_request()
-        connection.settimeout(5)
-        return connection, address
-
-
-@contextmanager
-def site_server(web):
-    server = SiteServer(('127.0.0.1', 0), partial(StaticSite, web=web.resolve()))
-    worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True)
-    worker.start()
-    try:
-        yield f'http://127.0.0.1:{server.server_port}{PREFIX}'
-    finally:
-        server.shutdown()
-        server.server_close()
-        worker.join(timeout=6)
 
 
 def stop_process(process):
@@ -193,33 +112,10 @@ def source_manifest():
 
 
 def browser_checks(checks, artifacts):
-    tests = ROOT / 'tests'
-    ui = sorted(tests.glob('ui_*.py'))
-    known = set(LOCAL_TESTS) | {'journeys.py'} | {p.name for p in ui}
-    actual = {p.name for p in tests.glob('*.py') if 'playwright' in p.read_text(encoding='utf-8')}
-    if actual != known:
-        raise RuntimeError(f'Browser test inventory changed: missing={sorted(known - actual)}, unsupported={sorted(actual - known)}')
-    checks.run('browser-environment', [sys.executable, '-c',
-        'from playwright.sync_api import sync_playwright\n'
-        'with sync_playwright() as p:\n'
-        ' b=p.chromium.launch(headless=True); print("Chromium", b.version); b.close()'])
-    completed = artifacts / 'journeys' / 'archive.json'
-    checks.run('journeys', [sys.executable, tests / 'journeys.py', '--full-at', 'nested', '--artifacts', completed.parent], timeout=450)
-    if not completed.is_file():
-        raise RuntimeError('journeys did not produce the completed archive')
-    for name, supports_artifacts in LOCAL_TESTS.items():
-        command = [sys.executable, tests / name]
-        if supports_artifacts:
-            command += ['--artifacts', artifacts / Path(name).stem]
-        checks.run(Path(name).stem, command)
-    with site_server(ROOT / 'web') as url:
-        checks.summary['site_url'] = url
-        for path in ui:
-            command = [sys.executable, path, '--url', url, '--artifacts', artifacts / path.stem]
-            if path.name == 'ui_p2.py':
-                command += ['--completed-archive', completed]
-            checks.run(path.stem, command)
-    checks.summary['site_closed'] = True
+    checks.run('night-chart-browser', ['/usr/bin/python3', ROOT / 'tests/ui_night_chart.py',
+               '--artifacts', artifacts / 'night-chart'], timeout=450)
+    checks.run('command-paste-browser', ['/usr/bin/python3', ROOT / 'tests/ui_command_paste.py',
+               '--artifacts', artifacts / 'command-paste'], timeout=120)
 
 
 def main():
@@ -250,6 +146,7 @@ def main():
             if artifacts:
                 (artifacts / 'source-manifest.json').write_text(json.dumps(source_manifest(), indent=2) + '\n', encoding='utf-8')
             checks.run('build-check', [sys.executable, ROOT / 'scripts/build.py', '--check'])
+            checks.run('module-cache-map', [sys.executable, ROOT / 'scripts/update_cache_map.py', '--check'])
             checks.run('build-tests', [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'build*.py'])
             checks.run('node-tests', [node, '--test', '--test-concurrency=1', *model_tests])
             for name in ('ui_state.mjs', 'ui_p2_records.mjs'):

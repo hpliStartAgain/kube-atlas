@@ -4,9 +4,16 @@
   "revision": 1,
   "group": "incidents",
   "title": "两个 Pod 都是 Ready，为什么首页还打不开？",
-  "summary": "15:20 起，客户端访问 atlas-web 一直连不上。两个 Pod 都在运行，重启次数为 0。",
-  "symptom": "15:20 起，atlas-lab 里的探测客户端每次访问 http://atlas-web.atlas-lab.svc.cluster.local/ 都失败，curl 返回码是 7。web-a 和 web-b 是直接创建的 Pod，没有控制器管理。出错时，两个 Pod 的 STATUS 都是 Running，READY 都是 1/1，重启次数为 0。",
-  "impact": "这个客户端经 Service 访问首页，每次都失败。监控里没有进程退出或 Pod 未就绪的告警。",
+  "summary": "15:20 开始，客户端访问 atlas-web 一直连不上。两个 Pod 都在跑，一次也没重启过。",
+  "symptom": "atlas-lab 的探测客户端从 15:20 开始访问 http://atlas-web.atlas-lab.svc.cluster.local/ 全部失败，curl 返回码 7。web-a、web-b 都是 Running，READY 1/1，重启次数 0。这两个是直接创建的 Pod，没有控制器管。",
+  "impact": "经 Service 访问首页的请求全部失败。监控没报进程退出，也没报 Pod 未就绪。",
+  "opening": "15:20 有人喊首页打不开，到现在一个请求都没进去。两个 Pod 我扫了一眼，都是 Running，没重启过，监控上也干干净净。",
+  "hints": [
+    "Pod 自己看着没毛病。往前看一步：是谁负责把请求送到它们手上？",
+    "Service 不认 Pod 的名字，只认标签。看它的 selector 在找什么，Pod 身上贴的又是什么，后端名单里现在有没有人。",
+    "把这两条的结果摆在一起看：`kubectl describe service atlas-web -n atlas-lab` 和 `kubectl get pods -n atlas-lab -o wide --show-labels`。"
+  ],
+  "wrap": "Service 找的是 app=api，两个 Pod 贴的是 app=web，一个也没选中，EndpointSlice 里就一直没有地址。Pod 再健康，也没人把请求往它们那儿送，所以直连 8080 好好的，走 Service 就是 curl (7)。selector 改成 app=web 以后，端点里出现了 198.51.100.21 和 198.51.100.37，从 client 再请求一次也拿到了正文。以后上线前把 selector 和 Pod 模板的标签对一遍，就省了这一趟。",
   "level": "入门",
   "scene": "service",
   "minutes": 15,
@@ -35,7 +42,7 @@
       "before": "NAME     READY   STATUS    RESTARTS   AGE   IP              NODE     NOMINATED NODE   READINESS GATES   LABELS\nclient   1/1     Running   0          16m   198.51.100.12   node-a   <none>           <none>            run=client\nweb-a    1/1     Running   0          16m   198.51.100.21   node-a   <none>           <none>            app=web\nweb-b    1/1     Running   0          16m   198.51.100.37   node-b   <none>           <none>            app=web",
       "after": "NAME     READY   STATUS    RESTARTS   AGE   IP              NODE     NOMINATED NODE   READINESS GATES   LABELS\nclient   1/1     Running   0          19m   198.51.100.12   node-a   <none>           <none>            run=client\nweb-a    1/1     Running   0          19m   198.51.100.21   node-a   <none>           <none>            app=web\nweb-b    1/1     Running   0          19m   198.51.100.37   node-b   <none>           <none>            app=web",
       "focus": 3,
-      "interpret": "对照 READY、STATUS、RESTARTS，再记录 LABELS 里的 app 值，准备与 Service 的选择条件比较。READY 是就绪容器数与容器总数，不能据此认定应用端口可达，也不等于 Pod 的完整 Ready 条件。READINESS GATES 可能额外影响 Pod 就绪，确认条件需另查 Conditions。"
+      "interpret": "盯 READY、STATUS、RESTARTS 和最后的 LABELS，记下 app 的值，一会儿拿去跟 Service 对。READY 1/1 只说明容器就绪了，端口通不通是另一回事。"
     },
     {
       "id": "svc",
@@ -44,7 +51,7 @@
       "before": "Name:                     atlas-web\nNamespace:                atlas-lab\nLabels:                   <none>\nAnnotations:              <none>\nSelector:                 app=api\nType:                     ClusterIP\nIP Family Policy:         SingleStack\nIP Families:              IPv4\nIP:                       203.0.113.40\nIPs:                      203.0.113.40\nPort:                     http  80/TCP\nTargetPort:               8080/TCP\nEndpoints:                <none>\nSession Affinity:         None\nInternal Traffic Policy:  Cluster\nEvents:                   <none>",
       "after": "Name:                     atlas-web\nNamespace:                atlas-lab\nLabels:                   <none>\nAnnotations:              <none>\nSelector:                 app=web\nType:                     ClusterIP\nIP Family Policy:         SingleStack\nIP Families:              IPv4\nIP:                       203.0.113.40\nIPs:                      203.0.113.40\nPort:                     http  80/TCP\nTargetPort:               8080/TCP\nEndpoints:                198.51.100.21:8080,198.51.100.37:8080\nSession Affinity:         None\nInternal Traffic Policy:  Cluster\nEvents:                   <none>",
       "focus": 1,
-      "interpret": "沿 Selector、Port、TargetPort 和 Endpoints 读出选择条件、入口端口、目标端口及后端地址。判断选择条件是否匹配、目标端口是否真在监听，需要分别核对 Pod 标签和实际请求。Endpoints 或 Events 的一行记录都不能独自说明配置正确，端点条件还需另查。"
+      "interpret": "看 Selector、TargetPort 和 Endpoints 三行。Endpoints 是 Service 眼下认下的后端名单，Events 空着，配置照样可能有错。"
     },
     {
       "id": "slice",
@@ -53,7 +60,7 @@
       "before": "NAME              ADDRESSTYPE   PORTS     ENDPOINTS   AGE\natlas-web-7xk2p   IPv4          <unset>   <unset>     16m",
       "after": "NAME              ADDRESSTYPE   PORTS   ENDPOINTS                     AGE\natlas-web-7xk2p   IPv4          8080    198.51.100.21,198.51.100.37   19m",
       "focus": 2,
-      "interpret": "ENDPOINTS 列出地址，PORTS 列出端口，默认表格没有显示每个端点的 conditions.ready。无论是否有地址，都要把选择条件、Pod 状态和端点条件分开核对，缺少哪项就另查哪项。这里记录的是控制面保存的后端信息，不能代替真实请求的结果。"
+      "interpret": "ENDPOINTS 列是控制面记下的后端地址，PORTS 是端口。这张默认表格不显示每个端点 ready 没有。"
     },
     {
       "id": "direct",
@@ -62,7 +69,7 @@
       "before": "atlas-web-a\natlas-web-b",
       "after": "atlas-web-a\natlas-web-b",
       "focus": 3,
-      "interpret": "循环按 IP 顺序直连两个 Pod 的 8080，观察每次返回的正文或 curl 错误。成功只说明这次从 client 到对应 Pod 的请求完成，不能推到所有客户端或其他时刻。若要比较与 Service 访问的差异，需核对两边的来源、目标端口和时间。"
+      "interpret": "看两次直连各自回了什么。这一步绕开了 Service，只说明此刻从 client 到这两个 Pod 的 8080 是通的。"
     },
     {
       "id": "request",
@@ -71,29 +78,29 @@
       "before": "curl: (7) Failed to connect to atlas-web.atlas-lab.svc.cluster.local port 80 after 2 ms: Couldn't connect to server\ncommand terminated with exit code 7",
       "after": "atlas-web-b",
       "focus": 0,
-      "interpret": "先分清正文、curl 错误和退出码，(6) 指向名称解析失败，(7) 指向连接建立失败。错误阶段能缩小范围，但不能单凭它判断端点是否存在或数据面哪里中断。若返回正文，也只证明这次经 Service 的请求成功，后端列表和就绪条件仍需各自查询。"
+      "interpret": "先看 curl 的错误码。(6) 是名字解析不出来，(7) 是连接建不起来，两者指的方向不一样。"
     }
   ],
   "hypotheses": [
     {
       "label": "集群 DNS 解析不出服务名",
       "correct": false,
-      "reason": "这次 curl 报 (7)，表示连接建立失败，输出并没有展示解析得到的具体 IP，不能只凭它认定拿到了预期 ClusterIP。配置与标签不匹配、EndpointSlice 无地址，给出了更直接的排查依据。(6) 表示无法解析主机，解析过程也可能超时，现场还应按具体错误和解析记录判断。"
+      "reason": "服务名访问不了，头一个想到的常常是 DNS。可 curl 报的是 (7)，卡在建连接这一步；名字解析不出来会报 (6)，也可能直接超时。selector 对不上标签、EndpointSlice 没有地址，这两条线索更直接。"
     },
     {
       "label": "应用没在 8080 上正常服务",
       "correct": false,
-      "reason": "从 client 直连两个 Pod 的 8080 都拿到各自正文，说明这两次请求的监听与网络路径可用，因此优先核对 Service 配置。它不能排除其他时刻、其他客户端或间歇性应用问题。READY、STATUS 和重启次数也不能替代真实请求。"
+      "reason": "Pod 就绪了请求还失败，很容易怀疑应用自己没在服务。可从 client 直连两个 Pod 的 8080，都拿回了各自的正文，监听和这段网络都是好的，毛病出在 Service 这一层。"
     },
     {
       "label": "Service 的 selector 选不中这两个 Pod",
       "correct": true,
-      "reason": "Service 的 Selector 为 app=api，两个 Pod 的标签为 app=web，选择条件对不上，EndpointSlice 表格也没有地址。这些观察支持本案的配置错误。端点地址、就绪条件和请求成功仍是不同证据，不能因为改对了选择条件就省去复查。"
+      "reason": "Service 的 Selector 是 app=api，两个 Pod 贴的是 app=web，对不上，EndpointSlice 表里也没有地址，几处现象都指向这里。"
     },
     {
       "label": "Service 的 targetPort 和容器端口对不上",
       "correct": false,
-      "reason": "这里的数字 TargetPort 是 8080，client 对两个 Pod 的同一端口直连均成功，未发现这项端口配置与监听不符的证据。数字端口写错并不必然使端点地址消失，因此解释不了已见的标签不匹配。若已有后端地址仍访问失败，再核对实际端口、就绪条件与转发。"
+      "reason": "describe 里同时看到 80 和 8080，难免怀疑端口映射写错了。可 TargetPort 就是 8080，直连 Pod 的 8080 也通；端口写错也解释不了 EndpointSlice 为什么整个是空的。"
     }
   ],
   "fixes": [
@@ -101,25 +108,25 @@
       "label": "删掉两个 Pod，让它们重建",
       "command": "kubectl delete pod web-a web-b -n atlas-lab",
       "correct": false,
-      "reason": "web-a、web-b 是直接创建的 Pod，没有控制器管，删了不会再回来，首页会从连不上变成彻底没有后端。就算有控制器重建，新 Pod 的标签还是 app=web，selector 照样对不上。Pod 本身状态异常、又由控制器管理时，重建才有意义。"
+      "reason": "Pod 看着没坏，删了重建是很多人的第一反应。可 web-a、web-b 是直接创建的，没有控制器，删了就不会回来，首页会从连不上变成连后端都没有。就算有控制器拉起来，新 Pod 还是 app=web，selector 照样对不上。"
     },
     {
       "label": "把 selector 改成 app=web",
       "command": "kubectl patch service atlas-web -n atlas-lab --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'",
       "correct": true,
-      "reason": "主动修改的是 Service 的 selector，Pod 的标签和进程不用跟着变。控制器收敛后，EndpointSlice 地址与 describe 里的 Endpoints 行也会更新，数据面再按这些信息编排转发。需要重新查看端点地址和 ready 条件，并从原客户端发请求，分别确认控制状态和实际访问。"
+      "reason": "改的是 Service 的 selector，Pod 的标签和进程都不用动。控制器收敛后，EndpointSlice 和 describe 里的 Endpoints 会填上两个 Pod 的地址，数据面再照这份名单转发。改完先看端点地址和 ready 条件，再从原来那个 client 请求一次。"
     },
     {
       "label": "把 targetPort 改成 80",
       "command": "kubectl patch service atlas-web -n atlas-lab --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/ports/0/targetPort\",\"value\":80}]'",
       "correct": false,
-      "reason": "改 targetPort 不会改变当前 app=api 的选择条件，因而没有处理标签不匹配。之后即使选中了 Pod，若 80 端口没有提供同样服务，还会引入新的失败。端口是否需要改，应由实际监听和请求证据决定。"
+      "reason": "端口本来就是对的。改成 80，selector 还是 app=api，后端名单照样是空的；等 selector 修好了，请求反而会撞上一个没人提供服务的端口。"
     },
     {
       "label": "把两个 Pod 的 app 标签改成 api",
       "command": "kubectl label pod web-a web-b -n atlas-lab app=api --overwrite",
       "correct": false,
-      "reason": "改 Pod 标签也可能让 Service 选中它们，但同时会改变其他选择器对这些 Pod 的匹配。若网络策略、监控或 PDB 依赖 app=web，也可能受影响，当前输出没有列出这些依赖。只有确认写错的是 Pod 标签，并核对控制器模板与其他选择器后，才适合走这条路径。"
+      "reason": "改 Pod 标签也能让 Service 选中它们，看着一步到位。可别的东西可能也认 app=web：网络策略、监控、PDB 都可能靠这个标签挑 Pod，当前输出里看不到这些依赖，改了就可能牵连一片。"
     }
   ],
   "required": [
@@ -132,13 +139,14 @@
     "request"
   ],
   "debrief": {
-    "cause": "Service atlas-web 的 selector 为 app=api，两个后端 Pod 的标签却是 app=web，没有匹配对象，EndpointSlice 表格没有地址。本案修复主动改的是 selector。随后 Endpoints 也从空值变为后端地址，Pod 的 READY、STATUS、RESTARTS 和标签保持不变，经 Service 的复验请求拿到正文。",
-    "mechanism": "Service 定义选择条件与端口映射，实际转发由 kube-proxy 等数据面实现。EndpointSlice 控制器按 selector 建立后端地址，并分别记录就绪等条件。默认情况下，未就绪后端可以保留地址而标记 ready=false，通常不参与就绪后端转发。数据面再依据适用条件编排 ClusterIP:80 到 PodIP:8080 的转发。\n\n本案的 Selector 与 Pod 标签不匹配，describe 的 Endpoints 为 <none>，EndpointSlice 默认表格也没有地址，支持从选择关系排查。Events 为空只说明这次输出没有事件，既不能证明配置正确，也不能保证这类配置变化永远不会产生事件。\n\n从 client 直连两个 Pod 的 8080 都有正文，缩小了这两次请求的排查范围，但不能证明整个 Pod 网络或所有时刻的应用都正常。访问 Service 时，curl 的 (7) 表示连接建立失败，(6) 表示无法解析主机。解析还可能以超时结束，错误码不能单独证明实际解析地址，更不能定位到转发路径上的具体断点。\n\n修改 selector 后，控制器更新了端点信息，describe 的 Endpoints 行也随之变化。复验的 EndpointSlice 表格列出 198.51.100.21、198.51.100.37 和端口 8080，但不显示 conditions.ready，确认每个端点的条件仍需另查。经 Service 返回 atlas-web-b，证明这一次请求拿到了一个后端的正文。多次请求也不保证覆盖所有后端，若要逐个确认，应关联请求与后端记录，或分别直接检查。",
-    "prevention": "发布前核对 Service 的 selector 与 Pod 模板标签，观察就绪端点数，并保留端点条件的检查入口。排障时把配置、地址、ready 条件和实际请求分开记录。直接请求后端可以缩小范围，经 Service 的请求则验证另一条访问路径，两种结果都要注明客户端和采样时刻。",
-    "boundary": "EndpointSlice 有地址不等于每个端点已就绪，默认表格也看不到 ready 条件。publishNotReadyAddresses 等设置会影响就绪条件的呈现，数据面的选择还受版本、策略和会话等条件影响，不能用有限次成功请求证明每个后端都可达。没有可用后端时可能表现为拒绝或超时。本案 curl 文本只是一种教学样例，历史 BusyBox wget 实测只记录返回码 1，没有采集相同 curl 错误。"
+    "cause": "Service atlas-web 的 selector 写成了 app=api，两个后端 Pod 的标签是 app=web，一个也没选中，EndpointSlice 里没有地址。请求打到 ClusterIP，找不到可转发的后端，curl 报 (7)。把 selector 改成 app=web 后，Endpoints 填上了两个 Pod 的地址，Pod 本身一点没动，经 Service 的请求拿到了正文。",
+    "mechanism": "Service 只管两件事：选哪些 Pod，端口怎么映射。真正转发包的是 kube-proxy 这类数据面。两头靠 EndpointSlice 连起来：控制器按 selector 找出匹配的 Pod，把地址和就绪等条件写进去，数据面再照这份名单把 ClusterIP:80 转到 PodIP:8080。\n\nselector 写错，链条在最前面就断了。web-a、web-b 照常 Running、Ready，可标签是 app=web，Service 要的是 app=api，一个也没选中。describe 的 Endpoints 是 <none>，EndpointSlice 表里也没有地址，数据面手里是一张空名单。走 Service 的请求连接建不起来，curl 报 (7)。这类错误最安静：Events 是空的，监控也没报警，Pod 看着全都健康。从 client 直连两个 Pod 的 8080 都有正文，正好说明应用和 Pod 网络没问题，断的是 Service 到 Pod 这一段。\n\n改了 selector，控制器重新算端点，EndpointSlice 列出 198.51.100.21、198.51.100.37 和端口 8080，describe 的 Endpoints 也跟着变了。经 Service 再请求一次，返回 atlas-web-b，首页回来了。要留意的是，这一次请求只落到了一个后端上，另一个后端通不通，得逐个直连，或者把请求和后端记录对上。",
+    "prevention": "上线前把 Service 的 selector 和 Pod 模板的标签对一遍，盯住就绪端点数，留一个随时能看端点条件的入口。排障时把配置、地址、ready 条件和实际请求分开记，每条结果都写上从哪个客户端、什么时候发的。",
+    "boundary": "EndpointSlice 里有地址，不等于每个端点都就绪了，默认表格看不到 ready 条件。几次请求成功，也不等于每个后端都通。",
+    "note": "默认情况下，没就绪的后端会留着地址、标成 ready=false，通常不参与转发；publishNotReadyAddresses 等设置会影响就绪条件怎么呈现。(7) 没告诉你名字解析到了哪个 IP，也指不出转发路径上具体断在哪个点。Events 空只代表这次输出里没有事件，看不出配置对不对。直连成功只覆盖这两次请求，别的客户端、别的时刻仍可能有问题，应用也可能时好时坏；READY、STATUS 和重启次数都正常，也还得发一次真实请求来验。端点地址出来了和请求通了是两件事，默认表格不显示 conditions.ready，每个端点就绪没有得另查。后端地址有了请求还失败，再回头查端口、就绪条件和转发。端口要不要改，看实际监听和请求结果。重建只在 Pod 自己出了问题、又有控制器托底时才有意义。查明写错的确实是 Pod 标签，并看过控制器模板和其他选择器，才改 Pod 标签。数据面怎么挑后端，还受版本、策略和会话保持影响。没有可用后端时，客户端看到的可能是拒绝，也可能是超时。本案的 curl 文本只是教学样例；历史上的 BusyBox wget 实测只记录了返回码 1，没有采集同样的 curl 错误。"
   },
   "lab": {
-    "requires": "需要一个可以随时丢弃的 Kubernetes 集群（kind 或 minikube 都可以），kubectl 有创建命名空间的权限，节点能拉取 busybox:1.36.1。动手前先用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不要复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。需要身份核对、资源限额和回执恢复时，改用课程仓库里的 labs/kubernetes/lab.py。",
+    "requires": "需要一个可以随时丢弃的 Kubernetes 集群（kind 或 minikube 都可以），kubectl 有创建命名空间的权限，节点能拉取 busybox:1.36.1。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不要复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。需要身份校验、资源限额和回执恢复时，改用课程仓库里的 labs/kubernetes/lab.py。",
     "commands": [
       "kubectl config current-context && kubectl get nodes -o wide",
       "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-svc-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",

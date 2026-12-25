@@ -1,24 +1,24 @@
 <a id="kubelet-调谐"></a>
 
-# 沿着 Pod UID 找到节点上的进程
+# API 里的 Running Pod，在节点上是哪个进程
 
-把 API 中的 Pod 与节点上的 sandbox、业务容器、task 和 cgroup 逐一关联。读完实际限额，再看 kubelet 如何感知退出、执行调谐并回报状态。
+从 API 里的 Pod UID 出发，在节点上找到 sandbox、业务容器、task 和 cgroup，看这几样靠什么串起来。最后对照 kubelet 的回报链路，弄清 API 里的状态是什么时候的。
 
 ## 本课问题
 
-API 里看到一个 Running Pod，怎样确认节点上哪个进程属于它，CPU 和内存限额又在哪里？
+API 里有个 Running 的 Pod。节点上哪个进程是它的，CPU 和内存限额又写在哪儿？
 
 [动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/kubelet-sync) · 约 30 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
 <a id="步骤-1从-pod-uid-关联到-cri-对象"></a>
 
-## 步骤 1：用 Pod UID 核对容器和 sandbox
+## 步骤 1：用 Pod UID 去对容器和 sandbox
 
-把 API 中的 Pod UID 与节点 CRI 检查结果放在一起，核对标签和元数据怎样关联，确认后续该查哪些对象。
+把 API 里的 Pod UID 和节点上 CRI 的检查结果摆在一起，看标签和元数据怎么把它们连起来，也就知道后面该查哪些对象。
 
 ### 先预测
 
-检查同一个 Pod 的 CRI sandbox 与业务容器。两者的 ID 应是什么关系？
+同一个 Pod，分别去查 CRI 的 sandbox 和业务容器。这两个的 ID 是什么关系？
 
 1. 两者是不同对象，业务容器加入先创建的 sandbox
 2. 两者 ID 相同，一个 sandbox 对象就表示整个 Pod
@@ -47,25 +47,32 @@ crictl --timeout 5s inspectp <own-sandbox-id>
 }
 ```
 
-两个 Matches 字段都是 true，说明 API Pod UID 分别与业务容器标签、sandbox 元数据关联上了。containerIDEqualsSandboxID=false 则说明容器与 sandbox 是不同的 CRI 对象，它们的 ID 也不等于 Pod UID。
+两个 Matches 字段都是 true，API 里的 Pod UID 分别和业务容器的标签、sandbox 的元数据挂上了。containerIDEqualsSandboxID=false，说明容器和 sandbox 是两个 CRI 对象，它们的 ID 也都不是 Pod UID。
 
-本样本的 sandbox 先持有 Pod 网络命名空间，业务容器再加入其中。关联依赖标签和元数据，不能把几种 ID 当成同一个值。这里展示实测字段投影，真实 ID 已省略，节点侧命令只检查已确认属于本实验的对象。
+这个样本里，sandbox 先占住 Pod 的网络命名空间，业务容器再加进去。几种 ID 靠标签和元数据关联，数值本身各是各的。
 
 答案：第 1 项。
 
-RunPodSandbox 先建立 Pod 级 sandbox，CreateContainer 再建立业务容器并加入相应环境。实测 containerIDEqualsSandboxID=false，两个 CRI 对象并不合一。可分别用 crictl inspect 与 inspectp 读取自己的对象核对。VM 类 sandbox 等运行时实现会不同，但不应因此混淆 CRI 对象身份。
+RunPodSandbox 先建 Pod 级的 sandbox，CreateContainer 再建业务容器、加进对应的环境。实测 containerIDEqualsSandboxID=false，两个 CRI 对象没有合成一个。用 crictl inspect 和 inspectp 各读各的就能看出来。VM 类 sandbox 之类的运行时实现会不一样，但 CRI 对象的身份照样分得开。
 
-Pod UID 通过标签和元数据关联到 CRI 对象，数值不需要相等，标签缺失时要另查关联信息。PID 是进程身份，用于定位 /proc 和 cgroup，也不是容器 ID。后一步会用 task PID 与容器宿主 PID 的一致性，把进程再接到这组对象上。
+觉得 sandbox ID 就是 Pod UID 的，是把「能关联」当成了「相等」。Pod UID 靠标签和元数据挂到 CRI 对象上，数值不用相等，标签缺了还得另找关联信息。PID 是进程的身份，用来找 /proc 和 cgroup，也不是容器 ID。下一步会拿 task PID 和容器宿主 PID 对上，把进程接到这组对象上。
 
-证据说明：公开实验观察 k8s-cri-task-cgroup 第 1 步，采于 2026-12-15。环境为 Kubernetes v1.34.10、containerd 1.7.29。节点检查已在该实验节点获授权后只读执行，普通集群实验不要求宿主权限。
+证据说明：公开实验观察 k8s-cri-task-cgroup 第 1 步，采于 2026-12-15。环境是 Kubernetes v1.34.10、containerd 1.7.29。节点侧检查是在这台实验节点拿到授权后只读执行的，普通集群实验不需要宿主权限。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这里展示的是实测字段的投影，真实 ID 已省略。节点侧命令只查已经认定属于本实验的对象。
 
 </details>
 
 <a id="步骤-2从容器-id-关联到-task-与-shim"></a>
 
-## 步骤 2：从容器 ID 找到 task PID 和父进程
+## 步骤 2：从容器 ID 找到 task PID 和它的父进程
 
-找到对应 task，再核对它的 PID 与父进程，才能继续沿 /proc 查到这个容器实际使用的 cgroup。
+找到对应的 task，再看它的 PID 和父进程，后面才能顺着 /proc 找到这个容器实际用的 cgroup。
 
 ### 操作
 
@@ -89,19 +96,26 @@ ctr -n k8s.io tasks ls
 }
 ```
 
-taskStatus=RUNNING，taskPIDEqualsContainerPID=true，说明匹配到的 containerd task 正在运行，task PID 与 CRI 返回的容器宿主 PID 相同。podContainerIDEqualsMatchedTaskID=true 则把 API 里的容器 ID 关联到了这条 task。
+taskStatus=RUNNING、taskPIDEqualsContainerPID=true，匹配到的 containerd task 正在跑，task PID 和 CRI 给出的容器宿主 PID 是同一个。podContainerIDEqualsMatchedTaskID=true，API 里的容器 ID 也挂到了这条 task 上。
 
-这个样本的父进程为 containerd-shim-runc-v2，参数匹配 sandbox ID，不匹配业务容器 ID。它描述的是 containerd 1.7.29 的这次观察，不能据此认为每个容器都有独立 shim，或所有运行时都使用相同父进程结构。真实进程身份已省略。
+这个样本的父进程是 containerd-shim-runc-v2，参数里对得上 sandbox ID，对不上业务容器 ID。这个 shim 是按 sandbox 起的，别由此以为每个容器都有自己的 shim。
 
-证据说明：公开实验观察 k8s-cri-task-cgroup 第 2 步，采于 2026-12-15。task 状态、PID 一致性和 shim 参数关联均为实测值，只展示本次匹配对象的字段。
+证据说明：公开实验观察 k8s-cri-task-cgroup 第 2 步，采于 2026-12-15。task 状态、PID 一致性和 shim 参数的关联都是实测值，只展示本次匹配对象的字段。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这只是 containerd 1.7.29 下的一次观察，换了运行时，父进程结构不一定一样。真实进程身份已省略。
 
 </details>
 
 <a id="步骤-3读-cgroup-限额对应-requests-与-limits"></a>
 
-## 步骤 3：把 API 的 limits 对到 cgroup 文件
+## 步骤 3：把 API 的 limits 对到 cgroup 文件上
 
-读完容器身份，再读它自己的 cpu.max、memory.max 和 PID 读数，把 API 资源配置与内核实际限制对应起来。
+身份对上了，再读这个容器自己的 cpu.max、memory.max 和 PID 读数，看 API 里写的资源配置在内核里变成了什么。
 
 ### 操作
 
@@ -123,21 +137,21 @@ taskStatus=RUNNING，taskPIDEqualsContainerPID=true，说明匹配到的 contain
 }
 ```
 
-cpu.max 的 10000 100000 表示每 100 ms 周期最多获得 10 ms CPU 时间，即 0.1 核，对应 limits.cpu=100m。memory.max=33554432 是 32 MiB，对应 limits.memory=32Mi。这两项是实测读数。
+cpu.max 是 10000 100000，每 100 ms 周期最多拿 10 ms CPU，也就是 0.1 核，对应 limits.cpu=100m。memory.max=33554432 是 32 MiB，对应 limits.memory=32Mi。这两项是实测读数。
 
-配套实验模板给 web-a 配置了 CPU requests=10m、memory requests=16Mi，以及 CPU limits=100m、memory limits=32Mi，本课 lab 的清单也列出了这些值。requests 小于 limits，对应 Burstable QoS 和这里的 burstable Pod slice。
+配套的实验模板给 web-a 配的是 CPU requests=10m、memory requests=16Mi，CPU limits=100m、memory limits=32Mi，本课 lab 的清单里也是这些值。requests 小于 limits，所以是 Burstable QoS，落在这里的 burstable Pod slice 下面。
 
-pids.current=7 记录当时任务数，pids.max=1644765 是这次容器 cgroup 的读数。CPU 和内存 limits 不定义 PID 限额，单看这个 pids.max 也无法推断节点的全局配置。要判断 PID 限额来自哪里，还需核对各层 cgroup、kubelet 的 podPidsLimit 与节点配置。
+pids.current=7 是当时的任务数，pids.max=1644765 是这个容器 cgroup 当时的读数。CPU 和内存的 limits 管不到 PID，单看这个 pids.max，也看不出节点的全局配置。PID 限额从哪来，要去看各层 cgroup、kubelet 的 podPidsLimit 和节点配置。
 
-证据说明：公开实验观察 k8s-cri-task-cgroup 第 3 步，采于 2026-12-15。cgroup v2 层级、cpu.max、memory.max、pids.max 与 pids.current 均为保存的实测值。containerd metadata 没有单独采集，这里仅保留已有的对象关联。
+证据说明：公开实验观察 k8s-cri-task-cgroup 第 3 步，采于 2026-12-15。cgroup v2 层级、cpu.max、memory.max、pids.max 和 pids.current 都是保存下来的实测值。containerd metadata 没有单独采，这里只保留已有的对象关联。
 
 </details>
 
 <a id="步骤-4状态回报与故障分层"></a>
 
-## 步骤 4：节点状态怎样变成 kubectl 看到的 status
+## 步骤 4：节点上的状态，怎么变成 kubectl 看到的 status
 
-对照容器状态、Pod 条件和事件来源，区分节点已经发生的变化，以及 API 里最近一次收到的回报。
+把容器状态、Pod 条件和事件的来源对照着看，分清节点上已经发生了什么，API 最近一次收到的回报又是什么。
 
 ### 操作
 
@@ -156,19 +170,26 @@ Events: Scheduled（调度器）→ Pulled/Created/Started（kubelet）
 （教学推演样例）
 ```
 
-这组条件与事件是教学推演。Scheduled 来自调度器，Pulled、Created、Started 来自 kubelet，Ready 与 ContainersReady 是 API 中显示的条件。不能仅由旧的 Running 状态证明进程此刻仍存活。
+Scheduled 来自调度器，Pulled、Created、Started 来自 kubelet，Ready 和 ContainersReady 是 API 里显示的条件。一个旧的 Running 证明不了进程此刻还活着。
 
-kubelet 的 PLEG 感知容器变化，生成事件交给 pod worker。SyncPod 根据期望与当前状态经 CRI 执行动作，状态管理器再把容器状态、Pod IP 与条件回报 API Server。v1.34.0 通用 PLEG 的 relist 周期为 1 秒，健康阈值为 3 分钟，Evented PLEG 的时序另见深读。
+kubelet 靠 PLEG 感知容器变化，生成事件交给 pod worker。SyncPod 拿期望和当前状态比，经 CRI 去执行动作，状态管理器再把容器状态、Pod IP 和条件回报给 API Server。v1.34.0 通用 PLEG 每 1 秒 relist 一次，健康阈值是 3 分钟，Evented PLEG 的时序见深读。
 
-排查时先看绑定：未绑定查调度，已绑定未启动查 kubelet 事件与 CRI，反复退出查 lastState 和退避，节点失联查 Lease 与 NodeReady。静态 Pod 来自本地 manifest，API 里是只读 mirror Pod 投影，删掉投影不会移除节点上的静态 Pod。
+排查时先看有没有绑定。没绑定查调度，绑了没起来查 kubelet 事件和 CRI，反复退出查 lastState 和退避，节点失联查 Lease 和 NodeReady。静态 Pod 来自本地 manifest，API 里那个是只读的 mirror Pod 投影，删了投影，节点上的静态 Pod 还在。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这组条件和事件是教学推演。
 
 </details>
 
 <a id="步骤-5清理后回读运行残留与元数据分开看"></a>
 
-## 步骤 5：清理之后，再查进程和元数据
+## 步骤 5：清理以后，进程和元数据各走到哪一步
 
-删除 API 对象之后，分别核对本次 task、cgroup 和 CRI 记录，确认运行资源与异步清理的元数据各自到了哪一步。
+删掉 API 对象后，分别去看本次的 task、cgroup 和 CRI 记录，看运行资源和异步清理的元数据各自清到了哪一步。
 
 ### 操作
 
@@ -189,11 +210,18 @@ kubelet 的 PLEG 感知容器变化，生成事件交给 pod worker。SyncPod �
 }
 ```
 
-清理后，ownTaskRemaining=0、ownCgroupRemaining=false，说明本次进程任务和 cgroup 已消失。稍后的复核中，allAttemptSandboxesRemaining 与 allAttemptContainerMetadataRemaining 也都为 0。这里是同一实验保存的清理观察。
+清理后 ownTaskRemaining=0、ownCgroupRemaining=false，本次的进程任务和 cgroup 都没了。稍后再看，allAttemptSandboxesRemaining 和 allAttemptContainerMetadataRemaining 也都是 0。
 
-已停止容器的 CRI 元数据可能等 kubelet 异步 GC 才消失。进程、cgroup 仍在运行与已停止对象的记录尚在，不是同一种残留，需按对象身份和采样时刻分别判断，不能只看 Namespace 已不存在。
+已停止容器的 CRI 元数据可能要等 kubelet 异步 GC 才消失。进程和 cgroup 还在，跟已停止对象的记录还在，是两种不一样的残留，要按对象身份和采样时间分开判断。Namespace 没了，不代表这些都清干净了。
 
-证据说明：公开实验观察 k8s-cri-task-cgroup 第 4 步，采于 2026-12-15。本实验 Namespace 精确清理后，只读复核确认 task、cgroup，以及全部尝试对应的 sandbox 和容器元数据最终归零。
+证据说明：公开实验观察 k8s-cri-task-cgroup 第 4 步，采于 2026-12-15。本实验的 Namespace 精确清理后，只读复核看到 task、cgroup，以及所有尝试对应的 sandbox 和容器元数据最终都归零。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这是同一次实验保存下来的清理观察。
 
 </details>
 
@@ -204,29 +232,29 @@ kubelet 的 PLEG 感知容器变化，生成事件交给 pod worker。SyncPod �
 
 <a id="syncpod期望与当前的差异计算"></a>
 
-### SyncPod 如何把期望交给运行时
+### SyncPod 怎么把期望交给运行时
 
-kubelet 的调谐入口是 SyncPod（v1.34.0 pkg/kubelet/kubelet.go 第 1899 行），接收 Pod 期望对象、mirror Pod，以及来自 PLEG 或缓存的 podStatus。它处理终止、静态 Pod 等状态与前置工作，再把容器同步交给运行时管理器：当前 sandbox 不就绪时需要重建，所需镜像不存在时先拉取，随后才创建和启动容器。
+kubelet 调谐的入口是 SyncPod（v1.34.0 pkg/kubelet/kubelet.go 第 1899 行），它拿到 Pod 的期望对象、mirror Pod，以及来自 PLEG 或缓存的 podStatus。先处理终止、静态 Pod 这类状态和前置工作，再把容器同步交给运行时管理器。当前 sandbox 不就绪就重建，镜像不在就先拉，然后才创建、启动容器。
 
-容器启动过程可沿 startContainer 查看（v1.34.0 pkg/kubelet/kuberuntime/kuberuntime\_container.go 第 199 行）：拉取镜像、生成配置，再经 CRI CreateContainer、StartContainer 启动。更下面的 containerd RunPodSandbox（v1.7.29 pkg/cri/server/sandbox\_run.go 第 59 行）负责建立并启动 Pod 级 sandbox。
+容器启动可以顺着 startContainer 往下看（v1.34.0 pkg/kubelet/kuberuntime/kuberuntime\_container.go 第 199 行），拉镜像、生成配置，再经 CRI 的 CreateContainer、StartContainer 启动。再往下，containerd 的 RunPodSandbox（v1.7.29 pkg/cri/server/sandbox\_run.go 第 59 行）负责建立并启动 Pod 级的 sandbox。
 
-为什么 SyncPod 接收 podStatus，不在每次调谐时自行查询所有运行时状态？PLEG 等状态采集路径维护缓存，调谐复用已获取的状态，减少重复查询。API、缓存与容器状态各有采样时刻，排查时应按对象和时间分别核对。
+SyncPod 为什么要接一个 podStatus 进来，而不是每次调谐自己去查一遍运行时？因为 PLEG 这些采集路径维护着缓存，调谐直接复用拿到的状态，省掉重复查询。代价是 API、缓存和容器状态各有各的采样时间，排查时要按对象和时间分开看。
 
-同一个 Pod 的动作由 pod worker 串行处理，避免并发更新交错，不同 Pod 可以并行。kubelet 使用自己的客户端证书向 API Server 写回本节点 Pod 状态，Node 授权器等规则限定它可访问的对象与动作。
+同一个 Pod 的动作由 pod worker 串行处理，免得并发更新互相穿插，不同的 Pod 可以并行。kubelet 用自己的客户端证书向 API Server 写回本节点 Pod 的状态，能碰哪些对象、做哪些动作，由 Node 授权器等规则限定。
 
 <a id="pleg状态回报与静态-pod-的例外"></a>
 
-### 容器退出后，节点和 API 为什么可能暂时不同步
+### 容器退了，API 为什么可能还没跟上
 
-PLEG 是 Pod Lifecycle Event Generator，负责让 kubelet 感知容器生命周期变化。v1.34.0 通用 PLEG 的 genericPlegRelistPeriod 为 1 秒（kubelet.go 第 206 行），健康检查阈值为 3 分钟。Evented PLEG 以 CRI 事件为主，relist 周期为 300 秒，阈值为 10 分钟（第 210–211 行）。不能在使用 Evented PLEG 的集群里，仅按 1 秒轮询来解释所有状态延迟。
+PLEG 全称 Pod Lifecycle Event Generator，让 kubelet 知道容器生命周期起了变化。v1.34.0 通用 PLEG 的 genericPlegRelistPeriod 是 1 秒（kubelet.go 第 206 行），健康检查阈值 3 分钟。Evented PLEG 以 CRI 事件为主，relist 周期 300 秒，阈值 10 分钟（第 210–211 行）。集群开了 Evented PLEG 的话，状态延迟就不能都拿 1 秒轮询来解释。
 
-relist 发现容器产生或退出后生成事件，触发对应 Pod 的调谐。节点上的执行结果还要经状态管理器写回 API Server，kubectl 才能读到，期间可能有秒级延迟，回报失败时也可能保留更久的旧值。状态来自哪次采样，与进程现在是否存活，需要分别核对。
+relist 发现容器起来或退出，就生成事件，触发对应 Pod 的调谐。节点上的执行结果还要经状态管理器写回 API Server，kubectl 才读得到，中间可能差几秒，回报失败时旧值还会留得更久。状态是哪次采样得来的，和进程现在活不活着，是两个问题。
 
-节点心跳还包括 Node .status 更新和 kube-node-lease 命名空间里的 Lease。node-status-update-frequency 默认值为 10 秒，具体节点失联行为见 node-pressure 课。这些心跳与容器状态回报有关联，但不是同一个字段。
+节点心跳还包括 Node .status 的更新，以及 kube-node-lease 命名空间里的 Lease。node-status-update-frequency 默认 10 秒，节点失联后的具体行为在 node-pressure 课里讲。这些心跳和容器状态回报有关系，但不是同一个字段。
 
-静态 Pod 绕过调度绑定，来自节点本地 manifest 目录。kubelet 启动它，再建立 mirror Pod 供 API 侧查看。删除 mirror Pod 后投影会重建，真正移除静态 Pod 需要处理本地 manifest，属于节点侧操作。
+静态 Pod 不经过调度绑定，来自节点本地的 manifest 目录。kubelet 把它起起来，再建一个 mirror Pod 给 API 那边看。删了 mirror Pod，投影会重建，要真正去掉静态 Pod 得去处理本地 manifest，这是节点侧的操作。
 
-不要把 patch mirror Pod 当成修改静态 Pod 的方法，修改可能被拒绝或覆盖。也不要把容器退出当成 Pod 删除：restartPolicy=Always 时，kubelet 可以在原 Pod 中重新启动容器，Pod UID 不变。
+有人想改静态 Pod，就去 patch mirror Pod，结果修改可能被拒，也可能被覆盖回去。容器退出也不等于 Pod 被删，restartPolicy=Always 时，kubelet 可以在原 Pod 里把容器重新拉起来，Pod UID 不变。
 
 </details>
 
@@ -237,10 +265,10 @@ relist 发现容器产生或退出后生成事件，触发对应 Pod 的调谐�
 
 | 对象 | 观察线索 |
 | --- | --- |
-| API Server | 这条状态何时采样 |
-| kubelet | 当前状态怎样与期望比较 |
-| PLEG | 谁感知了容器变化 |
-| CRI（containerd） | 用哪个 ID 核对同一容器 |
+| API Server | 这条状态是什么时候采的 |
+| kubelet | 当前状态怎么和期望比 |
+| PLEG | 谁发现了容器的变化 |
+| CRI（containerd） | 用哪个 ID 对同一个容器 |
 | shim 与容器进程 | 哪个进程属于这个容器 |
 | cgroup | 限额写在哪一层 cgroup |
 
@@ -250,7 +278,7 @@ relist 发现容器产生或退出后生成事件，触发对应 Pod 的调谐�
 
 换一个场景，再用刚才的机制判断一次。
 
-Pod 仍显示 Running，应用没有响应，restartCount 还在增长。先读哪组信息最能解释这些重启？
+Pod 一直显示 Running，应用却不响应，restartCount 还在往上涨。要解释这些重启，先读哪组信息最直接？
 
 1. 先查节点是否有 MemoryPressure 等压力条件
 2. 查 Service 端点是否已移除这个 Pod
@@ -262,9 +290,9 @@ Pod 仍显示 Running，应用没有响应，restartCount 还在增长。先读�
 
 答案：第 4 项。
 
-先看 lastState.terminated 的 reason、exitCode，以及 kubelet 的 BackOff、Unhealthy 等事件，区分 OOMKilled、普通退出和探针触发的终止。137 常与被杀死有关，但不能只凭退出码就判定 OOM，需要 reason 与其他证据配合。
+先看 lastState.terminated 的 reason、exitCode，再看 kubelet 的 BackOff、Unhealthy 这些事件，分清是 OOMKilled、普通退出，还是探针触发的终止。137 常跟被杀有关，但光凭退出码定不了 OOM，要有 reason 和别的证据配合。
 
-节点压力可引起驱逐，但驱逐不是原 Pod 内 restartCount 增长的同义词，应结合 Evicted、Pod 终态与节点条件另查。端点变化能解释流量资格，不能单独说明容器为什么重启。镜像拉取失败则常见 ErrImagePull/ImagePullBackOff，需要相应事件支持。这里优先拿到退出与重启的直接证据，再沿原因扩展检查。
+想到节点压力的人，是把驱逐和重启混在了一起。节点压力会引起驱逐，但驱逐不会让原 Pod 里的 restartCount 往上涨，要看 Evicted、Pod 终态和节点条件。端点变化只解释流量资格，说明不了容器为什么重启。镜像拉取失败一般表现为 ErrImagePull/ImagePullBackOff，得有对应事件。先拿到退出和重启的直接证据，再顺着原因往外查。
 
 </details>
 
@@ -273,22 +301,22 @@ Pod 仍显示 Running，应用没有响应，restartCount 还在增长。先读�
 <details>
 <summary>展开四种组合与验证方法（教学推演）</summary>
 
-API 仍显示运行，节点上的容器一定还在吗？
+API 里还显示在跑，节点上的容器就一定还在吗？
 
-这个模型固定同一 Pod UID 和一个业务容器，容器此前已上报运行。观察窗口内不重启、不替换，API 仅比较容器状态字段。只改变节点容器是否退出，以及最新状态能否回报。
+同一个 Pod UID、一个业务容器，容器之前已经报过运行。观察窗口内不重启、不替换，API 这边只比容器状态字段。变的只有两样：节点上的容器退没退出，最新状态能不能报上去。
 
 | 组别 | 节点上的容器 | 最新状态回报 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 仍在运行 | 已同步最新状态 | 节点仍运行，API 也显示运行 | 当前节点事实已经回报，两处在本次采样中一致。它只说明这个容器仍运行，不能代替业务请求验证。 | 用同一容器 ID 核对 CRI 状态、task PID 与 API containerStatuses，并记录各自采样时间。 |
-| B | 仍在运行 | 回报中断 | 节点仍运行，API 留着旧运行态 | 回报中断没有使这个已运行进程停止。API 保留的旧值恰好与此刻节点一致，但看不出回报是否仍正常。 | 同时查节点进程、CRI 采样时间和 kubelet 上报错误，不能只看 API 的运行字段。 |
-| C | 已经退出 | 已同步最新状态 | 节点已退出，API 已显示终止 | kubelet 已感知退出并成功回报。模型固定此窗口内不重启，因此 API 可见终止状态。 | 核对同一容器 ID 的 CRI 退出时间、退出码和 API terminated 字段。 |
-| D | 已经退出 | 回报中断 | 节点已退出，API 还显示运行 | 退出尚未成功回报，旧运行态遮住了节点变化。旧容器状态或 Pod phase 都不能证明进程此刻存活。 | 把节点 CRI 退出记录与 API 容器状态放在一起，再查同一时段 kubelet 的上报失败记录。 |
+| A | 仍在运行 | 已同步最新状态 | 节点仍运行，API 也显示运行 | 节点上的现状已经报上去了，这次采样两边一致。这只说明容器还在跑，业务请求通不通还得另验。 | 用同一个容器 ID 去对 CRI 状态、task PID 和 API 的 containerStatuses，各自的采样时间也记下来。 |
+| B | 仍在运行 | 回报中断 | 节点仍运行，API 留着旧运行态 | 回报断了，但进程没因此停。API 里的旧值碰巧和节点眼下一致，看不出回报还正不正常。 | 节点进程、CRI 采样时间和 kubelet 的上报错误一起查，光看 API 的运行字段不够。 |
+| C | 已经退出 | 已同步最新状态 | 节点已退出，API 已显示终止 | kubelet 已经发现退出，也报上去了。这个窗口内设定不重启，所以 API 能看到终止状态。 | 用同一个容器 ID 对 CRI 的退出时间、退出码和 API 的 terminated 字段。 |
+| D | 已经退出 | 回报中断 | 节点已退出，API 还显示运行 | 退出还没报上去，旧的运行态盖住了节点上的变化。旧的容器状态也好，Pod phase 也好，都证明不了进程此刻还活着。 | 把节点上 CRI 的退出记录和 API 的容器状态放在一起，再找同一时段 kubelet 的上报失败记录。 |
 
 </details>
 
 ## 独立复现与预检
 
-使用可丢弃测试集群，kubectl 需获准创建临时 Namespace atlas-kubelet 和 Pod。节点已有 busybox:1.36.1 或等价镜像缓存。crictl/ctr 观察是可选项，只在获准登录的实验节点执行，且全程只读，默认实验不要求宿主权限。先确认 Namespace 为本课独占创建。同名 Namespace 不属于本课、镜像不可用、准入拒绝，或 65 秒未 Ready 时停止，核对归属后清理。
+用可丢弃的测试集群，kubectl 要有权限建临时 Namespace atlas-kubelet 和 Pod。节点上已经缓存了 busybox:1.36.1 或等价镜像。crictl/ctr 观察是可选的，只在获准登录的实验节点上做，全程只读，默认实验不需要宿主权限。Namespace 必须由本课独占创建。碰到这几种情况就先停下：同名 Namespace 不归本课，镜像拉不到，准入拒绝，或者 65 秒还没 Ready。弄清归属以后再清理。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -320,12 +348,12 @@ kubectl -n atlas-kubelet exec web-a -- wget -T 2 -q -O - http://127.0.0.1:8080/
 # 可选（仅获授权的实验节点，只读）：crictl inspect <container-id>；crictl inspectp <sandbox-id>；ctr -n k8s.io tasks ls；读取本次容器 /proc/<pid>/cgroup 与 cpu.max、memory.max
 ```
 
-预期与验证：应看到 Pod Ready、qosClass=Burstable。使用本课 containerd 环境时，containerID 形如 containerd://&lt;id&gt;，describe 中可追踪 Scheduled、Pulled、Created、Started，容器内自请求返回 atlas-web-a。获准执行节点侧观察后，可核对 Pod UID 与 CRI 标签一致、containerID 不同于 sandboxID，cpu.max 为 10000 100000、memory.max 为 33554432。其他运行时或节点配置下的值，应结合环境记录核对，不能直接套用这个样本。
+预期与验证：应看到 Pod Ready、qosClass=Burstable。用本课的 containerd 环境时，containerID 形如 containerd://&lt;id&gt;，describe 里能看到 Scheduled、Pulled、Created、Started，容器里自己请求一次会返回 atlas-web-a。获准做节点侧观察后，可以看到 Pod UID 和 CRI 标签一致、containerID 和 sandboxID 不同，cpu.max 是 10000 100000，memory.max 是 33554432。换了运行时或节点配置，值要结合环境记录来看，不能直接套这个样本。
 
 
 ## 清理
 
-先确认 atlas-kubelet 只属于本课，再执行 kubectl delete namespace atlas-kubelet --wait=true，然后执行 kubectl get namespace atlas-kubelet --ignore-not-found，确认没有输出。节点侧观察只读，不创建额外对象。执行过可选观察时，清理后继续只读核对本次 task 与 cgroup 路径已消失，CRI 已停止对象的元数据则结合异步 GC 分开记录。
+先看清 atlas-kubelet 只归本课，再执行 kubectl delete namespace atlas-kubelet --wait=true，然后执行 kubectl get namespace atlas-kubelet --ignore-not-found，应当没有输出。节点侧观察只读，不建额外对象。做过可选观察的话，清理后再只读看一眼本次的 task 和 cgroup 路径是不是没了，CRI 里已停止对象的元数据要考虑异步 GC，单独记录。
 
 ## 关联实测
 
@@ -358,13 +386,13 @@ kubectl -n atlas-kubelet exec web-a -- wget -T 2 -q -O - http://127.0.0.1:8080/
 
 ## 关联课程与演练
 
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
-- [沿 Task PID 找到父 shim](shim-task.md)
-- [机器有空闲 CPU，任务却在等配额](cpu-quota.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
+- [容器配置查得到，Task 列表里却没有它](shim-task.md)
+- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
 - [apply 成功后，Pod 还在等谁？](pod-journey.md)
 - [刚报完创建超时，容器名又说被占了](cri-timeout.md)
 
-上一篇：[给 Pod 换一个选节点条件](scheduler.md) · 下一篇：[一个 ready 文件，三处状态](probes.md)
+上一篇：[Pod 一直 Pending，先看它绑没绑上节点](scheduler.md) · 下一篇：[删掉一个 ready 文件，哪些状态会跟着变](probes.md)
 
 ---
 

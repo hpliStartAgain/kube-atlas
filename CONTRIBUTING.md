@@ -12,7 +12,7 @@
 - 稳定检查 ID、档案格式版本与课程 `revision` 的区分、完成判定、合并/替换语义、主题外观键与学习档案的隔离：见 [内容与数据契约 · 存档与输入](docs/standards/content-contract.md#存档与输入)。
 - 写作风格、事实边界与外部引用要求：见 [写作与来源](docs/standards/writing-and-sources.md)。
 
-新增原理课须含问题、操作、观察、解释、反例、课后题、版本与公开依据；新增排障演练须保留误判、无效修复与修复后复查。若修复后对象名称或采样窗口变化，仅对确有差异的检查项填写 `afterCommand`，不新增冗余字段，也不改变既有检查 ID 与 `verify` 门槛。
+新增原理课须含问题、操作、观察、解释、反例、课后题、版本与公开依据；新增排障演练须保留误判、无效修复与修复后复查。若修复后对象名称或采样窗口变化，仅对确有差异的检查项填写 `afterCommand`，不新增冗余字段，保持既有检查 ID 与旧档语义；新事件收工采用四项条件。
 
 ## 本地构建、预览与测试
 
@@ -43,34 +43,40 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory "$STAGE"
 
 ### 浏览器端到端检查
 
-在装有 Python Playwright 和目标浏览器的环境中运行以下入口。`--artifacts` 必须指向仓库外尚不存在的新目录；示例先创建临时父目录 `$OUT`，由脚本新建 `browser` 与 `webkit` 子目录。
-
-```bash
+```sh
+python3 -m pip install playwright
+python3 -m playwright install chromium
 OUT="$(mktemp -d)"
-python3 scripts/check.py --browser --artifacts "$OUT/browser"
-python3 tests/journeys.py --engine webkit --full-at root --artifacts "$OUT/webkit"
+python3 -B scripts/integrate.py --skip-build --regress --artifacts "$OUT"
 ```
 
-`scripts/check.py --browser` 会在回环地址提供临时静态站点，自动发现全部 `tests/ui_*.py`（包括主交互与体验检查 `tests/ui_experience.py`、修后阶段命令与提示检查 `tests/ui_phase_commands.py`、课堂图与常用检索词检查 `tests/ui_workbench.py`，以及条件对照、模型、实测和韧性专项，均接收 `--url` 与 `--artifacts`），并运行完整旅程测试（`check.py` 给旅程测试 450 秒超时，常规专项 180 秒）。结束后查看 `$OUT/browser/summary.json` 及对应目录结果，不要把截图、日志或临时档案放进仓库。
+以上命令测试现有产物，Node 测试各自准备输入，浏览器默认使用 Playwright Chromium。可用 `CHROME` 指定其他 Chromium 可执行文件。单个引擎测试接受 `--artifacts` 或 `KUBE_ATLAS_ARTIFACTS`，都未提供时写入系统临时目录。
 
-单独定位问题时，可直接运行下表入口：
 
-| 检查范围 | 从仓库根运行 |
+设置 `FONT_SOURCE` 为外部字体源目录，`OUT` 为新的仓库外产物目录，执行完整重建与回归：
+
+```sh
+python3 -B scripts/integrate.py --font-source "$FONT_SOURCE" --artifacts "$OUT" --regress
+```
+
+`integrate.py` 重建数据、课程书、实验包、v=4 模块映射和字体，运行常规检查、全部 Node 入口及 `tests/ui_*.py`。各浏览器测试启动自己的回环静态服务，结束后关闭。报告与截图保存在产物目录中。浏览器使用 Python Playwright 与已安装的 Chromium，默认使用 Playwright Chromium，`CHROME` 可指定浏览器可执行文件。
+
+| 检查范围 | 入口 |
 | --- | --- |
-| 生成与校验规则 | `python3 -m unittest discover -s tests -p 'build*.py'` |
-| 互动模型、课堂图与实测图 | `node --test tests/*.test.mjs` |
-| 学习档案与错项复习 | `node tests/ui_state.mjs web` 与 `node tests/ui_p2_records.mjs web` |
-| 40 课、17 案与跨路径恢复（Chromium） | `python3 tests/journeys.py --full-at nested --artifacts "$OUT/journeys"` |
-| 40 课、17 案与跨路径恢复（WebKit） | `python3 tests/journeys.py --engine webkit --full-at root --artifacts "$OUT/webkit"` |
+| 生成物、构建器、Node 单测、档案状态 | `python3 -B scripts/check.py` |
+| 核心浏览器与多行命令 | `python3 -B scripts/check.py --browser --artifacts "$OUT"` |
+| 全部课程与阅读到达 | `tests/ui_lessons_integration.py`、`tests/ui_lesson_arrival.py` |
+| 全部案例、四项收工条件与旧档 | `tests/ui_cases_integration.py`、`tests/ui_case_resolution.py`、`tests/ui_case_archive.py` |
+| 键盘、双外观、子路径与窄屏 | `tests/ui_night_chart.py`、`tests/ui_review_fixes.py` |
+| 输出、段落与对象状态 | `tests/ui_text_map.py`、`tests/ui_command_paste.py`、`tests/ui_chart_review.py` |
+| 首开与案例增量传输 | `tests/ui_case_transfer.py` |
+| 只读离线示例 | `scripts/check_readonly.py --artifacts "$OUT"` |
 
-`tests/journeys.py` 支持 `--full-at root|nested`、`--site <静态目录>`（指向独占静态副本）与 `--timeout`（默认 420 秒）。提交说明中请写明实际运行的命令、工具与浏览器版本、覆盖范围及尚未验证的环境。
+浏览器脚本均通过 Python 运行并接收 `--artifacts`。提交说明记录实际工具、浏览器版本、覆盖范围和限制；本地检查不代替真实线上入口验收。
 
-## 静态模块与缓存标识维护
+## 静态模块与缓存
 
-`web/index.html` 在站内 CSS、图标、入口脚本以及内联 `<script type="importmap">` 中使用统一的查询版本标识（当前为 `?v=3`），覆盖 `web/` 下所有静态与动态导入的本地模块（例如 `./models/lesson-scenes.js` 与 `./ui/scene-readings.js`）。
-
-- 在 `web/` 下新增本地 ES 模块时，须同步登记到 `web/index.html` 的 `importmap` 中，避免动态或静态加载绕过版本映射。
-- 准备公开发行候选时，核对 `web/index.html` 中全部样式、图标、入口脚本与 `importmap` 条目使用一致的版本标识，使从缓存旧页升级的浏览器能成套加载新版资源，读者访问正常站点 URL 无需附加查询参数。
+站内 HTML、CSS、图标、入口脚本和 importmap 统一使用 `?v=4`。新增 ES 模块后运行 `python3 -B scripts/update_cache_map.py`，并通过 `--check` 核对。完整重建入口也会更新映射。准备发布时核对资源缓存、MIME、根路径、子路径和旧档续练，按[维护与恢复](HANDOFF.md)保存恢复点。
 
 ## 公开边界与质量核对
 
@@ -83,3 +89,5 @@ python3 tests/journeys.py --engine webkit --full-at root --artifacts "$OUT/webki
 贡献者应确认有权提供所提交内容。应用源码、构建与实验脚本、测试及工程说明按 [MIT](LICENSE) 许可提供；原创课文、问题、讲解、排障叙述、教学图示及生成课文按 [CC BY 4.0](LICENSE-CONTENT) 许可提供，允许署名转载、改编及商业使用。课文中的原创代码片段按代码许可处理。
 
 引用或改编公开复盘、上游讨论或其他外部资料时，须写明原作者、题名、公开链接、原始时间与版本、改编边界及原许可或适用依据。第三方材料沿用各自原许可，不因写入 JSON 或打包分发而变成 MIT 或 CC BY 4.0。详细规则与署名格式见 [许可与署名](docs/standards/licensing-and-attribution.md)。
+
+HTTP 兼容性使用 `tests/ui_http.py` 验证。它使用非安全测试域名和浏览器 DNS 映射，不能用 localhost 或回环 IP 的安全上下文结果替代。完整回归会自动包含该脚本。

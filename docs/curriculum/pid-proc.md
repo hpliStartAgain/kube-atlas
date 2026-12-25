@@ -1,24 +1,24 @@
 <a id="已经是-pid-1ps-为什么还能看见别人"></a>
 
-# PID 是 1，进程列表却像在宿主机
+# 自己是 PID 1，ps 却列出了一屏宿主进程
 
-子进程进入新 PID Namespace，/proc 仍沿用外层挂载。对照两次采样，查清进程编号与列表各从哪里来。
+子进程进了新的 PID Namespace，/proc 还是外层那份挂载。两次采样对照着看，编号从哪儿来，列表又从哪儿来。
 
 ## 本课问题
 
-getpid() 已经返回 1，怎样判断眼前的 /proc 属于哪一层 PID 空间？
+getpid() 都返回 1 了，眼前这个 /proc 是哪一层 PID 空间的？
 
 [动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pid-proc) · 约 35 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
 <a id="步骤-1先固定版本和观察对象"></a>
 
-## 步骤 1：核对版本和进程编号
+## 步骤 1：先分清是谁在报版本、谁在报编号
 
-先确认工具版本，再确认被观察进程的编号。否则，外层终端与隔离子进程的结果很容易被读成同一个现场。
+版本和编号是在两个地方采的。外层终端和隔离出来的子进程，很容易被当成同一个现场。
 
 ### 先预测
 
-外层只有一级 PID 空间。新子进程的 getpid()=1，/proc 沿用外层挂载，还没有重挂。此时比较 /proc/self 的编号与 getpid()，再读 NSpid，会得到哪组结果？
+外层只有一级 PID 空间。新子进程的 getpid()=1，/proc 还是外层那份挂载，没重挂。这时比 /proc/self 的编号和 getpid()，再读 NSpid，会看到什么？
 
 1. 两个编号相同，NSpid 显示一层
 2. 两个编号不同，NSpid 显示两层
@@ -43,11 +43,13 @@ unshare from util-linux 2.37.4
 1
 ```
 
-前两行分别是外层终端采集的内核版本与 unshare 版本，最后的 1 是受限 PID 1 子进程执行 print(os.getpid()) 的结果。版本和编号在两处采集，不能把外层终端当作这个 PID 1。
+前两行是外层终端读到的内核和 unshare 版本，最后那个 1 是受限的 PID 1 子进程自己 print(os.getpid()) 打出来的。外层终端不是这个 PID 1，两边的结果别混着读。
 
 答案：第 2 项。
 
-子进程在新空间中的编号是 1，继承的 procfs 仍按外层空间编号，所以 /proc/self 指向外层编号，NSpid 从外层起显示两级。在子空间内重新挂载 procfs，才会得到编号相同、只显示一层的对照结果。这里观察的是同一进程的两级空间，若编号不同却只有一层，应先核对读取对象与 procfs 归属。
+子进程在新空间里是 1，可继承来的 procfs 还按外层空间编号，所以 /proc/self 指向的是外层编号，NSpid 从外层数起有两级。
+
+选「相同、一层」的，是默认 /proc 会跟着进程一起换空间，其实要在子空间里重挂一次 procfs 才会这样。编号不同却只有一层，这个组合本身就不太对劲，碰到时先看看读的是不是同一个进程、procfs 归谁。
 
 证据说明：2026-12-15，Linux 5.14：外层版本探针与 PID 1 子进程分别采样。
 
@@ -55,9 +57,9 @@ unshare from util-linux 2.37.4
 
 <a id="步骤-2保留旧-procfs只隔离-pid"></a>
 
-## 步骤 2：读取继承的 /proc
+## 步骤 2：先不动 /proc，看继承来的那份
 
-暂时保留旧 procfs，检查进入新 PID 空间后，进程自己的编号与 /proc 的编号能否对上。
+保留旧的 procfs，看进了新 PID 空间以后，进程自己的编号和 /proc 里的编号对不对得上。
 
 ### 操作
 
@@ -75,19 +77,24 @@ procSelfEqualsGetpid=false
 nspidBeforeRemountDepth=2
 ```
 
-getpid=1，两个相等判据却为 false，说明进程已在新 PID Namespace，而继承的 procfs 仍按外层空间编号。nspidBeforeRemountDepth=2 记录了从外层起算的两级编号。
-
-这是 linux-lab.py 内部调用的节选，变量与受控子进程依赖父脚本，不能单独运行。
+getpid=1，两个相等判据却都是 false。进程已经在新 PID Namespace 里了，继承来的 procfs 还在按外层空间编号。nspidBeforeRemountDepth=2，说明从外层数起有两级编号。
 
 证据说明：2026-12-15，继承 procfs 的子进程采样；PID 与 inode 仅显示相等关系。
 
 </details>
 
+<details>
+<summary>补充说明</summary>
+
+这是 linux-lab.py 内部调用的节选，变量和受控子进程都靠父脚本准备，单独跑不起来。PID 和 inode 只公开相等关系。
+
+</details>
+
 <a id="步骤-3由新空间内进程挂载-procfs"></a>
 
-## 步骤 3：在子空间内挂载 procfs
+## 步骤 3：在子空间里重挂一次 procfs
 
-上一组保留了旧挂载。这次只改变 procfs 的归属，再比较同样的两个判据。
+上一组留着旧挂载。这次只换 procfs 的归属，再比同样两个判据。
 
 ### 操作
 
@@ -105,19 +112,26 @@ proc1SamePidNamespace=true
 procSelfEqualsGetpid=true
 ```
 
-本步同样是父脚本调用片段。getpid 仍是 1，proc1SamePidNamespace 和 procSelfEqualsGetpid 变为 true。变化来自新挂载的 procfs。私有 mount namespace 用于避免重挂操作传播到外层。
+getpid 还是 1，proc1SamePidNamespace 和 procSelfEqualsGetpid 都变成了 true。唯一的变化是 procfs 换成了在新空间里挂的那份。用私有 mount namespace，是为了这次重挂不传到外层去。
 
-读取 /proc/self/status 时，还要留意是谁在读。cat、grep 自身也可能成为被观察进程，不能拿两个不同命令的 PID 逐值比较。
+读 /proc/self/status 时留意是谁在读。cat、grep 自己也会变成被观察的进程，两个不同命令打出来的 PID 不能逐个比。
 
 证据说明：同日另一组子进程在新 PID 空间内挂载 procfs 后的采样。
 
 </details>
 
+<details>
+<summary>补充说明</summary>
+
+这一步同样是父脚本调用的片段。
+
+</details>
+
 <a id="步骤-4回看漏掉-fork-的历史反例"></a>
 
-## 步骤 4：回放不带 --fork 的启动
+## 步骤 4：不带 --fork，第二个子进程就起不来了
 
-遇到 Cannot allocate memory，先核对是谁创建子进程、子空间的 PID 1 是否还在，再判断是否真是内存不足。
+看到 Cannot allocate memory，先看是谁在创建子进程、子空间的 PID 1 还在不在，再说是不是真缺内存。
 
 ### 操作
 
@@ -134,19 +148,28 @@ first_child ok
 /bin/bash: fork: Cannot allocate memory
 ```
 
-这条历史命令仅用于回放。unshare 改的是后续子进程的 PID 空间，当前 bash 仍在外层。第一个外部 /bin/echo 进入子空间成为 PID 1，打印后退出，后续创建随即失败。bash 的 echo 内置命令不需要新建进程，外部 /bin/echo 才能形成这个对照。
+unshare 改的是之后的子进程进哪个 PID 空间，当前这个 bash 还留在外层。第一个外部 /bin/echo 进了子空间，成了 PID 1，打印完就退出了。PID 1 一走，这个空间就不再接收新任务，后面的创建全部失败。
 
-ENOMEM 文本本身不足以判定 memcg OOM。还需要核对 PID 1 的生命周期、fork 返回值和内存事件。
+这里特意用外部的 /bin/echo。bash 内置的 echo 不新建进程，做不出这个对照。
+
+所以看到 ENOMEM 别马上想 memcg OOM，先查 PID 1 什么时候没的、fork 返回了什么，再对一下内存事件。
 
 证据说明：2026-12-14，Linux 4.9 / util-linux 2.23.2 的 fork 失败实录。
 
 </details>
 
+<details>
+<summary>补充说明</summary>
+
+这条历史命令只用来回放。
+
+</details>
+
 <a id="步骤-5按-syscall-还原视角形成顺序"></a>
 
-## 步骤 5：沿 syscall 找挂载时点
+## 步骤 5：顺着 syscall，看 procfs 是谁、在什么时候挂的
 
-已经看见两种 /proc 视图，再沿调用顺序确认：由哪个进程挂载，才能得到子空间的视图。
+两种 /proc 视图都见过了。再按调用顺序看一遍，由哪个进程来挂，才能得到子空间的视图。
 
 ### 操作
 
@@ -166,19 +189,24 @@ clone(...) = <child-pid>
 [child] sethostname("syscall-demo", 12) = 0
 ```
 
-这份 util-linux 2.23.2 历史 trace 省略了地址、父子 PID 和退出通知。按行读：unshare 先设置隔离条件，clone 创建子进程，子进程调整挂载传播并挂载 procfs，最后设置主机名。
-
-现代工具的 syscall 或实现顺序可能不同。需要核对的是这些动作之间的语义依赖，不能把这段 trace 当作所有版本的固定输出。
+一行行往下读：unshare 先定好隔离条件，clone 造出子进程，子进程先把挂载传播改成私有，再挂 procfs，最后设主机名。procfs 是子进程在新空间里挂的，所以它看到的是子空间。
 
 证据说明：同一 Linux 4.9 环境的 syscall trace 节选，省略地址、父子 PID 和退出通知。
 
 </details>
 
+<details>
+<summary>补充说明</summary>
+
+这份 util-linux 2.23.2 的历史 trace 省略了地址、父子 PID 和退出通知。现代工具的 syscall 和实现顺序可能不一样，要抓住的是这几个动作之间谁依赖谁，别把它当成所有版本的固定输出。
+
+</details>
+
 <a id="步骤-6确认退出和卸载"></a>
 
-## 步骤 6：检查进程和挂载是否回收
+## 步骤 6：进程退了没有，挂载清了没有
 
-/proc 视图正确之后，还要分别确认实验进程已退出、实验挂载已清理。
+/proc 的视图对了，再看两件事：实验进程退出没有，实验挂载清掉没有。
 
 ### 操作
 
@@ -196,7 +224,9 @@ groupEmptyAfter=true（两组）
 hostOwnedMounts=0
 ```
 
-groupEmptyAfter=true 表示两组受控工作负载均已退出，hostOwnedMounts=0 表示宿主没有遗留实验挂载。信号转发、孤儿回收和 ENOMEM 没有纳入这两组清理采样，需分别取证。
+groupEmptyAfter=true，两组受控负载都退干净了。hostOwnedMounts=0，宿主上没留下实验挂载。
+
+信号转发、孤儿回收和 ENOMEM 不在这两组清理采样里，要另外取证。
 
 证据说明：2026-12-15，两组 PID/procfs 实验的退出与挂载清理读回。
 
@@ -209,25 +239,23 @@ groupEmptyAfter=true 表示两组受控工作负载均已退出，hostOwnedMount
 
 <a id="编号对象和后续子进程空间"></a>
 
-### unshare 改的是下一次子进程出生的位置
+### unshare 改的是下一个子进程出生在哪儿
 
-回到那条没有 --fork 的命令：bash 为什么没变成 1？Linux v5.14 的 copy\_pid\_ns() 决定是否复制 PID Namespace，nsproxy-&gt;pid\_ns\_for\_children 指向后续子进程要进入的空间。unshare(CLONE\_NEWPID) 不会重写当前任务已经拥有的 PID 身份。可以带着这个问题读源码：没有设置 CLONE\_NEWPID 时，copy\_pid\_ns() 返回哪个对象，为什么不创建新编号空间？
+回到那条没带 --fork 的命令，bash 为什么没变成 1？Linux v5.14 的 copy\_pid\_ns() 决定要不要复制 PID Namespace，nsproxy-&gt;pid\_ns\_for\_children 指向后续子进程要进的空间。unshare(CLONE\_NEWPID) 不会改写当前任务已有的 PID 身份。读源码时可以带个问题：没设 CLONE\_NEWPID 时，copy\_pid\_ns() 返回的是哪个对象，为什么不新建编号空间？
 
-一个任务也不只对应一个可见编号。struct pid 的 numbers\[\] 可以记录它在多层空间中的编号，外层 procfs 因而能显示多级 NSpid。getpid() 与继承的 /proc 给出不同编号时，先查各自的空间基准。
+一个任务也不只有一个编号。struct pid 的 numbers\[\] 能记下它在多层空间里各自的编号，所以外层 procfs 能显示多级 NSpid。getpid() 和继承的 /proc 给出的编号对不上，先看两边各以哪个空间为准。
 
-再看历史记录中的 ENOMEM。alloc\_pid() 在分配并发布 PID 时检查 PIDNS\_ADDING，空间终止后便不能继续添加任务，相应错误路径可以返回 ENOMEM。这解释了 PID 1 退出后的生命周期反例，却不表示内存充足时所有 ENOMEM 都与内存无关。排障时先定位失败调用、目标空间和 init 退出顺序，再交叉检查资源事件。
+再看历史记录里的 ENOMEM。alloc\_pid() 分配并发布 PID 时会检查 PIDNS\_ADDING，空间一旦进入终止状态就不能再加任务，对应的错误路径可以返回 ENOMEM。PID 1 退出后的那个反例就是这么来的。但也别反过来认定，只要内存充足，ENOMEM 就和内存无关。排障时先定位是哪个调用失败、目标是哪个空间、init 是什么时候退的，再去对资源事件。
 
 <a id="procfs-的视角有挂载时点"></a>
 
-### ps 读到的视图取决于 procfs 在哪里挂载
+### ps 看到什么，取决于 procfs 在哪儿挂的
 
-两组实验的 getpid 都为 1，进程列表的基准却不同。procfs 挂载时采用挂载进程所属的 PID Namespace。fork 让子进程进入新 PID 空间，但不会自动换掉继承来的 procfs。新建 mount namespace 会复制挂载表，需要先调整传播属性，再挂载新的 procfs，才能让编号与列表使用同一视角。
+两组实验的 getpid 都是 1，进程列表的基准却不一样。procfs 挂载时，用的是挂载它的那个进程所在的 PID Namespace。fork 把子进程送进了新 PID 空间，继承来的 procfs 不会自己换掉。新建 mount namespace 会复制一份挂载表，得先改传播属性，再挂新的 procfs，编号和列表才是同一个视角。
 
-ps 从 procfs 读取信息。它列出外层条目，能说明当前 procfs 仍提供那个视角，不能单凭列表判定任务没有进入新 PID 空间。反方向也一样：hidepid、权限限制或程序过滤都会减少条目，列表很短不等于隔离正确。
+ps 是从 procfs 读的。它列出外层的条目，只说明当前 procfs 还是那个视角，光凭列表判断不了任务有没有进新 PID 空间。反过来也一样，hidepid、权限限制、程序自己过滤都会让条目变少，列表短不代表隔离对了。
 
-检查容器运行时时，把 getpid/NSpid、Namespace 句柄和目标 mountinfo 放在一起看。它们分别回答编号、空间归属和挂载视图的问题。
-
-另一个 2026-12-14 的 Linux 4.9 实录记录了 bash\_pid=1、ps\_lines=397，体现的也是编号与 procfs 视图不同。397 只是那个样本的输出行数，不是进程总数，也不是复现时应得到的常量。这份历史对照与本课 Linux 5.14 的两个相等判据分别采集。
+查容器运行时，把 getpid/NSpid、Namespace 句柄和目标的 mountinfo 放在一起看，它们分别回答编号、空间归属和挂载视图三个问题。
 
 </details>
 
@@ -248,10 +276,10 @@ ps 从 procfs 读取信息。它列出外层条目，能说明当前 procfs 仍�
 
 换一个场景，再用刚才的机制判断一次。
 
-一个工具的 getpid()=1，ps 仍列出外层任务。现在有两个解释：procfs 绑定外层空间，或 ps 的筛选条件不同。先做哪项检查，最直接检验 procfs 的归属？
+某个工具的 getpid()=1，ps 照样列出外层任务。有两种解释：procfs 绑在外层空间上，或者 ps 的筛选条件不一样。先做哪个检查，最直接地看出 procfs 归谁？
 
 1. ps -eo pid,ppid,args（记录进程选择参数）
-2. stat -f /proc（确认挂载的文件系统类型）
+2. stat -f /proc（看挂载的文件系统类型）
 3. readlink /proc/{1,self}/ns/pid
 
 <details>
@@ -259,13 +287,15 @@ ps 从 procfs 读取信息。它列出外层条目，能说明当前 procfs 仍�
 
 答案：第 3 项。
 
-在这里继承的 procfs 中，/proc/1 指向外层 init，self 对应的新进程属于新 PID Namespace。比较两个 PID Namespace 句柄，可以直接核对空间是否相同。ps 参数解释筛选方式，stat -f 确认文件系统类型，二者都不能确定 procfs 的编号基准。应在同一观察进程与时刻读取，并处理权限拒绝或进程退出。
+在继承来的 procfs 里，/proc/1 指向外层的 init，self 却是新空间里的进程。读这两个 PID Namespace 句柄一比，空间是不是同一个就清楚了。
+
+ps 的参数解释的是怎么筛，stat -f 告诉你这是 proc 文件系统，两样都说不出 procfs 按哪个空间编号。两次读要在同一个观察进程、同一时刻做，权限拒绝或进程退出要照实处理。
 
 </details>
 
 ## 独立复现与预检
 
-先在项目根目录用 Python 3 回放公开证据。需要真实比较 PID 与 procfs 时，在有权使用的可丢弃 Linux 上先读 labs/linux/README.md 和固定脚本。脚本要求既有 root、cgroup v2 cpu/memory/pids 控制器、所需依赖，以及可信本地编译的 lab-init。--internal 依赖父脚本，不能直接调用。
+先在项目根目录用 Python 3 回放公开证据。要真比 PID 和 procfs，找一台有权使用、可以丢的 Linux，先读 labs/linux/README.md 和固定脚本。脚本要求已经是 root，有 cgroup v2 的 cpu、memory、pids 控制器和所需依赖，以及本地可信编译的 lab-init。--internal 靠父脚本调用，别直接跑。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -280,12 +310,12 @@ PY
 python3 labs/linux/linux-lab.py
 ```
 
-预期与验证：回放中，两组 PID 都是 1，两个视角判据从 false 变为 true。默认脚本只打印计划。独立 Linux 全包的执行方式见实验说明，资源上限为 1 核、256 MiB、64 tasks、180 秒。包内没有执行 ENOMEM 或信号实验。
+预期与验证：回放里两组 PID 都是 1，两个视角判据从 false 变成 true。默认脚本只打印计划。在独立 Linux 上跑全包的方法见实验说明，资源上限 1 核、256 MiB、64 tasks、180 秒。包里没有做 ENOMEM 或信号实验。
 
 
 ## 清理
 
-证据回放没有写入。真实执行时，固定脚本回收本次创建的进程、cgroup 和目录。若挂载无法卸载，或组内仍有进程，停止删除并保留失败记录。不要调整宿主 /proc，也不要扩大权限重试。
+证据回放不写东西。真跑时，固定脚本回收本次建的进程、cgroup 和目录。挂载卸不掉、或者组里还有进程，就停下不删，留着失败记录。别去动宿主的 /proc，也别放大权限重试。
 
 ## 关联实测
 
@@ -315,11 +345,11 @@ fork/ENOMEM、syscall 顺序及 bash/ps 对照来自 2026-12-14 实录，实验�
 
 ## 关联课程与演练
 
-- [先查两个进程共享哪些 Namespace](ns-handles.md)
-- [TERM 发出之后，进程为什么还在？](signals.md)
-- [挂载隔离之后，还要查传播方向](mount-propagation.md)
+- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
+- [TERM 发出去了，进程怎么还在？](signals.md)
+- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
 
-上一篇：[先查两个进程共享哪些 Namespace](ns-handles.md) · 下一篇：[TERM 发出之后，进程为什么还在？](signals.md)
+上一篇：[容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md) · 下一篇：[TERM 发出去了，进程怎么还在？](signals.md)
 
 ---
 

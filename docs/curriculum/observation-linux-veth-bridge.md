@@ -104,10 +104,10 @@ hostLinksEqual=true
 
 ## 关联阅读
 
-- [沿一对 veth 查收发方向](veth-pair.md)
-- [第一次通信时，网桥知道多少？](bridge-fdb.md)
-- [后端回包了，客户端为什么还在等？](route-nat.md)
-- [ADD 失败后，地址还占着吗？](cni-ipam.md)
+- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
+- [第一次通信，网桥还不认识对方，帧往哪儿走？](bridge-fdb.md)
+- [后端已经回包了，客户端为什么还在等？](route-nat.md)
+- [ADD 失败了，那个 IP 还占着吗？](cni-ipam.md)
 
 ---
 

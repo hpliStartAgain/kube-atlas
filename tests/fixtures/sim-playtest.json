@@ -1,0 +1,1683 @@
+{
+  "version": 1,
+  "attempts": [
+    {
+      "case": "service-selector",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get svc -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get endpoints -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n atlas-lab --show-labels"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe svc atlas-web -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch svc atlas-web -n atlas-lab -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get endpoints -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec client -n atlas-lab -- curl -s http://atlas-web/"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "resolve"
+        }
+      ]
+    },
+    {
+      "case": "oom-restart",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n atlas-lab"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n media"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n media --sort-by=.lastTimestamp"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod imgworker-7c4b9d8f5-2vq8k -n media"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl top pod -n media"
+        },
+        {
+          "type": "exec",
+          "line": "promtool query instant \"container_memory_working_set_bytes{namespace=\\\"media\\\"}\""
+        },
+        {
+          "type": "exec",
+          "line": "kubectl logs imgworker-7c4b9d8f5-2vq8k -n media --previous --tail=20"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy imgworker -n media -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"imgworker\",\"resources\":{\"limits\":{\"memory\":\"1Gi\"},\"requests\":{\"memory\":\"256Mi\"}}}]}}}'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl set resources deployment imgworker -n media --limits=memory=1Gi"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n media"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl top pod -n media"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "resolve"
+        }
+      ]
+    },
+    {
+      "case": "missing-rule",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-b"
+        },
+        {
+          "type": "exec",
+          "line": "ssh node-b systemctl status kubelet"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl logs -n kube-system -l component=kube-controller-manager --tail=20"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -A --field-selector reason=NodeNotReady"
+        },
+        {
+          "type": "exec",
+          "line": "ping -c 2 node-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get --raw=/api/v1/nodes/node-b/proxy/healthz"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "console node-b ip route"
+        },
+        {
+          "type": "exec",
+          "line": "ip route"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl debug node/node-b -it --image=busybox -- ip route"
+        },
+        {
+          "type": "exec",
+          "line": "help"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "journalctl -u kubelet --since 06:15 --no-pager"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "ip route show table local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add from all lookup local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add lookup local priority 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add from all table local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add pref 0 table local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add from all lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n kube-system -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete pod cni-agent-node-b -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n kube-system -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete pod cni-agent-node-c cni-agent-node-e -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add to 192.0.2.21 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl drain node-b --ignore-daemonsets --delete-emptydir-data --force"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl drain node-c node-e --ignore-daemonsets --delete-emptydir-data --force"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl drain node-e --ignore-daemonsets --delete-emptydir-data --force"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add 0 from all lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add fwmark 0 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete node node-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete node node-c node-e"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o wide"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule"
+        }
+      ]
+    },
+    {
+      "case": "missing-rule",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add lookup local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add pref 0 from all lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add priority 0 from all lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add table local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add to 198.51.100.0/24 lookup main pref 100"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule del pref 32767"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "crictl ps"
+        },
+        {
+          "type": "exec",
+          "line": "journalctl -u kubelet -n 30 --no-pager"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete node node-b node-c node-e"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        }
+      ]
+    },
+    {
+      "case": "missing-rule",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl rollout restart daemonset cni-agent -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "networkctl reload"
+        },
+        {
+          "type": "exec",
+          "line": "networkctl reconfigure ens5"
+        },
+        {
+          "type": "exec",
+          "line": "systemctl restart systemd-networkd"
+        },
+        {
+          "type": "exec",
+          "line": "ip route add local 192.0.2.21 dev ens5 scope host"
+        },
+        {
+          "type": "exec",
+          "line": "ip route add 192.0.2.21 dev ens5 scope host"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete pod cni-agent-node-b -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "systemctl restart cni-agent"
+        },
+        {
+          "type": "exec",
+          "line": "systemctl restart kubelet"
+        },
+        {
+          "type": "exec",
+          "line": "systemctl status cni-agent"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl rollout restart daemonset cni-agent -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "git -C ~/deploy-config log -5"
+        },
+        {
+          "type": "exec",
+          "line": "git -C /etc/systemd log -5"
+        },
+        {
+          "type": "exec",
+          "line": "ls /etc/systemd/network"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add from all to 192.0.2.21 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add iif lo lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n kube-system -o wide | grep node-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec -n kube-system cni-agent-node-b -- ip rule add from all lookup local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec -n kube-system cni-agent-gs2gk -- ip rule add from all lookup local pref 0"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl uncordon node-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o wide | grep -v kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "crictl pods"
+        },
+        {
+          "type": "exec",
+          "line": "crictl info"
+        },
+        {
+          "type": "exec",
+          "line": "crictl stats"
+        },
+        {
+          "type": "exec",
+          "line": "systemctl restart systemd-networkd"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        },
+        {
+          "type": "exec",
+          "line": "ip route get 192.0.2.21"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec -n kube-system cni-agent-gs2gk -- cni-agent reconcile"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec -n kube-system cni-agent-gs2gk -- ls"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec -n kube-system cni-agent-gs2gk -- cni-agent --help"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add priority 0 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add from 0.0.0.0/0 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule add 0 lookup local"
+        },
+        {
+          "type": "exec",
+          "line": "ip rule show"
+        }
+      ]
+    },
+    {
+      "case": "pvc-pending",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n report"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod -l app=report-cache -n cache"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod report-cache-6c9f7d8b5-k2v8n -n cache -o yaml | grep -A5 nodeSelector"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pv"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pvc -n cache"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pv pvc-3c1e7a92-5b4d-4f0e-9a61-d2b8c7e04f15 -o yaml | grep -B2 -A15 nodeAffinity"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes --show-labels"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch pv pvc-3c1e7a92-5b4d-4f0e-9a61-d2b8c7e04f15 -p '{\"spec\":{\"nodeAffinity\":{\"required\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"topology.kubernetes.io/zone\",\"operator\":\"In\",\"values\":[\"zone-b\"]}]}]}}}'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl label node node-b1 topology.kubernetes.io/zone=zone-a --overwrite"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete pod report-cache-6c9f7d8b5-k2v8n -n cache"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get node node-b1 --show-labels"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod report-cache-6c9f7d8b5-2es2y -n cache | tail -5"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n cache --sort-by=.lastTimestamp | tail -5"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deployment report-cache -n cache --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/nodeSelector\"}]'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n cache -o wide"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "resolve"
+        }
+      ]
+    },
+    {
+      "case": "priority-chain",
+      "events": [
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n metrics --sort-by=.lastTimestamp | tail -8"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get priorityclass"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-7f4c9d8b6-a1b2c -n tenant-b -o jsonpath={.spec.priorityClassName}"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod ingester-7f4c9d8b6-a1b2c -n tenant-b | head -20"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-5d8f6c7b9-7vq4n -n metrics -o jsonpath={.spec.priority}"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-7f4c9d8b6-a1b2c -n tenant-b -o jsonpath={.spec.priority}"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n tenant-b -o jsonpath={range .items[*]}{.spec.priority}{\" \"}{end}"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n tenant-b -o yaml | grep -i prior"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics -o yaml | grep -i prior"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-7f4c9d8b6-a1b2c -n tenant-b -o yaml"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy ingester -n tenant-b -p '{\"spec\":{\"template\":{\"spec\":{\"priorityClassName\":\"low\"}}}'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy ingester -n tenant-b --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/priorityClassName\",\"value\":\"low\"}]'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy ingester -n metrics --type=json -p '[{\"op\":\"add\",\"path\":\"/spec/template/spec/priorityClassName\",\"value\":\"high\"}]'"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n metrics --sort-by=.lastTimestamp | tail -6"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n tenant-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod ingester-643b1f83-xrg3p -n metrics | tail -8"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod ingester-643b1f83-xrg3p -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl logs ingester-643b1f83-xrg3p -n metrics --tail=15"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pdb -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl top nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get rs -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl logs ingest-gw-6c8f9d5b7-n2q4m -n metrics --tail=10"
+        },
+        {
+          "type": "exec",
+          "line": "curl -sv http://ingest-gw.metrics.svc/healthz"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-643b1f83-xrg3p -n metrics -o yaml"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -l app=ingester -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,PRIO:.spec.priority,CLASS:.spec.priorityClassName,PHASE:.status.phase"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n metrics --sort-by=.lastTimestamp"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -A --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -6"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl scale deploy ingester -n tenant-b --replicas=0"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-643b1f83-xrg3p -n metrics -o jsonpath={.status.conditions}"
+        },
+        {
+          "type": "exec",
+          "line": "curl -s http://198.51.100.162:8080/ready"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec ingester-643b1f83-xrg3p -n metrics -- curl -s localhost:8080/ready"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl scale deploy ingester -n tenant-b --replicas=2"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl rollout restart deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl rollout status deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,CLASS:.spec.priorityClassName"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics | grep -c 1/1"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get endpoints -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get svc -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get resourcequota -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pdb -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get limitrange -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -A --sort-by=.lastTimestamp | tail -10"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl delete pod ingester-7892c2e2-ep1rq -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl top pod -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get ingester -n metrics -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl api-resources | head -30"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get networkpolicies -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get flowschemas"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec ingester-7892c2e2-yo95o -n metrics -- ls -la /data"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl exec ingester-7892c2e2-yo95o -n metrics -- env"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod ingester-7892c2e2-yo95o -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n tenant-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n tenant-b --sort-by=.lastTimestamp"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n tenant-b -o wide"
+        },
+        {
+          "type": "hint"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -A --field-selector reason=Preempted --sort-by=.lastTimestamp | tail -6"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -l app=ingester -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,UID:.metadata.uid,PRIO:.spec.priority,CLASS:.spec.priorityClassName,PHASE:.status.phase"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get priorityclasses"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,CLASS:.spec.priorityClassName,PHASE:.status.phase"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-05 | tail -20"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-04 | tail -20"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pod ingester-80765087-iaogp -n tenant-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-06 | tail -8"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy,sts,job,cj -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-04"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get ds -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get ns"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl top node"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -n metrics --sort-by=.lastTimestamp"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get svc -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get endpoints -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl logs ingester-7892c2e2-yo95o -n metrics --tail=10"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get rs -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl rollout status deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pod ingester-7892c2e2-yo95o -n metrics -o yaml | head -60"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pdb -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get resourcequota -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe pdb -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "curl -s -o /dev/null -w %{http_code} http://203.0.113.82/health"
+        },
+        {
+          "type": "exec",
+          "line": "curl -s -X POST http://203.0.113.82/write -d test"
+        },
+        {
+          "type": "exec",
+          "line": "curl -sv http://203.0.113.80/ 2>&1 | tail -8"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl scale deploy/ingester -n tenant-b --replicas=0"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-05"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get node node-05 -o yaml | head -40"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A --field-selector spec.nodeName=node-05"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,NODE:.spec.nodeName,REQ:.spec.containers[0].resources.requests.memory"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe deploy ingester -n tenant-b"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get events -A --sort-by=.lastTimestamp | tail -15"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl rollout restart deploy/ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-04 | head -40"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-05 | head -40"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy ingester -n metrics --type=json -p \"[{\\\"op\\\":\\\"remove\\\",\\\"path\\\":\\\"/spec/template/spec/priorityClassName\\\"}]\""
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl scale deploy/ingester -n metrics --replicas=3"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl scale deploy/ingester -n metrics --replicas=9"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl patch deploy ingester -n metrics --type=json -p \"[{\\\"op\\\":\\\"add\\\",\\\"path\\\":\\\"/spec/template/spec/priorityClassName\\\",\\\"value\\\":\\\"critical\\\"}]\""
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl describe node node-04 | tail -8"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,REQ:.spec.containers[0].resources.requests.memory,LIM:.spec.containers[0].resources.limits.memory"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "clusterctl scale metrics --nodes=2"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get nodes"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n metrics"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get deploy ingester -n metrics"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "resolve"
+        }
+      ]
+    },
+    {
+      "case": "dns-delay",
+      "events": [
+        {
+          "type": "exec",
+          "line": "help"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n shop -o wide"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get pods -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "conntrack -S"
+        },
+        {
+          "type": "exec",
+          "line": "for i in $(seq 10); do dig +time=2 +tries=1 inventory.shop.svc.cluster.local | grep \"Query time\"; done"
+        },
+        {
+          "type": "exec",
+          "line": "dig inventory.shop.svc.cluster.local"
+        },
+        {
+          "type": "exec",
+          "line": "dig api.example.com"
+        },
+        {
+          "type": "exec",
+          "line": "cat /etc/resolv.conf"
+        },
+        {
+          "type": "exec",
+          "line": "tcpdump -ni any -c 6 \"udp port 53 and host 198.51.100.45\""
+        },
+        {
+          "type": "exec",
+          "line": "date +%T; conntrack -S | grep -o insert_failed=[0-9]* | paste -sd\" \" -"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl apply -f nodelocaldns.yaml"
+        },
+        {
+          "type": "exec",
+          "line": "kubectl get ds -n kube-system"
+        },
+        {
+          "type": "exec",
+          "line": "curl -s -o /dev/null -w \"%{http_code} %{time_namelookup}\" http://inventory.shop.svc.cluster.local/"
+        },
+        {
+          "type": "conclude"
+        },
+        {
+          "type": "evidence"
+        },
+        {
+          "type": "resolve"
+        }
+      ]
+    },
+    {
+      "case": "signals",
+      "events": []
+    },
+    {
+      "case": "page-cache",
+      "events": []
+    },
+    {
+      "case": "cpu-quota",
+      "events": []
+    },
+    {
+      "case": "runc-life",
+      "events": []
+    },
+    {
+      "case": "cri-sandbox",
+      "events": []
+    },
+    {
+      "case": "scheduler",
+      "events": []
+    },
+    {
+      "case": "rollout",
+      "events": []
+    },
+    {
+      "case": "api-admission",
+      "events": []
+    }
+  ]
+}

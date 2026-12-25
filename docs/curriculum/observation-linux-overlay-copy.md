@@ -84,9 +84,9 @@ mountRemovedInsideNamespace=true
 
 ## 关联阅读
 
-- [从 merged 改文件，upper 里留下了什么](overlay-copy.md)
-- [换了根目录，程序靠什么运行？](root-switch.md)
-- [挂载隔离之后，还要查传播方向](mount-propagation.md)
+- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
+- [文件就在新根里，execve 为什么报 ENOENT？](root-switch.md)
+- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
 
 ---
 

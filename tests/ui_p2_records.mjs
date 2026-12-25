@@ -12,9 +12,8 @@ const { newAttempt, appendEvent, emptyArchive, validateArchive } = await import(
 );
 const { validateModelValues } = await import(pathToFileURL(path.join(root, 'models.js')));
 const catalog = new Map();
-for (const group of ['kernel', 'runtime', 'cluster', 'incidents'])
-  for (const x of JSON.parse(await readFile(path.join(root, 'data', group + '.json'), 'utf8')))
-    catalog.set(x.id, x);
+for (const entry of JSON.parse(await readFile(path.join(root, 'data', 'index.json'), 'utf8')))
+  catalog.set(entry.id, JSON.parse(await readFile(path.join(root, 'data', 'items', `${entry.id}.json`), 'utf8')));
 const lesson = catalog.get('pid-proc'),
   incident = catalog.get('service-selector');
 const add = (a, item, type, data) => appendEvent(a, item, type, data, validateModelValues);

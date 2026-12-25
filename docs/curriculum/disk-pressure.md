@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-12 月 11 日 pdf-render 升级到 3.4.0。此后 node-r1、node-r2、node-r3 轮流出现 DiskPressure，每次持续几个小时后消失，又出现在另一台节点上。render 命名空间里已经积了十几个 Evicted 状态的 Pod。眼下 node-r2 正处于 DiskPressure。
+12 月 11 日 pdf-render 升到 3.4.0。此后 node-r1、node-r2、node-r3 轮流出现 DiskPressure，每次持续几个小时就消失，接着出现在另一台节点上。render 命名空间里已经积了十几个 Evicted 的 Pod。眼下 node-r2 正处于 DiskPressure。
 
 影响：被驱逐的 Pod 上正在跑的渲染任务全部失败，PDF 生成失败率约 18%。同一节点上的其他工作负载也被驱逐过。
 
 <details>
 <summary>看案情提要</summary>
 
-12 月 11 日升级后，三台渲染节点轮流出现 DiskPressure，已有十几个 Pod 被驱逐。
+12 月 11 日升级后，三台渲染节点轮流出现 DiskPressure，已经有十几个 Pod 被驱逐。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl describe node node-r2 | grep -E 'DiskPressure|Taints'
 <details>
 <summary>看检查线索</summary>
 
-先看 DiskPressure 的 True 或 False，再读 Taints 中的调度限制。过滤结果省略了表头，两个时间列的含义要回到完整 Conditions 核对，不能都当成故障起点。磁盘压力还可能涉及 inode 余量，具体信号和占用来源需要另查。
+看 DiskPressure 是 True 还是 False，再看 Taints 里有没有调度限制。表头被过滤掉了，两个时间列哪个是起点，要回完整的 Conditions 里看。
 
 </details>
 
@@ -53,7 +53,7 @@ kubectl get events -n render --field-selector reason=Evicted --sort-by=.lastTime
 <details>
 <summary>看检查线索</summary>
 
-按 OBJECT 和 LAST SEEN 区分对象与时段，再读 MESSAGE 中的资源、阈值、可用量、容器用量和 request。比较前先统一单位，裸阈值按字节读，带 Ki 的量按对应单位读。命令只保留末尾三行，空结果或少量事件都不能证明某段时间完全没有驱逐。
+看 OBJECT 和 LAST SEEN，再读 MESSAGE 里的资源、阈值、可用量、容器用量和 request。阈值是裸字节，可用量带 Ki，先换成同一个单位。只留了末尾三行。
 
 </details>
 
@@ -78,7 +78,7 @@ df -h /var
 <details>
 <summary>看检查线索</summary>
 
-Avail 是剩余空间，Use% 是已用比例，先确认 Mounted on 对应要查的文件系统。与驱逐阈值比较时统一单位并核对采样时刻。这次 df 不统计 inode 余量，也不列出空间由谁占用。
+看 Avail 和 Use%，先看清 Mounted on 是不是要查的那块。df 不统计 inode，也不告诉你空间是谁占的。
 
 </details>
 
@@ -101,7 +101,7 @@ du -sh /var/lib/containerd/io.containerd.content.v1.content /var/lib/containerd/
 <details>
 <summary>看检查线索</summary>
 
-三行分别是镜像内容、overlayfs 快照和 Pod 日志的占用。快照目录里既有镜像解包后的只读层，也有每个容器的可写层，大头落在这里时，还要按容器拆开看。
+三行分别是镜像内容、overlayfs 快照和 Pod 日志。快照目录里既有镜像解开的只读层，也有每个容器的可写层，大头落在这里，就再按容器拆。
 
 </details>
 
@@ -125,7 +125,7 @@ crictl stats
 <details>
 <summary>看检查线索</summary>
 
-按 CONTAINER 和 NAME 对应 DISK 与 INODES，分别比较可写层占用和 inode 用量。inode 也包含目录等对象，不能直接当成普通文件数。卷内数据不在这项可写层统计中，另查卷用量。
+按 NAME 对 DISK 和 INODES，看谁的可写层大得离谱。挂进来的卷不算在这一列里。
 
 </details>
 
@@ -134,7 +134,7 @@ crictl stats
 
 ```text
 CONTAINER           NAME                CPU %               MEM                 DISK                INODES
-5d1f8a3c7e92b       pdf-render          212.40              1.83GB              131.2GB             48309
+5d1f8a3c7e92b       pdf-render          212.40              1.83GB              140.9GB             48309
 a07e6c4b9d215       log-agent           1.12                86.4MB              41.0kB              12
 c93b2d7f1e486       metrics-agent       0.86                52.7MB              28.7kB              9
 ```
@@ -150,7 +150,7 @@ kubectl exec -n render deploy/pdf-render -- sh -c 'ls /tmp | wc -l; du -sh /tmp;
 <details>
 <summary>看检查线索</summary>
 
-三行依次是 ls 列出的 /tmp 顶层非隐藏条目数、du 统计的目录用量，以及 df 给出的所在文件系统。条目数不代表目录树内的文件总数，df 的首列也不能代替挂载类型和来源查询。若要判断大小分布或是否独立挂载，还需分项统计和挂载信息。
+三行依次是 /tmp 顶层的条目数、du 算出的目录用量、df 给出的所在文件系统。看 df 的挂载点是 / 还是单独挂的。
 
 </details>
 
@@ -174,7 +174,7 @@ curl -s https://prometheus.ops.example/api/v1/query --data-urlencode 'query=sum(
 <details>
 <summary>看检查线索</summary>
 
-输出是按最近 10 分钟计数器增长速率计算的渲染失败比例，以小数表示。连续观察时要考虑窗口仍包含较早的任务。把失败时段与任务日志、驱逐事件对应起来后，才能判断它们是否有关。
+这是最近 10 分钟的渲染失败比例，用小数表示。要和驱逐挂上钩，得把失败时段和驱逐事件对上。
 
 </details>
 
@@ -252,52 +252,52 @@ kubectl -n render set image deployment/pdf-render pdf-render=registry.example/at
 
 ### 判断说明
 
-- 镜像占满了磁盘（不成立）：镜像内容只有 14 GiB，快照目录里的大头是 pdf-render 的可写层。驱逐后磁盘马上回落，而镜像不会因为驱逐被删掉。镜像内容目录持续增长，或者节点上堆了大量不再使用的镜像版本时，再回头查镜像。
-- 容器日志没有轮转（不成立）：/var/log/pods 只有 2.1 GiB，驱逐消息点名的是容器的临时存储用量。/var/log/pods 或 /var/log 持续增长，某个容器的日志文件远超轮转上限时，才是日志的问题。
-- 节点数据盘出现硬件或文件系统故障（不成立）：压力跟着 pdf-render 在三台节点之间换位置，驱逐后空间立刻释放，硬件或文件系统故障不会这样随 Pod 迁移。内核日志里出现 I/O error，或者文件系统被重新挂载为只读时，再查磁盘本身，这两项可以从内核日志和挂载信息补查。
-- 临时文件写进了容器可写层（成立）：按演练设定，3.4.0 的失败路径留下临时文件，/tmp 位于容器可写层，Pod 没有临时存储限额，request 为 0。样例中 crictl 的可写层显示 131.2GB，容器内 du 显示 /tmp 为 131.1G，两个工具的单位与统计范围要分别读。把它们关联前，还要核对所选 Pod、节点和容器 ID，不能只凭 Deployment 名与大小相近认定是同一份占用。
+- 镜像占满了磁盘（不成立）：磁盘满了，头一个想到的往往是镜像越积越多。可镜像内容只有 14 GiB，快照目录里的大头是 pdf-render 的可写层；驱逐后磁盘马上回落，镜像可不会因为驱逐被删掉。
+- 容器日志没有轮转（不成立）：日志没轮转也常把盘撑满。可 /var/log/pods 只有 2.1 GiB，驱逐消息点名的是容器的临时存储用量。
+- 节点数据盘出现硬件或文件系统故障（不成立）：三台节点都出了事，难免怀疑这批盘有毛病。可压力跟着 pdf-render 换位置，驱逐后空间立刻释放，硬件或文件系统故障不会跟着 Pod 搬家。
+- 临时文件写进了容器可写层（成立）：按演练设定，3.4.0 的失败路径留下了临时文件，/tmp 在容器可写层里，Pod 没有临时存储限额，request 为 0。crictl 显示可写层 140.9GB，折算约 131.2 GiB，容器内 du 显示 /tmp 为 131.1G，两边对得上。驱逐消息点名的也是它。
 
 ### 处置说明
 
-- 清理节点上的无用镜像（不采用）：只能释放没在用的镜像，而镜像内容总共才 14 GiB，pdf-render 的可写层还会接着涨。镜像内容目录确实是主要占用，并且节点上积了大量旧版本镜像时，清理镜像才对路。
-- 临时目录改挂限额 emptyDir（有效）：emptyDir 的 sizeLimit 和容器的临时存储限额，让 kubelet 在 pdf-render 自己超限时只驱逐它，不必等到整台节点告急、连累邻居。request 也让调度器能把它的磁盘需求算进去。3.4.1 修复了清理逻辑，泄漏本身也就止住了。改完复查节点压力、驱逐事件、可写层用量和渲染失败率。
-- 调低 kubelet 驱逐阈值（不采用）：只是推迟驱逐，泄漏照旧。阈值压得太低，磁盘可能被写满，节点上的 kubelet、containerd 和所有 Pod 都会受牵连。阈值明显高于节点实际需要，并且已经确认没有持续增长的占用时，才考虑调低。
-- 给渲染节点换更大的磁盘（不采用）：只能把下一次驱逐推后几天，压力照样轮着出现，成本还更高。负载正常的临时数据量确实超过现有磁盘，并且已经设好限额时，扩盘才有意义。
+- 清理节点上的无用镜像（不采用）：清镜像是腾空间最常见的一招。可它只释放没在用的镜像，镜像内容总共才 14 GiB，pdf-render 的可写层还会接着涨。
+- 临时目录改挂限额 emptyDir（有效）：emptyDir 的 sizeLimit 加上容器的临时存储限额，让 kubelet 在 pdf-render 自己超限时只驱逐它，不必等整台节点告急、连累邻居；request 也让调度器把它的磁盘需求算进去。3.4.1 修了清理逻辑，泄漏本身也止住了。改完复查节点压力、驱逐事件、可写层用量和渲染失败率。
+- 调低 kubelet 驱逐阈值（不采用）：阈值调低，驱逐就没那么容易触发，看着能先止血。可泄漏照旧，只是把驱逐往后推；阈值压得太低，磁盘真被写满，kubelet、containerd 和节点上所有 Pod 都要跟着遭殃。
+- 给渲染节点换更大的磁盘（不采用）：盘大了自然不容易满。可这只能把下一次驱逐推后几天，压力照样轮着出现，成本还更高。
 
 ### 证据解释
 
-**查看 node-r2 的磁盘压力与污点**：先看 DiskPressure 的 True 或 False，再读 Taints 中的调度限制。过滤结果省略了表头，两个时间列的含义要回到完整 Conditions 核对，不能都当成故障起点。磁盘压力还可能涉及 inode 余量，具体信号和占用来源需要另查。
+**查看 node-r2 的磁盘压力与污点**：看 DiskPressure 是 True 还是 False，再看 Taints 里有没有调度限制。表头被过滤掉了，两个时间列哪个是起点，要回完整的 Conditions 里看。
 
-**查看 render 命名空间的驱逐事件**：按 OBJECT 和 LAST SEEN 区分对象与时段，再读 MESSAGE 中的资源、阈值、可用量、容器用量和 request。比较前先统一单位，裸阈值按字节读，带 Ki 的量按对应单位读。命令只保留末尾三行，空结果或少量事件都不能证明某段时间完全没有驱逐。
+**查看 render 命名空间的驱逐事件**：看 OBJECT 和 LAST SEEN，再读 MESSAGE 里的资源、阈值、可用量、容器用量和 request。阈值是裸字节，可用量带 Ki，先换成同一个单位。只留了末尾三行。
 
-**在 node-r2 上查看 /var 所在文件系统**：Avail 是剩余空间，Use% 是已用比例，先确认 Mounted on 对应要查的文件系统。与驱逐阈值比较时统一单位并核对采样时刻。这次 df 不统计 inode 余量，也不列出空间由谁占用。
+**在 node-r2 上查看 /var 所在文件系统**：看 Avail 和 Use%，先看清 Mounted on 是不是要查的那块。df 不统计 inode，也不告诉你空间是谁占的。
 
-**在 node-r2 上分项统计镜像、快照与日志**：三行分别是镜像内容、overlayfs 快照和 Pod 日志的占用。快照目录里既有镜像解包后的只读层，也有每个容器的可写层，大头落在这里时，还要按容器拆开看。
+**在 node-r2 上分项统计镜像、快照与日志**：三行分别是镜像内容、overlayfs 快照和 Pod 日志。快照目录里既有镜像解开的只读层，也有每个容器的可写层，大头落在这里，就再按容器拆。
 
-**在 node-r2 上查看各容器的可写层用量**：按 CONTAINER 和 NAME 对应 DISK 与 INODES，分别比较可写层占用和 inode 用量。inode 也包含目录等对象，不能直接当成普通文件数。卷内数据不在这项可写层统计中，另查卷用量。
+**在 node-r2 上查看各容器的可写层用量**：按 NAME 对 DISK 和 INODES，看谁的可写层大得离谱。挂进来的卷不算在这一列里。
 
-**查看渲染容器的 /tmp**：三行依次是 ls 列出的 /tmp 顶层非隐藏条目数、du 统计的目录用量，以及 df 给出的所在文件系统。条目数不代表目录树内的文件总数，df 的首列也不能代替挂载类型和来源查询。若要判断大小分布或是否独立挂载，还需分项统计和挂载信息。
+**查看渲染容器的 /tmp**：三行依次是 /tmp 顶层的条目数、du 算出的目录用量、df 给出的所在文件系统。看 df 的挂载点是 / 还是单独挂的。
 
-**查询 PDF 渲染失败率**：输出是按最近 10 分钟计数器增长速率计算的渲染失败比例，以小数表示。连续观察时要考虑窗口仍包含较早的任务。把失败时段与任务日志、驱逐事件对应起来后，才能判断它们是否有关。
+**查询 PDF 渲染失败率**：这是最近 10 分钟的渲染失败比例，用小数表示。要和驱逐挂上钩，得把失败时段和驱逐事件对上。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：演练设定：pdf-render 3.4.0 在渲染失败时不再删除 /tmp 下的临时目录。临时文件写入容器的 overlay 可写层，Pod 没有临时存储的 request 和 limit，持续增长使节点可用空间跌破 kubelet 的驱逐阈值。旧容器清理后空间释放，新 Pod 在其他节点上继续累积，压力随之转移。样例中可写层与 /tmp 的用量来自不同工具，归因时需先核对采样对象和单位。
+**原因**：pdf-render 3.4.0 渲染失败时不再删除 /tmp 下的临时目录（演练设定）。/tmp 落在容器的 overlay 可写层，Pod 又没设临时存储的 request 和 limit，文件越积越多，直到节点可用空间跌破 kubelet 的驱逐阈值。pdf-render 被驱逐、空间释放，新 Pod 换到别的节点接着积，压力就这样在几台渲染节点之间轮转。
 
-**机制**：本案把容器可写层、镜像和日志放在节点的 /var 文件系统上。容器写进根文件系统的数据落在 overlayfs 可写层。kubelet 周期性统计磁盘余量，节点压力达到驱逐条件后会出现 DiskPressure 与相应污点，驱逐排序会考虑用量相对 request 的情况。容器清理会释放可写层。设置限额后，kubelet 也可按单个 Pod 的超限情况驱逐，但这仍依赖统计周期，不能当成写入时立即拒绝的硬配额。
+**机制**：本案把容器可写层、镜像和日志都放在节点的 /var 文件系统上。容器往自己根文件系统里写的东西，落在 overlayfs 可写层，和节点共用同一块盘。kubelet 定期统计磁盘余量，低于驱逐阈值就给节点打上 DiskPressure 和 NoSchedule 污点，再挑 Pod 驱逐，挑的时候先看用量是否超过 request，再看优先级，最后看超出多少。容器被清理，可写层也就跟着删了。
 
-先分开读各项证据。node-r2 的 DiskPressure 为 True，带 NoSchedule 污点。三条驱逐消息点名 pdf-render，request 为 0，容器用量用 Ki 表示。阈值 21152713932 字节约为 19.7 GiB，df 的 /var 剩余量显示为 17G。du 显示镜像内容 14G、日志 2.1G、overlayfs 快照目录 158G，快照还包括镜像只读层，不能全部归给一个容器。crictl 中 pdf-render 的 DISK 是 131.2GB、INODES 是 48309，前者按工具的显示单位读，后者是 inode 用量，包含目录等对象。容器内 ls 列出 /tmp 顶层非隐藏条目 48296 个，du 为 131.1G，df 显示其挂载点为 /。这些条目是否都是渲染临时目录、数据是否都来自 node-r2 的这个容器，现有片段没有完整证明。需记录 kubectl exec 实际选中的 Pod，核对其 UID、节点与容器 ID，再与节点统计对应，并补查挂载信息和文件类型。大小相近不能替代对象核对，GB 与 G 也不能直接写成同一组 GiB。
+pdf-render 正好是那个最显眼的。它的临时存储 request 为 0，失败一次就在 /tmp 留一个目录。容器内 /tmp 顶层已经有 48296 个条目，du 为 131.1G。crictl 看到它的可写层 DISK 140.9GB、INODES 48309。node-r2 的 /var 只剩 17G，驱逐阈值是 21152713932 字节，约 19.7 GiB，已经跌破。对比其他几项：镜像内容 14G，日志 2.1G，overlayfs 快照目录 158G，大头都在这个可写层上。三条驱逐消息都点名 pdf-render，它一走，可写层释放，空间回来；补建的新 Pod 落到别的节点，从零开始再积，同样的事换个地方再来一次。这段时间渲染失败率的样例约 18%。
 
-演练给定的临时文件遗留解释了压力随 Pod 迁移的过程。现场要验证这个解释，还应连续比较同一容器、目录与文件系统的增量，检查旧容器清理与空间释放的时间。渲染失败率样例约为 18%，是否由驱逐中断导致，还需把失败任务与事件按时间对应。
+这里唯一要多看一眼的是那两个数。140.9GB 来自 crictl，131.1G 来自容器内 du，看着差了将近 10，主要是进位不同。crictl 按 1000 进位，du 按 1024 进位，140.9GB 折算约 131.2 GiB。两边的统计范围也不完全一样，要归到同一份占用，还得先对上 exec 选中的 Pod、节点和容器 ID。
 
-修复后，DiskPressure 为 False、污点移除，df 的可用量为 148G，快照目录为 27G，镜像与日志变化较小。事件查询没有返回记录，这只描述本次查询，不能推出近 1 小时没有驱逐。要确认连续无驱逐的时段，需记录查询时间、覆盖对象与事件保留范围，持续采集。新容器可写层显示 36.9kB，/tmp 为 2.4M，条目数为 3，df 的挂载点变为 /tmp，具体卷来源仍需挂载信息确认。业务失败率约为 0.3%，复验还应覆盖后续任务和新的统计窗口。
+处置把临时目录改挂带 sizeLimit 的 emptyDir，加上临时存储的 request 和 limit，同时升到修了清理逻辑的 3.4.1。修复后 DiskPressure 为 False，污点移除，df 可用 148G，快照目录降到 27G，镜像和日志几乎没变。新容器的可写层只有 36.9kB，/tmp 为 2.4M、条目数 3，df 显示的挂载点从 / 变成了 /tmp。业务失败率约 0.3%。
 
-**预防**：要求写临时文件的工作负载使用带 sizeLimit 的 emptyDir，并设置临时存储的 request 和 limit。升级验收时观察可写层用量。对单容器可写层增长和 Evicted 事件设告警。
+**预防**：写临时文件的工作负载，统一用带 sizeLimit 的 emptyDir，设好临时存储的 request 和 limit。升级验收时看一眼可写层用量。对单个容器可写层的增长和 Evicted 事件告警。
 
-**边界与反例**：镜像内容目录或日志目录是主要占用时，应清理镜像或修复日志轮转。inode 耗尽而空间充足时，驱逐信号是 inodesFree。磁盘被只读重挂或出现 I/O 错误，属于硬件或文件系统问题。镜像和容器数据单独放在 imagefs 时，阈值和驱逐顺序按两个文件系统分别计算。
+**边界与反例**：DiskPressure 不一定是可写层撑出来的：镜像或日志目录是大头时，该清镜像、修日志轮转；空间够而 inode 用光时，驱逐信号是 inodesFree。
 
 </details>
 
@@ -339,7 +339,7 @@ Taints:             <none>
   DiskPressure     False   Tue, 15 Dec 2026 11:52:30 +0800   Tue, 15 Dec 2026 11:08:14 +0800   KubeletHasNoDiskPressure     kubelet has no disk pressure
 ```
 
-先看 DiskPressure 的 True 或 False，再读 Taints 中的调度限制。过滤结果省略了表头，两个时间列的含义要回到完整 Conditions 核对，不能都当成故障起点。磁盘压力还可能涉及 inode 余量，具体信号和占用来源需要另查。
+看 DiskPressure 是 True 还是 False，再看 Taints 里有没有调度限制。表头被过滤掉了，两个时间列哪个是起点，要回完整的 Conditions 里看。
 
 </details>
 
@@ -359,7 +359,7 @@ a07e6c4b9d215       log-agent           1.08                86.1MB              
 c93b2d7f1e486       metrics-agent       0.91                52.3MB              28.7kB              9
 ```
 
-按 CONTAINER 和 NAME 对应 DISK 与 INODES，分别比较可写层占用和 inode 用量。inode 也包含目录等对象，不能直接当成普通文件数。卷内数据不在这项可写层统计中，另查卷用量。
+按 NAME 对 DISK 和 INODES，看谁的可写层大得离谱。挂进来的卷不算在这一列里。
 
 </details>
 
@@ -376,7 +376,7 @@ curl -s https://prometheus.ops.example/api/v1/query --data-urlencode 'query=sum(
 0.0031
 ```
 
-输出是按最近 10 分钟计数器增长速率计算的渲染失败比例，以小数表示。连续观察时要考虑窗口仍包含较早的任务。把失败时段与任务日志、驱逐事件对应起来后，才能判断它们是否有关。
+这是最近 10 分钟的渲染失败比例，用小数表示。要和驱逐挂上钩，得把失败时段和驱逐事件对上。
 
 </details>
 
@@ -398,7 +398,7 @@ kubectl get events -n render --field-selector reason=Evicted --sort-by=.lastTime
 No resources found in render namespace.
 ```
 
-按 OBJECT 和 LAST SEEN 区分对象与时段，再读 MESSAGE 中的资源、阈值、可用量、容器用量和 request。比较前先统一单位，裸阈值按字节读，带 Ki 的量按对应单位读。命令只保留末尾三行，空结果或少量事件都不能证明某段时间完全没有驱逐。
+看 OBJECT 和 LAST SEEN，再读 MESSAGE 里的资源、阈值、可用量、容器用量和 request。阈值是裸字节，可用量带 Ki，先换成同一个单位。只留了末尾三行。
 
 </details>
 
@@ -416,7 +416,7 @@ Filesystem      Size  Used Avail Use% Mounted on
 /dev/nvme1n1    197G   49G  148G  25% /var
 ```
 
-Avail 是剩余空间，Use% 是已用比例，先确认 Mounted on 对应要查的文件系统。与驱逐阈值比较时统一单位并核对采样时刻。这次 df 不统计 inode 余量，也不列出空间由谁占用。
+看 Avail 和 Use%，先看清 Mounted on 是不是要查的那块。df 不统计 inode，也不告诉你空间是谁占的。
 
 </details>
 
@@ -435,7 +435,7 @@ du -sh /var/lib/containerd/io.containerd.content.v1.content /var/lib/containerd/
 1.9G	/var/log/pods
 ```
 
-三行分别是镜像内容、overlayfs 快照和 Pod 日志的占用。快照目录里既有镜像解包后的只读层，也有每个容器的可写层，大头落在这里时，还要按容器拆开看。
+三行分别是镜像内容、overlayfs 快照和 Pod 日志。快照目录里既有镜像解开的只读层，也有每个容器的可写层，大头落在这里，就再按容器拆。
 
 </details>
 
@@ -454,9 +454,16 @@ kubectl exec -n render deploy/pdf-render -- sh -c 'ls /tmp | wc -l; du -sh /tmp;
 /dev/nvme1n1            197.0G     49.0G    148.0G  25% /tmp
 ```
 
-三行依次是 ls 列出的 /tmp 顶层非隐藏条目数、du 统计的目录用量，以及 df 给出的所在文件系统。条目数不代表目录树内的文件总数，df 的首列也不能代替挂载类型和来源查询。若要判断大小分布或是否独立挂载，还需分项统计和挂载信息。
+三行依次是 /tmp 顶层的条目数、du 算出的目录用量、df 给出的所在文件系统。看 df 的挂载点是 / 还是单独挂的。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+快照目录里还包括镜像只读层，158G 不能全算给一个容器。crictl 的 DISK 按工具的显示单位读，INODES 是 inode 用量，目录等对象也算在内；GB 和 G 不能直接当成同一组 GiB。/tmp 里的条目是不是都是渲染临时目录、数据是不是都出自 node-r2 上这个容器，现有片段没有完整证明，要补查挂载信息和文件类型。现场验证压力随 Pod 迁移，要连续比较同一容器、目录和文件系统的增量，看旧容器清理和空间释放的时间是否吻合。18% 的失败率是不是驱逐中断造成的，要把失败任务和事件按时间对上。设了限额以后，kubelet 也是按统计周期驱逐超限的 Pod，不是写入时当场拒绝的硬配额。修复后事件查询没返回记录，只描述这一次查询；要说清连续无驱逐的时段，得记下查询时间、覆盖对象和事件保留范围。修复后 /tmp 的具体卷来源要看挂载信息。0.3% 的复验还应覆盖后续任务和新的统计窗口。镜像内容目录持续增长、节点上积了大量旧版本镜像时，才回头查镜像、清镜像。/var/log/pods 或 /var/log 持续增长、某个容器日志远超轮转上限时，才是日志问题。内核日志里出现 I/O error，或文件系统被重新挂成只读，再查磁盘本身。阈值明显高于实际需要、又查明没有持续增长的占用时，才考虑调低阈值。正常负载的临时数据量确实超过现有磁盘、限额也设好时，扩盘才有意义。镜像和容器数据单独放在 imagefs 时，阈值和驱逐顺序按两个文件系统分别计算。
 
 </details>
 
@@ -471,8 +478,8 @@ kubectl exec -n render deploy/pdf-render -- sh -c 'ls /tmp | wc -l; du -sh /tmp;
 
 | 组别 | 临时文件清理 | 单 Pod 存储限额 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 及时清理 | 未设置限额 | 用量回落，节点余量稳定 | 及时清理让暂存数据有了上限，没设限额也不一定出现压力。一次空间充足只描述当前窗口，证明不了以后不会增长。 | 按同一个时间窗比较临时目录、可写层用量和节点可用空间。 |
-| B | 及时清理 | 已设置并被统计 | 用量低于限额，没有超限驱逐 | 清理和限额各管各的。暂存量没越过限额时，保护机制用不着触发。没有驱逐，也证明不了限额已经被正确统计。 | 核对限额字段和 kubelet 实际统计的范围，再看这个 Pod 的用量是否一直低于阈值。 |
+| A | 及时清理 | 未设置限额 | 用量回落，节点余量稳定 | 及时清理让暂存数据有了上限，没设限额也不一定出现压力。一次看到空间充足，说的只是当前窗口，以后照样可能涨。 | 按同一个时间窗比较临时目录、可写层用量和节点可用空间。 |
+| B | 及时清理 | 已设置并被统计 | 用量低于限额，没有超限驱逐 | 清理和限额各管各的。暂存量没越过限额时，保护机制用不着触发。没有驱逐，也不等于限额已经被正确统计。 | 核对限额字段和 kubelet 实际统计的范围，再看这个 Pod 的用量是否一直低于阈值。 |
 | C | 持续遗留 | 未设置限额 | 节点可用空间一路下降 | 没有单 Pod 限额时，持续遗留可能先碰到节点压力阈值，再按节点驱逐规则处理。单凭节点压力认不出是谁占的。 | 分项核对可写层、卷、镜像和日志的增量，再关联节点压力和驱逐事件。 |
 | D | 持续遗留 | 已设置并被统计 | 单个 Pod 超限后被驱逐 | 在固定的余量和采样假设下，kubelet 能先发现单 Pod 超限并驱逐它。限额修不了遗留逻辑，重建后还可能接着涨。 | 对照单 Pod 超限事件、统计值和节点剩余空间，再看重建后的增长趋势。 |
 
@@ -483,7 +490,7 @@ kubectl exec -n render deploy/pdf-render -- sh -c 'ls /tmp | wc -l; du -sh /tmp;
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要 kind 或任意一次性测试集群，节点开启临时存储隔离（Kubernetes 默认开启）。读取 configz 和 stats/summary 需要节点代理权限。前 4 条命令只读。第 5 条起会创建一个 Pod，只往 1Mi 上限的 emptyDir 写 2 MiB，用来观察单个 Pod 超限被驱逐。它不制造节点压力，但不能保证在任何环境都毫无影响：节点已有 DiskPressure，或可用空间接近驱逐阈值时，跳过这一部分。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
+需要 kind 或任意一次性测试集群，节点开启临时存储隔离（Kubernetes 默认开启）。读取 configz 和 stats/summary 需要节点代理权限。前 4 条命令只读。第 5 条起会创建一个 Pod，只往 1Mi 上限的 emptyDir 写 2 MiB，用来观察单个 Pod 超限被驱逐。它不制造节点压力，但有些环境里仍可能有影响：节点已有 DiskPressure，或可用空间接近驱逐阈值时，跳过这一部分。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -561,9 +568,9 @@ OverlayFS 复制写与删除做过实测，见课程仓库 labs/linux（观察�
 <details>
 <summary>继续读相关主题</summary>
 
-- [从 merged 改文件，upper 里留下了什么](overlay-copy.md)
-- [节点有压力，先读条件和时间](node-pressure.md)
-- [容器换了，文件该到哪里找？](volume-mount.md)
+- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
+- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+- [容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md)
 - [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
 
 </details>

@@ -4,9 +4,12 @@
 
 新任务使用 [SPEC 模板](TEMPLATE.md)。当前恢复信息见 [HANDOFF](../HANDOFF.md)。
 
-[SPEC 0002](0002-interactive-workbench.md) 于 2026 年 12 月 16 日上线。读者可以点击设备取证，切换夜间与亮色外观，也可以读改写后的课程书、下载实验包。验证结果见该 SPEC，发布版本和恢复方法见 [HANDOFF](../HANDOFF.md)。
+当前交付以 [SPEC 0003](0003-night-chart.md) 为准，部署版本见[线上 version](https://hplistartagain.github.io/kube-atlas/data/version.json)。SPEC 0001、0002 保留历史设计和验证记录。
 
 | 编号 | 标题 | 状态 |
 | --- | --- | --- |
 | [0001](0001-public-learning-lab.md) | 公开交互式学习实验室 | done |
 | [0002](0002-interactive-workbench.md) | 设备现场与全站交互体验升级 | done |
+| [0003](0003-night-chart.md) | 夜间海图与自由终端 | implementing |
+
+体验重做与当前验收范围见 [SPEC 0003](0003-night-chart.md)。

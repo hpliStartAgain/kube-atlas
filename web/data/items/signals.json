@@ -1,0 +1,193 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "不转发",
+          "转发"
+        ],
+        "label": "转发停止信号"
+      },
+      {
+        "choices": [
+          "不回收",
+          "循环回收"
+        ],
+        "label": "回收直属子进程"
+      }
+    ],
+    "cells": [
+      {
+        "check": "按父子 PID 对信号发送记录和 Z 状态，再看父进程是不是还活着。",
+        "signal": "业务还在跑，僵尸记录也还在",
+        "why": "TERM 到了包装进程，没到业务。父进程也没收走已退出子进程的状态，所以业务照跑、僵尸还在，两件事同时出现。"
+      },
+      {
+        "check": "看父进程拿到的子进程退出状态，再单独查业务有没有收到 TERM。",
+        "signal": "业务还在跑，旧僵尸收掉了",
+        "why": "循环回收把已退出子进程的状态收走了，但不会替业务接停止信号。旧僵尸没了，业务还可以接着干活。"
+      },
+      {
+        "check": "比较业务退出的时刻、父进程是谁，以及还没被收走的子进程退出状态。",
+        "signal": "业务退了，状态还没人收",
+        "why": "业务收到 TERM 退出了。父进程不回收，旧子进程和刚退出的任务，状态都可能留着。"
+      },
+      {
+        "check": "停止信号、父进程拿到的退出状态和应用的清理结果，分别看。",
+        "signal": "业务退了，状态也收了",
+        "why": "信号转发让业务退出，循环 wait 收走子进程状态。业务数据清没清干净，还得接着看应用的清理结果。"
+      }
+    ],
+    "cues": [
+      "TERM 最先到了哪个进程",
+      "有没有装信号处理",
+      "业务实际收到了什么信号",
+      "哪个父进程在调 wait",
+      "最终退出状态由谁记下"
+    ],
+    "fixed": "在 Linux 里，活着的包装父进程已经捕获了 TERM。业务只有收到 TERM 才会退出，另外还有一个已经退出的直属子进程。没有别的回收者，等 wait 处理完再观察。",
+    "question": "包装进程收到 TERM 后，业务和退出状态各会怎样？"
+  },
+  "deep": [
+    {
+      "body": "旧样本里那个当 PID 1 的 sleep 收到 TERM 没退，和它平时的表现不一样。PID Namespace 的 init 有特殊保护，普通的可终止信号通常要它自己显式装了 handler 才起作用。祖先 PID 空间发来的 SIGKILL、SIGSTOP 是例外。所以查信号要同时弄清目标和发送者各在哪个空间。\n\n再看 execve。它不建新 PID，还会把大部分已捕获信号的处置重置掉。shell 之前设过 trap，不代表 exec 之后的应用也有对应的 handler。\n\n反过来，自己装了 TERM handler 的应用当 PID 1，是可以优雅退出的。查的时候看当前跑的是哪个程序、在哪个 PID 空间、信号发给了谁、有没有 handler、实际发生在什么时候。运行时记了一条停止请求，只能说明请求发出去了。应用有没有收到合适的信号、清理做没做完，要另找证据。",
+      "title": "查信号，还得看发送者在哪个空间"
+    },
+    {
+      "body": "子进程退出后，状态要父进程用 wait/waitpid 收走。孤儿会被重新挂到合适的 subreaper 或空间 init 下面。PID 1 要是只管拉起业务、从不回收子进程，僵尸记录就会越积越多。wait 结束的是进程的生命周期，不会让已经退出的业务活过来。\n\nPod 的 sandbox 给多个隔离对象当生命周期的锚点，但默认别把 pause 当成所有业务进程共同的 PID 1。先读 shareProcessNamespace，再顺着容器主进程、包装 shell、子进程和运行时状态一路看下去。\n\n应用退出、运行时记录退出、Pod 对象终止，是三件事。一件完成了，另外两件不一定也有了结果。",
+      "title": "业务退出了，退出状态还得有人收"
+    }
+  ],
+  "group": "kernel",
+  "id": "signals",
+  "lab": {
+    "cleanup": "finally 只回收本次 Popen 建的子进程并 wait，不留持久文件。别把目标换成宿主的 PID 1、正在用的容器或者来路不明的进程。",
+    "commands": [
+      "python3 - <<'PY'\nimport subprocess,sys\ncode=\"import signal,time; signal.signal(signal.SIGTERM,lambda s,f:exit(0)); print('ready',flush=True); time.sleep(3)\"\np=subprocess.Popen([sys.executable,\"-c\",code],stdout=subprocess.PIPE,text=True)\ntry:\n print(p.stdout.readline().strip()); p.terminate(); print(\"wait\",p.wait(timeout=4))\nfinally:\n if p.poll() is None: p.kill()\n p.wait(timeout=2)\nPY"
+    ],
+    "expect": "子进程打印 ready 后，父进程发 TERM，正常的话打印 wait=0。中途失败就记下错误，不能算 handler 验证通过。拿它和本课 PID 1 的实录比时，要同时考虑两组条件，一组是普通进程还是 PID 1，一组是有没有装 handler。",
+    "requires": "需要普通 Linux 和 Python 3。只向本次创建的子进程发 TERM，子进程最多活 3 秒，父进程最多等 4 秒。这个练习看的是普通进程的 handler，不建 PID Namespace。"
+  },
+  "minutes": 30,
+  "nodes": [
+    "启动脚本",
+    "应用 PID 1",
+    "业务子进程",
+    "wait 回收",
+    "运行时"
+  ],
+  "order": 3,
+  "question": "同样是 sleep，当上 PID 1 以后，收到 SIGTERM 还会像普通进程那样退出吗？",
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "包装进程转发 TERM，子进程状态交给运行时回收",
+      "包装进程转发 TERM，并循环 wait 回收子进程",
+      "包装进程等业务自然退出，再回收退出状态"
+    ],
+    "prompt": "包装进程还活着，收到 TERM 后业务子进程照样在干活。另一个已经退出的子进程是 Z 状态，PPid 还指着包装进程。怎么分工，才能把这两件事都解决？",
+    "reason": "业务还在干活，要把停止信号传给它；Z 子进程已经退了，要由还活着的父进程去 wait。这是两件事，缺一不可。\n\n「交给运行时」听着省事，可父进程还活着，状态只能由它来收。子进程重新归属以后，通常才轮到 subreaper 接手。等业务自然退出确实能把状态收了，但这次 TERM 业务根本没收到，它不会因此停下。改完以后，业务清理和退出状态还要分别验。"
+  },
+  "related": [
+    "pid-proc",
+    "pids-limit",
+    "capabilities"
+  ],
+  "revision": 1,
+  "scene": "pid",
+  "source": {
+    "factDate": "2026-12-14",
+    "kind": "笔记实测",
+    "links": [
+      {
+        "title": "PID init 信号与父进程语义",
+        "url": "https://man7.org/linux/man-pages/man7/pid_namespaces.7.html"
+      },
+      {
+        "title": "waitpid 状态回收",
+        "url": "https://man7.org/linux/man-pages/man2/waitpid.2.html"
+      },
+      {
+        "title": "Pod 终止流程",
+        "url": "https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination-flow"
+      },
+      {
+        "title": "Pod 共享进程空间",
+        "url": "https://kubernetes.io/docs/tasks/configure-pod-container/share-process-namespace/"
+      }
+    ],
+    "note": "exec、nsenter 和 TERM/KILL 对照取自 2026-12-14 的 Linux 4.9 实录，实验期为 2026-12-11 至 2026-12-14，完整版本见实测环境，未在 2026-12-15 重新采样。公开文本保留数值，进程、路径和 Namespace 标识使用中性名称或相等关系。僵尸状态与 Pod 停止流程是教学推演，普通子进程 handler 脚本为本地练习示例，未计入实测。",
+    "testedEnvironment": "RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1"
+  },
+  "steps": [
+    {
+      "command": "# 历史实验子空间内\n/bin/bash -c 'hostname atlas-init; exec sleep 300'",
+      "evidence": "2026-12-14，Linux 4.9 的 exec 身份实录，仅展示替换后的 PID/PPID。",
+      "explain": "表里的 sleep 是 PID 1，PPID 是 0。execve 换掉了程序映像，PID 原样保留；前面跑 hostname 的那个短命子进程已经退出了。\n\n身份对上了。信号转发和以后的子进程回收，这一步还没查，后面接着看。",
+      "focus": 1,
+      "note": "300 秒的 sleep 只用于回放，文末练习换成了有存活时限的普通子进程。",
+      "output": "替换主机名后的历史摘录：\nPID PPID CMD\n1   0    sleep 300",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "应用 PID 为 1，后台子进程的 PPID 为 1",
+          "应用 PID 变了，后台子进程归外层 init",
+          "应用 PID 为 1，后台子进程已被 exec 回收"
+        ],
+        "prompt": "shell 现在是 PID 1，还带着一个活着的后台子进程。shell 最后执行 exec /app 成功了。替换完成的那一刻，哪组关系成立？",
+        "reason": "execve 只换程序映像，PID 和已有的父子关系都留着，所以后台任务的父进程还是 PID 1。\n\nPID 要变得另起进程，exec 成功不会有这个效果。「被 exec 回收」听着顺，可后台任务还活着，没有退出状态可收，exec 也不做 wait。之后谁接信号、谁管子进程，全看应用自己怎么写。"
+      },
+      "title": "exec 之后，PID 换没换",
+      "why": "停止信号最后要落到某个具体进程上。先看启动脚本是怎么拉起应用的：是另起一个新进程，还是用 exec 让应用接替脚本自己。"
+    },
+    {
+      "command": "# P 必须是本次自建隔离 init 的外层 PID；历史片段\nnsenter -t \"$P\" -u -p -m /bin/bash -c 'echo \"my_pid=$$\"; ps -ef'",
+      "evidence": "同次实验的 nsenter 列表，父子 PID 已按关系脱敏。",
+      "explain": "PID 3 的 bash 是有父进程的，只是父进程在外层空间，当前 procfs 的编号体系里表示不出来，就显示成 PPID=0。这里的 0 只表示父进程不在当前视图里，顺着它查不到进程。PID 6 的 ps 就能看到它的父进程 3。",
+      "focus": 4,
+      "note": "这段 nsenter 演示的是进几个 Namespace 时 setns 再 fork 的思路。容器 exec 还要配置凭据、根目录和会话，别拿这个片段代替。父子 PID 已按关系脱敏。",
+      "output": "my_pid=3\nPID PPID CMD\n1   0    sleep 300\n3   0    /bin/bash -c ...\n6   3    ps -ef",
+      "title": "进到空间里，PPID 为什么是 0",
+      "why": "进入一个已有的 PID 空间，看父进程在当前视图里还能不能显示出来。"
+    },
+    {
+      "command": "# 仅回放旧笔记；信号对象是该实验自建 PID 1\nkill -TERM \"$P\"\nps -p \"$P\" -o pid,ppid,stat,cmd\n# 随后由祖先 PID 空间发 SIGKILL，并 wait 本次启动器",
+      "evidence": "同一自建 PID 1 的 TERM/KILL 对照，未采业务清理结果。",
+      "explain": "TERM 之后 sleep 300 还在，祖先 PID 空间发来 SIGKILL 以后进程才没了。这个 sleep 没装 SIGTERM handler，又是新空间的 init，内核对它有特殊的信号规则，没装 handler 的信号直接被挡掉。\n\n自己装了 handler 的应用当 PID 1，结果就可能不一样，所以别说成「PID 1 都不理 TERM」。进程没了也不代表业务清理做完了，还得看 wait 状态和应用自己的清理证据。",
+      "focus": 1,
+      "output": "SIGTERM 后：sleep 300 仍在\n祖先空间 SIGKILL 后：该实验进程消失",
+      "title": "TERM 不管用，KILL 管用",
+      "why": "身份已经对过，再看同一个自建 init 收到两种信号后的状态，别光凭命令名就预测它会不会退。"
+    },
+    {
+      "command": "# 对自己有权观察的实验子进程\nps -o pid,ppid,stat,comm -p \"$P\"\ngrep -E '^(State|PPid|SigCgt|SigIgn):' \"/proc/$P/status\"",
+      "evidence": "教学状态示例，用于解释 Z 与信号位图。",
+      "explain": "Z 表示任务已经退出，父进程还没用 wait 把退出状态收走。它不是还在跑的业务线程。SigCgt、SigIgn 是十六进制的信号位图，SigCgt 能帮你看出哪些信号被捕获了，但说明不了 handler 会及时把清理做完。\n\n合格的 init 或 subreaper 要干两件事，把目标信号转发下去，循环 wait 回收子进程。这两件事 exec 都不会替你做。",
+      "focus": 3,
+      "note": "Z 状态和位图是教学示例。",
+      "output": "教学对照：State: Z (zombie)\nPPid: <living-parent>\nSigCgt/SigIgn 为十六进制信号位图",
+      "title": "从 Z 状态追到 wait",
+      "why": "有的子进程还在干活，有的已经退出却留着一条记录。先用状态把这两种分开。"
+    },
+    {
+      "command": "# 教学只读：在有权读取的集群，POD/NS 取自实验对象\nkubectl -n \"$NS\" get pod \"$POD\" -o jsonpath='{.spec.shareProcessNamespace}{\"\\n\"}{.spec.terminationGracePeriodSeconds}{\"\\n\"}'",
+      "evidence": "教学 Pod 配置，停止流程需按实际版本与停止信号核对。",
+      "explain": "示例配置是 shareProcessNamespace=false，宽限期 30 秒。默认情况下，每个业务容器一般有自己的 PID 空间，容器主进程就是那个空间的 PID 1。显式打开进程空间共享以后，sandbox 的 init 才是共享空间里的 PID 1。\n\nkubelet 停 Pod 时会走钩子、停止信号和宽限期，到点了可以强杀。宽限期调长，只是给已有的清理逻辑多点时间，补不上缺掉的信号转发和 wait。",
+      "focus": 4,
+      "note": "这是教学配置。具体用哪个停止信号、有哪些版本特性，按实际版本来看。",
+      "output": "教学配置：shareProcessNamespace=false\nterminationGracePeriodSeconds=30",
+      "title": "放到 Pod 里，谁是 PID 1",
+      "why": "把进程层看到的带到 Pod，先看是不是共享进程空间，再判断由谁担 PID 1 的职责。"
+    }
+  ],
+  "summary": "应用由一个包装 shell 拉起，停止信号可能先落到包装进程身上。顺着进程身份、信号位图和 Pod 配置看，业务到底收到了什么，退出的子进程又由谁来 wait。",
+  "tags": [
+    "exec",
+    "nsenter",
+    "SIGTERM",
+    "PID 1",
+    "zombie",
+    "pause"
+  ],
+  "title": "TERM 发出去了，进程怎么还在？"
+}

@@ -4,9 +4,16 @@
   "revision": 1,
   "group": "incidents",
   "title": "偶尔有请求正好多等 5 秒",
-  "summary": "11:00 起，cart 调用 inventory 的 p99 反复出现 5 秒多的尖峰，p50 一直在 5 ms 以内。",
-  "symptom": "11:00 起，cart 调用 inventory 的 p99 延迟反复出现 5.0x 秒的尖峰，p50 一直在 5 ms 以内。集群内名称和外部名称都出现过慢请求，没有固定的 Pod，也没有固定的时刻。",
-  "impact": "约 1% 的下单请求要多等 5 秒，部分前端请求超时后重试，后端压力跟着被放大。",
+  "summary": "11:00 起，cart 调 inventory 的 p99 隔一阵就冲到 5 秒多，p50 一直在 5 ms 以内。",
+  "symptom": "cart 调 inventory，11:00 开始 p99 反复出现 5.0x 秒的尖峰，p50 一直压在 5 ms 以内。集群内的名字和外部名字都慢过，不挑 Pod，也不挑时间点。",
+  "impact": "大约 1% 的下单请求要多等 5 秒。部分前端请求超时后重试，后端压力跟着被放大。",
+  "opening": "11 点开始，cart 调 inventory 隔一阵就有请求卡上 5 秒多，p50 倒一直是几毫秒；下单大概百分之一受影响，前端一重试，后端也跟着吃紧。我扫过一圈，不挑 Pod 不挑时间，集群里外的名字都中过。",
+  "hints": [
+    "5 秒这么整齐，不像是慢慢变慢，更像是有谁在等一个超时。先弄清这 5 秒耗在请求的哪一段。",
+    "看 cart 所在节点上的 DNS 报文：同一个源端口发出去的 A 和 AAAA 查询，两个都有回音吗？再看这台节点 conntrack 统计里的 insert_failed，一分钟里涨了多少。",
+    "在 cart 所在节点上跑这两条，把时间对上：`tcpdump -ni any -c 6 'udp port 53 and host 198.51.100.45'`，以及 `date +%T; conntrack -S | grep -o 'insert_failed=[0-9]*' | paste -sd' '; sleep 60; date +%T; conntrack -S | grep -o 'insert_failed=[0-9]*' | paste -sd' '`。"
+  ],
+  "wrap": "慢的那几次，cart 从同一个源端口一前一后发出 A 和 AAAA，抓到的包里只见 A 的应答，解析器干等了 5 秒才重发；同一分钟里，节点的 insert_failed 涨了 29。这和并发 UDP 查询撞上 conntrack 插入竞态的样子对得上，所以先上了 NodeLocal DNSCache，让查询不再经过 DNS Service 的 DNAT。切过去以后，最慢的解析也在 2 ms 以内，计数一下都没涨。手上只有客户端一侧的 6 个包，单条请求究竟丢在哪还没坐实，这次能说的是缓解管用。",
   "level": "挑战",
   "scene": "dns",
   "minutes": 30,
@@ -98,7 +105,7 @@
       "before": "11:38:01 0.004211\n11:38:02 0.004978\n11:37:56 5.004512\n11:38:02 5.006103",
       "after": "12:21:15 0.001102\n12:21:15 0.001215\n12:21:15 0.001387\n12:21:15 0.001954",
       "focus": 0,
-      "interpret": "第一列是请求开始的时刻，精确到秒，第二列是 time_namelookup，单位为秒，排序后只保留最慢的 4 次。名称末尾的点表示绝对名称，可避免搜索域展开，读数若接近某个固定等待间隔，也只能提示去查重试。关联报文和节点计数时先校准时钟，同一秒内可能有多次查询，还需靠端口、DNS ID 和名称进一步核对。"
+      "interpret": "第一列是请求开始的时刻，第二列是解析耗时，单位秒，只留了最慢的 4 次。看慢的那几次是不是都贴着同一个数。名字末尾带了点，不会按搜索域展开。"
     },
     {
       "id": "coredns",
@@ -107,7 +114,7 @@
       "before": "{} => 0.0021 @[1797306000]\n{} => 0 @[1797306000]",
       "after": "{} => 0.0019 @[1797308700]\n{} => 0 @[1797308700]",
       "focus": 3,
-      "interpret": "第一段是 CoreDNS 请求处理耗时的 p99，单位为秒，第二段是每秒 SERVFAIL 响应数，两条查询都用 10 分钟窗口。与客户端耗时比较前，确认采样窗口和实例范围一致。汇总值不包含未到达 CoreDNS 的请求，也可能掩盖个别副本或单次请求的长尾。"
+      "interpret": "第一个数是 CoreDNS 处理请求的 p99，单位秒；第二个是每秒 SERVFAIL 数。两条都是 10 分钟窗口，只算到了 CoreDNS 的请求。"
     },
     {
       "id": "resolv",
@@ -116,7 +123,7 @@
       "before": "search shop.svc.cluster.local svc.cluster.local cluster.local\nnameserver 203.0.113.10\noptions ndots:5\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"",
       "after": "search shop.svc.cluster.local svc.cluster.local cluster.local\nnameserver 203.0.113.10\noptions ndots:5\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"",
       "focus": 0,
-      "interpret": "nameserver 是 DNS 目标，search 和 ndots 共同影响不带尾点的名称怎样展开。PRETTY_NAME 只说明发行版，实际用的解析器、C 库和重试参数仍需另查。若等待接近解析器的超时设置，再用报文核对是否真的发生重试，不能只凭约 5 秒的耗时定位故障。"
+      "interpret": "看 nameserver、search 和 ndots，再看基础镜像是哪个发行版。PRETTY_NAME 只说明发行版，用的哪套解析器、重试等多久还得另看。"
     },
     {
       "id": "conntrack",
@@ -125,7 +132,7 @@
       "before": "11:37:30\ninsert_failed=412 insert_failed=397 insert_failed=455 insert_failed=388\n11:38:30\ninsert_failed=419 insert_failed=405 insert_failed=461 insert_failed=396",
       "after": "12:21:00\ninsert_failed=1806 insert_failed=1752 insert_failed=1810 insert_failed=1744\n12:22:00\ninsert_failed=1806 insert_failed=1752 insert_failed=1810 insert_failed=1744",
       "focus": 1,
-      "interpret": "每组 insert_failed 都是节点上各 CPU 的累计计数，在相同 CPU 顺序下逐项相减，再相加得到这 60 秒内的增量。先检查两次时间是否覆盖慢查询，重启或计数重置时不能直接相减。增量没有 Pod、DNS ID 或方向信息，只能作为同期线索，确认某条查询的去向还需两端报文。"
+      "interpret": "每组四个数是各 CPU 上 insert_failed 的累计值。两次按相同顺序逐个相减再加起来，就是这 60 秒的增量。再看这一分钟有没有盖住慢请求的时刻。"
     },
     {
       "id": "tcpdump",
@@ -134,7 +141,7 @@
       "before": "11:38:02.114201 lxc3f2a In  IP 198.51.100.45.41873 > 203.0.113.10.53: 7713+ A? inventory.shop.svc.cluster.local. (50)\n11:38:02.114236 lxc3f2a In  IP 198.51.100.45.41873 > 203.0.113.10.53: 1290+ AAAA? inventory.shop.svc.cluster.local. (50)\n11:38:02.115089 lxc3f2a Out IP 203.0.113.10.53 > 198.51.100.45.41873: 7713*- 1/0/0 A 203.0.113.61 (98)\n11:38:07.119402 lxc3f2a In  IP 198.51.100.45.41873 > 203.0.113.10.53: 7713+ A? inventory.shop.svc.cluster.local. (50)\n11:38:07.119455 lxc3f2a In  IP 198.51.100.45.41873 > 203.0.113.10.53: 1290+ AAAA? inventory.shop.svc.cluster.local. (50)\n11:38:07.120311 lxc3f2a Out IP 203.0.113.10.53 > 198.51.100.45.41873: 7713*- 1/0/0 A 203.0.113.61 (98)",
       "after": "12:21:15.402117 lxc3f2a In  IP 198.51.100.45.52206 > 203.0.113.10.53: 4410+ A? inventory.shop.svc.cluster.local. (50)\n12:21:15.402150 lxc3f2a In  IP 198.51.100.45.52206 > 203.0.113.10.53: 9925+ AAAA? inventory.shop.svc.cluster.local. (50)\n12:21:15.402611 lxc3f2a Out IP 203.0.113.10.53 > 198.51.100.45.52206: 4410*- 1/0/0 A 203.0.113.61 (98)\n12:21:15.402689 lxc3f2a Out IP 203.0.113.10.53 > 198.51.100.45.52206: 9925*- 0/1/0 (143)\n12:21:15.731804 lxc3f2a In  IP 198.51.100.45.39114 > 203.0.113.10.53: 2203+ A? inventory.shop.svc.cluster.local. (50)\n12:21:15.731822 lxc3f2a In  IP 198.51.100.45.39114 > 203.0.113.10.53: 5172+ AAAA? inventory.shop.svc.cluster.local. (50)",
       "focus": 1,
-      "interpret": "每行依次是时间、接口、方向、源和目的、DNS ID 和查询类型。先找同一源端口发出的 A 和 AAAA 查询，看两个 DNS ID 各自有没有对应的应答，再看隔多久同一对查询又出现。这里只抓了 6 个包，又只在一侧，没看到的应答可能还在后面，单侧记录也定位不了缺失发生在哪一段。"
+      "interpret": "每行依次是时间、接口、方向、源和目的、DNS ID 和查询类型。找同一个源端口发出的 A 和 AAAA，看两个 ID 各自有没有应答，隔多久同一对查询又出现。只抓了 6 个包，没看到的应答可能还在后面。"
     },
     {
       "id": "kernel",
@@ -143,29 +150,29 @@
       "before": "4.4.65-k8s",
       "after": "4.4.65-k8s",
       "focus": 1,
-      "interpret": "把版本号和上游合入相关修复的版本比一比。发行版常把补丁回移到旧版本号里，版本号低不等于没有修复，要对照构建记录。前后两组样本对照时，也要确认内核有没有换过。"
+      "interpret": "拿这个版本号去和上游合入修复的版本比。发行版常把补丁回移到旧版本号上，版本号低不一定没修。"
     }
   ],
   "hypotheses": [
     {
       "label": "CoreDNS 负载过高，处理变慢",
       "correct": false,
-      "reason": "10 分钟窗口里，服务侧 p99 约 2 ms，SERVFAIL 速率为 0。整体过载的可能因此变小，单个请求的长尾还没核实。\n\n同一条查询在 CoreDNS 内部停留很久，或者同期出现明显的排队和限流，再回来看这一条。"
+      "reason": "解析慢，最先怀疑的往往是 CoreDNS 忙不过来。可 CoreDNS 这边 p99 才 2 ms，一个 SERVFAIL 都没有，不像过载。不过它只统计收到的请求，丢在半路的这里看不见。要是看到同一条查询在 CoreDNS 里停了很久，或者同期有明显的排队、限流，再回头看这一条。"
     },
     {
       "label": "ndots:5 放大了搜索域查询",
       "correct": false,
-      "reason": "慢样本里有绝对名称。域名末尾的点让查询跳过了搜索域，5 秒的台阶还在。\n\n如果只有短名称慢，就比较展开前后的查询次数和解析耗时。"
+      "reason": "ndots:5 会让短名字按搜索域挨个试一遍，确实常把解析拖慢。但慢样本里查的是带尾点的绝对名称，搜索域根本没展开，5 秒的台阶照样在。要是只有短名字慢，再比较展开前后的查询次数和解析耗时。"
     },
     {
       "label": "节点 conntrack 插入出现竞态",
       "correct": true,
-      "reason": "慢请求那段时间里，同一源端口发出的并发查询约 5 秒后重试，节点的插入失败计数也在增长。可以把它列为优先假设，但还要按时钟、查询 ID、域名和类型把客户端和服务端两侧的记录对上，才能缩小缺口所在的范围。"
+      "reason": "慢请求那段时间，同一个源端口发出的并发查询约 5 秒后重发，节点的 insert_failed 也在涨，几样东西在时间上对得上，可以列为头号假设。想把缺口落到具体哪一段，还得按时钟、查询 ID、名字和类型，把客户端和服务端两侧的记录一条条对上。"
     },
     {
       "label": "上游 DNS 对集群限速",
       "correct": false,
-      "reason": "集群内名称也出现了慢样本。这个服务名在本案配置里由 CoreDNS 直接应答，不需要访问外部上游。\n\n只有外部名称变慢，同时上游出现限流响应或超时增多时，才考虑这一条。"
+      "reason": "外部名字也慢过，容易想到上游 DNS 在给集群限速。可集群内的名字一样慢，而这个服务名在本案配置里由 CoreDNS 直接应答，根本不出集群。只有外部名字变慢，同时上游出现限流响应或超时变多，才轮到这一条。"
     }
   ],
   "fixes": [
@@ -173,25 +180,25 @@
       "label": "CoreDNS 扩到 6 个副本",
       "command": "kubectl -n kube-system scale deployment coredns --replicas=6",
       "correct": false,
-      "reason": "目前没有 CoreDNS 整体容量不够的证据。扩容还会改变端点集合，给对照多加一个变量。\n\n看到持续排队和 CPU 饱和时，再评估扩容。"
+      "reason": "解析慢就加副本，是最顺手的一招。可眼下没有 CoreDNS 容量不够的迹象，扩容还会改变端点集合，给前后对照平白多出一个变量。看到持续排队和 CPU 饱和，再来评估扩容。"
     },
     {
       "label": "给 cart 加 single-request-reopen",
       "command": "kubectl -n shop patch deployment cart --type=merge -p '{\"spec\":{\"template\":{\"spec\":{\"dnsConfig\":{\"options\":[{\"name\":\"single-request-reopen\"}]}}}}}'",
       "correct": false,
-      "reason": "只改 cart，覆盖不了整台节点的解析路径。用 musl 的应用也不能靠这个 glibc 选项。\n\n已经核对过解析器和影响范围，只需要给个别 glibc 工作负载做临时缓解时，可以用它。"
+      "reason": "single-request-reopen 让 glibc 在同一端口的两条查询没处理好时，关掉套接字换个新的再发，常被拿来绕开这类问题。可它只改了 cart，整台节点的解析路径没变；用 musl 的应用也不认这个 glibc 选项。已经查清解析器和影响范围、只想给个别 glibc 工作负载临时止血时，可以用它。"
     },
     {
       "label": "kube-proxy SNAT 启用 --random-fully",
       "command": "# 演练模拟：修改 kube-proxy 配置，为 SNAT 启用 --random-fully",
       "correct": false,
-      "reason": "补丁作者明确说过，--random-fully 修的是另一种 SNAT 端口分配竞态，对这个问题无效。改 kube-proxy 还会影响整个节点的出站流量。\n\n出站连接超时和 SNAT 端口冲突有关，而不是 DNS 的 DNAT 时，才轮到它。"
+      "reason": "SNAT 端口冲突也是 conntrack 里的老问题，听着很像。可补丁作者明确说过，--random-fully 修的是另一种 SNAT 端口分配竞态，对这个问题没用；改 kube-proxy 还会牵动整个节点的出站流量。出站连接超时、而且跟 SNAT 端口冲突有关时才轮到它，这次 DNS 走的是 DNAT。"
     },
     {
       "label": "部署 NodeLocal DNSCache",
       "command": "# 按 Kubernetes 文档部署 NodeLocal DNSCache（演练模拟）\nkubectl apply -f nodelocaldns.yaml\nkubectl -n kube-system rollout status daemonset node-local-dns",
       "correct": true,
-      "reason": "本案是 kube-proxy 的 iptables 模式。先让试点节点的流量走本机缓存，绕开 Pod 到 DNS Service 的 DNAT 和连接跟踪，再对比节点计数增量、成对查询的响应和解析尾延迟。缓存同时会改变命中率和上游负载，缓解见效之后，原因仍要继续核实。"
+      "reason": "本案是 kube-proxy 的 iptables 模式。先挑试点节点，让 Pod 的 DNS 查询落到本机缓存，绕开 Pod 到 DNS Service 的 DNAT 和连接跟踪，再对比节点计数的增量、成对查询有没有都回来、解析尾延迟降没降。缓存也会改变命中率和上游负载，见效说明缓解管用，原因本身还要接着查。"
     }
   ],
   "required": [
@@ -206,13 +213,14 @@
     "latency"
   ],
   "debrief": {
-    "cause": "节点 DNS 路径上的 conntrack 插入竞态是优先假设。11:38:02 的慢请求、同源端口的成对重试和节点计数的增长，在时间上对得上。可是客户端一侧的 6 个包确认不了具体在哪里丢包，也没法把 29 次插入失败算到某一条查询上。试点切到本机缓存后，三项复验都有改善。本案能确认的是缓解有效，单次请求的根因还待验证。",
-    "mechanism": "在历史实现里，同一五元组的两条并发 UDP 查询，可能各自建立一条尚未确认的连接跟踪条目。确认时如果发生无法合并的冲突，其中一个请求可能到不了 DNS 端点。解析器等到超时再重发，就可能出现约 5 秒的台阶。A 和 AAAA 的查询类型以及 DNS ID 都不在传输层五元组里。\n\n回到本案的证据。200 次解析里有两次超过 5 秒，其余都在 5 ms 以内。11:38:02 那次，同一源端口间隔 35 微秒发出 A（7713）和 AAAA（1290）查询，先看到了 A 的应答，约 5 秒后这两条查询又出现了一次。第 6 个包是另一个 A 应答，采样到此为止，之后有没有收到 AAAA 并不知道。同一节点 60 秒内的 insert_failed 增量是 7 + 8 + 6 + 8 = 29，窗口覆盖了 11:38:02 的慢样本，但这是整台节点的计数。CoreDNS 侧 10 分钟 p99 约 2 ms，SERVFAIL 为 0，这降低了服务整体过载的可能，却看不到没到达的查询。cart 用 Debian 的 glibc 解析器，默认重试等待约 5 秒。内核 4.4.65-k8s 早于上游合入相关改动的版本，发行版可能回移了补丁，还要对照构建记录。两组样本的内核版本相同，这次对照里没有版本切换。\n\n本案用 NodeLocal DNSCache 改变 Pod 的第一跳。在 kube-proxy 的 iptables 模式下，节点缓存也监听 kube-dns 的 ClusterIP，所以 Pod 的 nameserver 可以保持不变。命中时由节点直接回答，未命中时由本机缓存去查 CoreDNS，上游可以用 TCP。因此这项处置同时改变了转发路径、请求量和传输方式。\n\n处置后，最慢的解析样本也在 2 ms 以内，同样长度的计数窗口增量为 0，第一对查询都在 1 ms 内得到响应。AAAA 返回零条答案，这仍然是一个有效响应。",
-    "prevention": "按节点跟踪解析耗时分布和 insert_failed 增量，和同等负载的健康节点对照。变更前先留好样本，挑少量节点试点，核对缓存就绪、错误率和尾延迟，出现异常就恢复原来的解析路径。升级内核前，核对发行版实际带了哪些补丁。",
-    "boundary": "先校准两端时钟，再用源端口、DNS ID、名称和类型把同一轮查询关联起来，同时考虑地址转换。如果目标端收到了查询并及时发出响应，就继续查回程和客户端。如果查询没到目标端，还要分清是转发、丢包还是采集遗漏。内核版本号和单个节点的计数，都不能单独确认竞态。"
+    "cause": "头号嫌疑是节点 DNS 路径上的 conntrack 插入竞态。11:38:02 的慢请求、同一源端口的成对重发和节点计数的增长，在时间上对得上。但客户端一侧只有 6 个包，看不出具体丢在哪，那 29 次插入失败也没法算到某一条查询头上。试点切到本机缓存后，三项复验都好了。本案坐实的是缓解有效，单次请求的根因还待验证。",
+    "mechanism": "在历史实现里，同一五元组上并发的两条 UDP 查询，可能各自建一条还没确认的连接跟踪条目。确认时撞上无法合并的冲突，其中一个请求就可能到不了 DNS 端点，解析器只能等到超时再重发，于是出现约 5 秒的台阶。A 和 AAAA 的查询类型、DNS ID 都不在传输层五元组里，在 conntrack 眼里，这两条查询长得一模一样。\n\n回到本案。200 次解析里有两次超过 5 秒，其余都在 5 ms 以内。11:38:02 那次，同一源端口隔 35 微秒发出 A（7713）和 AAAA（1290），先看到了 A 的应答，约 5 秒后这一对查询又出现了一次。第 6 个包是另一个 A 应答，采样到此为止，AAAA 后来有没有回来不知道。同一节点 60 秒内 insert_failed 涨了 7 + 8 + 6 + 8 = 29，窗口盖住了 11:38:02 的慢样本，但这是整台节点的计数。\n\n再看旁证。CoreDNS 侧 10 分钟 p99 约 2 ms，SERVFAIL 为 0，服务整体不像过载，只是看不到没到达的查询。cart 用的是 Debian 的 glibc 解析器，默认重试等待约 5 秒。内核 4.4.65-k8s 早于上游合入相关改动的版本，但发行版可能回移了补丁，要看构建记录才知道。前后两组样本内核版本相同，这次对照里没换过内核。\n\n处置用 NodeLocal DNSCache 换掉 Pod 的第一跳。在 kube-proxy 的 iptables 模式下，节点缓存也监听 kube-dns 的 ClusterIP，Pod 的 nameserver 不用改。命中时节点直接回答，没命中时由本机缓存去问 CoreDNS，上游可以走 TCP。这一刀同时改了转发路径、请求量和传输方式。处置后最慢的解析也在 2 ms 以内，同样长度的计数窗口增量为 0，第一对查询都在 1 ms 内得到响应。AAAA 返回零条答案，这也是一个有效响应。",
+    "prevention": "按节点盯解析耗时分布和 insert_failed 增量，拿同等负载的健康节点作对照。变更前先留样本，挑少量节点试点，看缓存就绪、错误率和尾延迟，有异常就切回原来的解析路径。升级内核前，查清发行版实际带了哪些补丁。",
+    "boundary": "内核版本号和单台节点的计数，单独拿出来都坐实不了竞态。要把同一轮查询两端对上，先校准时钟，再用源端口、DNS ID、名字和类型去关联，别忘了中间还有地址转换。",
+    "note": "两端对上以后，如果目标端收到了查询并及时发出响应，就接着查回程和客户端；如果查询没到目标端，还要分清是转发、丢包还是采集遗漏。本案的报文、计数和时间按公开复盘重建，客户端一侧只抓了 6 个包，节点计数没有 Pod 和查询粒度。"
   },
   "lab": {
-    "requires": "一个可丢弃的 Kubernetes 集群，能以 root 身份登录运行客户端 Pod 的节点，节点上装好了 conntrack 和 tcpdump。节点上的两条命令都是只读的。客户端只在本次新建的命名空间里循环解析 200 次，不给共享 DNS 加压。开始前用 kubectl config current-context 确认目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 变量才能保留。",
+    "requires": "一个可丢弃的 Kubernetes 集群，能以 root 身份登录运行客户端 Pod 的节点，节点上装好了 conntrack 和 tcpdump。节点上的两条命令都是只读的。客户端只在本次新建的命名空间里循环解析 200 次，不给共享 DNS 加压。开始前先跑 kubectl config current-context，看清楚目标是本次新建的一次性集群，不要在共享或生产集群执行。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 变量才能保留。",
     "commands": [
       "kubectl config current-context && kubectl get nodes -o wide",
       "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-dns-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",
@@ -223,7 +231,7 @@
       "kubectl exec -n \"$NS\" dnsclient -- sh -c 'for i in $(seq 200); do s=$(date +%s%N); getent ahosts kubernetes.default.svc.cluster.local >/dev/null; e=$(date +%s%N); echo \"$(date +%T) $(( (e-s)/1000000 ))\"; done | sort -k2 -n | tail -5'",
       "# 循环结束后再次记录计数\nconntrack -S | grep -o 'insert_failed=[0-9]*' | paste -sd' '"
     ],
-    "expect": "把客户端耗时、查询和应答的时间、同一节点计数的增量放在一起对照。这个实验不一定能观察到慢样本。insert_failed 是节点级计数，可能来自别的流量，单侧采样也可能漏包。先用一致的时间窗口提出假设，再用服务端的独立观察去核实。",
+    "expect": "把客户端耗时、查询和应答的时间、同一节点计数的增量放在一起看。这个实验不一定能观察到慢样本。insert_failed 是节点级计数，可能来自别的流量，单侧采样也可能漏包。先用一致的时间窗口提出假设，再用服务端的独立观察去验证。",
     "cleanup": "先在节点上停止 tcpdump（Ctrl+C），再在同一终端执行：test \"$(kubectl get namespace \"$NS\" -o jsonpath='{.metadata.labels.atlas\\.example/lab-run}')\" = \"$RUN\" && kubectl delete namespace \"$NS\" --wait=true；随后 kubectl get namespace \"$NS\" 应返回 NotFound。清理只在运行编号标签与 $RUN 一致时删除；标签不一致、变量丢失，或第一步创建命名空间就失败时，不执行删除，直接结束。"
   },
   "source": {
@@ -287,17 +295,17 @@
       },
       {
         "signal": "目标端收到，响应晚于等待",
-        "why": "送到不等于解析及时。完整记录如果显示处理时间跨过了等待预算，就能解释客户端的等待，不应判成前向丢包。",
+        "why": "送到不等于解析及时。完整记录如果显示处理时间跨过了等待预算，客户端的等待就有了解释，别判成前向丢包。",
         "check": "比较同一查询在服务端的接收和发送时刻，再对上客户端的重试。"
       },
       {
         "signal": "首轮没送到，处理耗时看不见",
-        "why": "这一轮在服务端处理之前就被丢了，服务端处理得再快也体现不出来。两端的缺口仍不足以单独确认 conntrack 竞态。",
+        "why": "这一轮在服务端处理之前就被丢了，服务端处理得再快也体现不出来。光凭两端的缺口，还定不了就是 conntrack 竞态。",
         "check": "核对同一查询两端的完整记录和采集丢包计数，再查中间的转发位置。"
       },
       {
         "signal": "首轮没送到，服务端慢也被遮住",
-        "why": "首轮没送到时，从这一轮看不出服务端慢不慢。重试到达后的处理时间要另外关联，不能把两轮报文混成一条。",
+        "why": "首轮没送到时，从这一轮看不出服务端慢不慢。重试到达后的处理时间要另外关联，别把两轮报文混成一条。",
         "check": "分别标出首轮和重试，核对每一轮两端的时刻。节点累计计数只当同期线索。"
       }
     ],

@@ -143,9 +143,9 @@ unlink 独占文件后，本次 file 降为 0。随后进程实际退出，worke
 
 ## 关联阅读
 
-- [文件写了 80 MiB，内存只限 50 MiB](page-cache.md)
-- [进程以 137 结束，从哪里查原因](memory-oom.md)
-- [一个进程，占了几个任务名额](pids-limit.md)
+- [内存只给 50 MiB，怎么写完了 80 MiB 的文件？](page-cache.md)
+- [进程以 137 退出，谁杀的？](memory-oom.md)
+- [pids.max=5，为什么起不了五个子进程？](pids-limit.md)
 
 ---
 

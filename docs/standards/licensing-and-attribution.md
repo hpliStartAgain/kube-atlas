@@ -32,7 +32,7 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 
 当前已集成的 40 节原理课、17 起值班演练及 [实测回放目录](../curriculum/README.md#实测回放) 所列观察记录中，第三方归属范围如下。
 
-- 静态站点、构建脚本、实验脚本与测试均为原创实现，未打包分发第三方前端框架、第三方图标库或外部字体（界面使用系统字体、原创 SVG 与原创静态封面图 `web/assets/kube-atlas.png`）。本地浏览器测试可选依赖 Playwright，不随静态站点分发。
+- 静态站点、构建脚本、实验脚本与测试均为原创实现，未打包分发第三方前端框架或第三方图标库。界面使用系统正文字体、裁剪字体和原创 SVG。本地浏览器测试可选依赖 Playwright，不随静态站点分发。
 - 课文、实验指南与实测回放中引用的 Linux man-pages、Linux 内核文档与源码、OCI Runtime Specification、Kubernetes、containerd、CoreDNS、systemd 与 BusyBox 资料仅作参考链接和机制核对依据，归各自作者与原许可。
 - 以下 6 起值班演练（5 篇公开事故文章与 1 起上游 issue 讨论）在各自 `content/incidents/<id>.json` 的 `source` 字段及生成课文的「来源」节中分别说明原文事实与教学模拟边界。演练中的集群规模、对象名、地址、指标、日志与命令输出均为教学构造，不是原事故现场数据，外部链接不授予原文转载权。
 
@@ -50,3 +50,9 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 ## 代码复用
 
 MIT 代码复用须按 [LICENSE](../../LICENSE) 保留版权与许可声明。完整许可和免责声明随源码及适用的分发包保留。MIT 标准文本来源为 [Open Source Initiative](https://opensource.org/license/mit)。
+
+## 界面字体
+
+标题使用 Google Noto 项目的 Noto Serif SC（Google LLC 与 Noto contributors），按字形裁剪并固定为 600 字重，分发名为 Atlas Serif。命令使用 IBM Plex 项目的 IBM Plex Mono（IBM Corp.，Mike Abbink 与 Bold Monday），裁剪为 Latin 字形，分发名为 Atlas Mono。两者均按 SIL Open Font License 1.1 分发，原作者、版权与完整条款分别保留在 [Noto 字体许可](../../web/fonts/OFL-NotoSerifSC.txt) 和 [IBM Plex 字体许可](../../web/fonts/OFL-IBMPlexMono.txt)。
+
+原项目：[Noto CJK](https://github.com/notofonts/noto-cjk)、[IBM Plex](https://github.com/IBM/plex)。字体经过裁剪、标题字体固定字重并重新命名。源 TTF 不随仓库分发；[字体构建脚本](../../scripts/subset_fonts.py) 接受仓库外的原始文件，读取课程标题、界面和机制图用字，生成 WOFF2 和许可文件。

@@ -1,0 +1,185 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "同一 peer 组",
+          "源挂载的 slave"
+        ],
+        "label": "目标传播关系"
+      },
+      {
+        "choices": [
+          "源侧",
+          "目标侧"
+        ],
+        "label": "事件发生位置"
+      }
+    ],
+    "cells": [
+      {
+        "check": "看两边 mountinfo 的 shared 组、父挂载，以及这次源侧事件的时刻。",
+        "signal": "源侧新加，两边都看得见",
+        "why": "这个模型里，同一 peer 组会收到源侧的挂载事件。两边挂载表各自独立，事件照样按 peer 关系传。"
+      },
+      {
+        "check": "看目标侧新加的子挂载和两边的 shared 组，再看源侧有没有出现。",
+        "signal": "目标侧新加，两边都看得见",
+        "why": "peer 关系也会把目标侧发起的事件传回去。目标路径不是一个只收不发的副本。"
+      },
+      {
+        "check": "顺着目标 mountinfo 里的 master 关系，找源侧新加的子挂载。",
+        "signal": "源侧新加，传到了目标",
+        "why": "目标是 slave 时，能收到 master 的挂载事件。这个方向通了，不代表反方向也通。"
+      },
+      {
+        "check": "比较目标的子挂载、源侧对应位置和 master 关系，事件和文件内容分开看。",
+        "signal": "目标侧新加，只有目标看得见",
+        "why": "slave 里的事件不往 master 传。就算普通文件内容还共享着，这次挂载事件也不会因此传回去。"
+      }
+    ],
+    "cues": [
+      "子挂载加在哪一边",
+      "两边是不是同一个 peer 组",
+      "新挂载属于哪个父挂载",
+      "两条路径是不是同一个来源",
+      "分别在哪个空间里读的结果"
+    ],
+    "fixed": "源和目标是同一目录的对应挂载，只比较下面新加的子挂载。源是 shared，目标要么是同组 peer，要么是源挂载的 slave。权限和挂载子树都已经对过。",
+    "question": "同样新加一个子挂载，另一边看不看得见？"
+  },
+  "deep": [
+    {
+      "body": "Mount Namespace 有自己的挂载树，创建时复制一份现有的。shared subtree 机制仍会让新的挂载和卸载事件沿这些关系跨过去。所以挂载列表各自独立了，peer 关系可能还连着。\n\n回到 mountinfo，shared:N 是 peer group，master:N 是单向接收的来源。递归 private 会把子挂载一起处理；只改根挂载、不管子树，可能还留着传播的路。排查时先确定在哪个 Namespace、哪个挂载点，再问事件从哪儿来、能到哪儿去。\n\n常见的情形是文件内容照样同步，挂载事件却不传。这只是同一个底层文件在正常读写，不说明传播设置失败。只读标记、bind 和传播属性，管的是三个不同的维度。",
+      "title": "挂载树分开了，peer 关系可能还在"
+    },
+    {
+      "body": "挂载要在对应 User Namespace 里有权限，还受具体文件系统和系统策略的限制。能创建 User Namespace，不等于能挂任意宿主设备。\n\n下方练习只在新建的 mount namespace 里 bind 自己的目录，第一步就把传播设成 private。父空间只建临时空目录和小文件。挂载归属说不清，实验就停在这儿。\n\n线上碰到 volume 里看不见新加的子挂载，先查源和目标的传播属性、运行时配置、挂载是什么时候发生的，别去重挂整机的根目录。还要先排除更早的原因：容器压根没 bind 那个源，传播关系再对，目标里也不会有数据。",
+      "title": "先弄清权限和归属，再动挂载"
+    }
+  ],
+  "group": "kernel",
+  "id": "mount-propagation",
+  "lab": {
+    "cleanup": "子空间的 trap 会尝试卸载，子进程退出后它的挂载空间随之销毁，父进程只回收本次的临时目录。超时或权限被拒就停，别跑到外层去执行 make-rprivate 或卸载。",
+    "commands": [
+      "python3 - <<'PY'\nimport os,subprocess,tempfile\nfrom pathlib import Path\nwith tempfile.TemporaryDirectory(prefix=\"atlas-bind-\") as d:\n p=Path(d); (p/\"source\").mkdir(); (p/\"view\").mkdir(); (p/\"source/value\").write_text(\"one\\n\")\n code=\"set -eu; mount --make-rprivate /; mount --bind \\\"$D/source\\\" \\\"$D/view\\\"; trap 'umount \\\"$D/view\\\"' EXIT; cat \\\"$D/view/value\\\"; printf 'two\\n' > \\\"$D/source/value\\\"; cat \\\"$D/view/value\\\"\"\n r=subprocess.run([\"unshare\",\"--user\",\"--map-root-user\",\"--mount\",\"--propagation\",\"private\",\"--\",\"sh\",\"-c\",code],env=dict(os.environ,D=d),timeout=5)\n print(\"child_rc\",r.returncode)\nPY"
+    ],
+    "expect": "成功时依次打印 one、two，只说明 bind 两边共享数据。shared/slave 的方向靠本课的关系模型来比，没有算进现场传播实测。",
+    "requires": "找一台可以丢的 Linux，用普通用户执行，需要 unshare、mount、umount、Python 3，并允许无特权 User Namespace。练习只建一个 4 字节文件，对自己的目录做 bind，不调用 sudo。权限被拒就停。"
+  },
+  "minutes": 30,
+  "nodes": [
+    "父挂载",
+    "peer group",
+    "子挂载表",
+    "bind 视图",
+    "私有实验"
+  ],
+  "order": 4,
+  "question": "宿主后来挂进 volume 的子挂载，容器里有时看得见、有时看不见。两边明明各有一张挂载表，传不传到底由什么定？",
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "两侧 mountinfo 的 shared/master 和父子挂载关系",
+      "两侧 stat 的设备号、inode 和文件修改时间",
+      "两侧 findmnt 的文件系统类型和只读标记"
+    ],
+    "prompt": "源和 bind 目标的相对路径已经对过，文件内容改了两边都看得见。可在源下面新加一个子挂载，目标对应位置没出现。先查哪组信息来判断传播方向？",
+    "reason": "peer/master 和挂载树关系能看出事件往哪个方向走，也能看新挂载是不是落在预期的子树里。\n\n设备号和 inode 适合查两边是不是同一个文件，可内容互见已经说明了这点，问题在挂载事件上。文件系统类型和只读标记解释的是能做什么操作、能不能写，peer/master 关系不归它们管。"
+  },
+  "related": [
+    "pid-proc",
+    "overlay-copy",
+    "root-switch"
+  ],
+  "revision": 1,
+  "scene": "overlay",
+  "source": {
+    "factDate": "2026-12-14",
+    "kind": "笔记实测",
+    "links": [
+      {
+        "title": "Mount Namespace 与 shared subtree",
+        "url": "https://man7.org/linux/man-pages/man7/mount_namespaces.7.html"
+      },
+      {
+        "title": "mountinfo 字段定义",
+        "url": "https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html"
+      },
+      {
+        "title": "内核共享子树说明",
+        "url": "https://docs.kernel.org/filesystems/sharedsubtree.html"
+      }
+    ],
+    "note": "外层与子空间 mountinfo 取自 2026-12-14 实录，实验期为 2026-12-11 至 2026-12-14，版本见实测环境，未在 2026-12-15 重采。进程、路径和 Namespace 标识采用中性名称或相等关系，数值保留。\n\n2026-12-15 的关联清理读数来自私有空间内的 PID/procfs 与 OverlayFS 实测，环境为：RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3。宿主 PID 与 Namespace inode 以相等关系公开，变量由 linux-lab.py 提供。bind 与传播关系表是教学对照，没有现场传播采样。",
+    "testedEnvironment": "RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1"
+  },
+  "steps": [
+    {
+      "command": "grep \" /proc \" /proc/self/mountinfo",
+      "evidence": "2026-12-14，Linux 4.9 的外层 /proc 挂载节选。",
+      "explain": "看分隔符 - 前面的 shared:<group>，它说这个挂载属于某个 peer group，同组的挂载会互相传挂载事件。挂载 ID、父 ID、设备号和组号都只属于这一次挂载，别拿另一台主机上的组号来比。\n\n一行里没有 shared，也别急着下结论。再看看有没有 unbindable，路径是不是完整，读到的是不是你想看的那个挂载。",
+      "focus": 0,
+      "output": "历史外层节选：<id> <parent> 0:4 / /proc rw,... shared:<group> - proc proc rw",
+      "title": "在 mountinfo 里找 shared",
+      "why": "先读外层挂载的传播标记，才知道新建空间以后还可能留着什么关系。"
+    },
+    {
+      "command": "# 历史子空间已先设置递归 private，再重新挂 procfs\ngrep \" /proc \" /proc/self/mountinfo",
+      "evidence": "同次实录，子空间已递归设为 private，再挂载 procfs。",
+      "explain": "/proc 上有两行，一行是继承来的，一行是叠在上面的新 procfs，顶上能看见的是新的。两行都没有 shared 或 master，和外层的 shared 正好对照。\n\n新建 Namespace 会复制一份挂载列表，可传播关系要另外处理。这个子空间事先设了递归 private，所以这个结果别全算到「新建空间」一个动作头上。",
+      "focus": 2,
+      "output": "<inherited> <parent> 0:4 / /proc rw,... - proc proc rw\n<new> <inherited> 0:53 / /proc rw,... - proc proc rw",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "读到 one，bind 留着创建时的文件快照",
+          "读到 two，两条路径指向同一个文件",
+          "读到 one，要等挂载事件传过去才更新"
+        ],
+        "prompt": "源目录已经 bind 到目标目录，两边所在的挂载都是 private。不换文件、不动挂载，只把源文件内容从 one 改成 two。这时从目标路径读，读到什么？",
+        "reason": "bind 只是给同一个对象多开了一条路，private 限的是挂载事件往哪儿传，跟数据复制没关系。没换文件、没重挂，目标那边读到的就是 two。\n\n选「快照」的，是把 bind 想成了拷贝，那得另有副本或快照机制才行。选「等挂载事件」的，是把读写文件和挂载变化搅到了一起，这正是本课要拆开的。"
+      },
+      "title": "设成递归 private 以后，再看 /proc",
+      "why": "子空间已经改了传播属性、重挂了 procfs。读 mountinfo，看继承来的挂载和新挂的各留下什么记录。"
+    },
+    {
+      "command": "# 下方 lab 在自己的 user+mount Namespace 执行此动作\nmount --bind \"$D/source\" \"$D/view\"\ncat \"$D/view/value\"",
+      "evidence": "教学 bind 对照，只改自建文件内容，不新增子挂载。",
+      "explain": "先读到 one，源那边写成 two 之后，view 也读到 two。bind 多开了一个挂载入口，背后是同一个文件，数据没被复制。\n\n这和后面 shared/slave 的挂载事件是两类东西，别拿这一步的结果去推传播关系。",
+      "focus": 3,
+      "note": "写入只有几个字节，对象都是实验自己建的。下方练习在自建的 user+mount Namespace 里做；系统策略禁止 User Namespace 的话，把拒绝信息记下来就停，别提权。",
+      "output": "教学预期：value=one\n从 source 写入 two 后，从 view 读取为 two",
+      "title": "用 bind 看同一个小文件",
+      "why": "这一步只改文件内容，看另一条路径读到什么，不新增也不拆挂载。"
+    },
+    {
+      "command": "findmnt -o TARGET,PROPAGATION /\n# 教学模型：父 → 子的挂载事件，随后子 → 父的挂载事件",
+      "evidence": "教学关系表，用于比较挂载事件的传播方向。",
+      "explain": "shared peers 之间互相传；slave 接收 master 的事件，但不往回传；private 两个方向都不传。一个挂载还可以既是 shared 又是 slave，对自己的 peer group 传，同时接收 master 的。\n\nslave 不代表目录只读，private 也不拦普通的文件修改。光看文件内容两边都看得见，分不出传播关系是哪一种。findmnt 显示的也只是当前空间的视图。",
+      "focus": 1,
+      "output": "教学关系表：\nshared peers：双向\nslave：接收 master 的事件，不向 master 反传\nprivate：两个方向均不传播\nshared+slave：可向自己的 peer group 传播，同时接收 master",
+      "title": "挂载事件往哪个方向传",
+      "why": "文件内容共享已经单独看过了，现在换成挂载事件，分别问源到目标、目标到源传不传。"
+    },
+    {
+      "command": "# 自建 bind 对照，当前私有子空间内\numount \"$D/view\"\n# 确认不再是挂载点，再删除本次小文件和空目录",
+      "evidence": "view 卸载为教学预期；hostOwnedMounts=0 来自 2026-12-15 的关联清理实测。",
+      "explain": "自建 bind 练习卸载后，view 应该不再是挂载点。另一份证据 hostOwnedMounts=0 来自 2026-12-15 的 PID/procfs 与 OverlayFS 实测，它们在私有 mount namespace 里回收完，宿主上没留下相关挂载。\n\n这个清理结果覆盖不了所有 shared/slave 组合。卸载失败就留着目录，别对还挂着的数据做递归删除。",
+      "focus": 4,
+      "output": "教学预期：view 不再是挂载点\n2026-12-15 实测关联：hostOwnedMounts=0",
+      "title": "先卸载，再删目录",
+      "why": "收拾时先拆掉自己建的挂载，看它已经不是挂载点了，再删小文件和目录。"
+    }
+  ],
+  "summary": "在私有子空间里重读 /proc 的挂载记录，看传播标记怎么变。再拿一个 bind 的小文件，把「改文件内容」和「挂载事件」分开。",
+  "tags": [
+    "mountinfo",
+    "private",
+    "shared",
+    "slave",
+    "bind mount"
+  ],
+  "title": "挂载表分开了，新挂载还会传过去吗？"
+}

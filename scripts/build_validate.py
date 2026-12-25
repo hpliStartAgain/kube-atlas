@@ -252,7 +252,7 @@ def contrast(value, where, nodes):
 
 def validate_item(item, group, where):
     incident = group == "incidents"
-    obj(item, where, COMMON + (INCIDENT if incident else LESSON), ("topology", "evidence", "contrast"))
+    obj(item, where, COMMON + (INCIDENT if incident else LESSON), ("topology", "evidence", "contrast", "opening", "hints", "wrap"))
     identifier(item["id"], where + ".id")
     if item["group"] != group:
         fail(where + ".group", f"expected {group}")
@@ -285,15 +285,23 @@ def validate_item(item, group, where):
         contrast(item["contrast"], where + ".contrast", len(item["nodes"]))
     if "evidence" in item:
         text(item["evidence"], where + ".evidence")
+    if incident:
+        for field in ("opening", "wrap"):
+            if field in item:
+                text(item[field], where + "." + field, 4000)
+        if "hints" in item:
+            strings(item["hints"], where + ".hints", 3, 3, 4000)
     if not incident:
         text(item["question"], where + ".question", 4000)
         predictions = 0
         for n, step in enumerate(array(item["steps"], where + ".steps", 3, 64)):
             w = f"{where}.steps[{n}]"
-            obj(step, w, ("title", "why", "command", "output", "explain", "focus"), ("predict", "evidence"))
+            obj(step, w, ("title", "why", "command", "output", "explain", "focus"), ("predict", "evidence", "note"))
             for k in ("title", "why", "command", "output", "explain"):
                 text(step[k], w + "." + k, 8192 if k == "command" else 32768)
             integer(step["focus"], w + ".focus", 0, len(item["nodes"]) - 1)
+            if "note" in step:
+                text(step["note"], w + ".note")
             if "predict" in step:
                 question(step["predict"], w + ".predict")
                 predictions += 1
@@ -304,7 +312,9 @@ def validate_item(item, group, where):
         bodies = []
         for n, deep in enumerate(array(item["deep"], where + ".deep", 2, 16)):
             w = f"{where}.deep[{n}]"
-            obj(deep, w, ("title", "body"))
+            obj(deep, w, ("title", "body"), ("note",))
+            if "note" in deep:
+                text(deep["note"], w + ".note")
             text(deep["title"], w + ".title", 300)
             bodies.append(text(deep["body"], w + ".body"))
         if len(bodies) != len(set(bodies)):
@@ -359,7 +369,7 @@ def validate_item(item, group, where):
         unknown = set(item[k]) - set(probes)
         if unknown:
             fail(where + "." + k, "unknown probe IDs: " + ", ".join(sorted(unknown)))
-    obj(item["debrief"], where + ".debrief", ("cause", "mechanism", "prevention", "boundary"))
+    obj(item["debrief"], where + ".debrief", ("cause", "mechanism", "prevention", "boundary"), ("note",))
     for k, value in item["debrief"].items():
         text(value, where + ".debrief." + k)
     if item["id"] == "service-selector":

@@ -801,6 +801,8 @@ def item_markdown(item, related_observations, titles=None):
             if "evidence" in step:
                 answer += "\n证据说明：" + prose(step["evidence"]) + "\n"
             out += details("看输出与解释", answer) + "\n"
+            if step.get("note"):
+                out += details("补充说明", prose(step["note"])) + "\n"
         out += "## 原理深读\n\n"
         deep = ""
         for n, paragraph in enumerate(item["deep"]):
@@ -808,6 +810,8 @@ def item_markdown(item, related_observations, titles=None):
         out += details("沿着观察继续读", deep) + "\n"
         out += details("看系统对象与关系", object_relations(item)) + "\n"
         out += "## 迁移练习\n\n换一个场景，再用刚才的机制判断一次。\n\n" + question_prompt(item["quiz"]) + "\n" + details("看答案与理由", question_answer(item["quiz"])) + "\n"
+    if incident and item.get("debrief", {}).get("note"):
+        out += details("补充说明", prose(item["debrief"]["note"])) + "\n"
     if "contrast" in item:
         out += comparison_markdown(item["contrast"])
     out += "## 独立复现与预检\n\n"

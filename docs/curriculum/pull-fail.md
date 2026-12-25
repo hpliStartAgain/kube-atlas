@@ -4,9 +4,9 @@
 
 ## 现场问题
 
-09:30 HPA 把 report-api 从 2 个副本扩到 4 个。新增的 2 个副本停在 ImagePullBackOff，另外 2 个正常运行。镜像标签 2.3.1 已经稳定跑了一周。前一天集群新加入了一个节点池。
+09:30 HPA 把 report-api 从 2 个副本扩到 4 个。新增的 2 个副本停在 ImagePullBackOff，另外 2 个正常运行。镜像标签 2.3.1 已经稳定跑了一周。前一天集群新加了一个节点池。
 
-影响：报表导出容量只有预期的一半，导出请求排队，一部分超过网关 30 秒的超时，返回 504。
+影响：报表导出容量只有预期的一半，导出请求在排队，一部分超过网关 30 秒的超时，返回 504。
 
 <details>
 <summary>看案情提要</summary>
@@ -58,7 +58,7 @@ kubectl describe pod report-api-6b7f8c9d5-q4w2e -n report | sed -n '/^Events:/,$
 <details>
 <summary>看检查线索</summary>
 
-沿 Message 找到具体失败动作与错误文本，再用 Age 和重复次数区分单次失败与持续重试。BackOff 描述重试等待，并不解释最初为什么失败。缓存命中或启动记录也不能代替一次仓库拉取的验证。
+顺着 Message 找到具体是哪个动作失败、错误原文怎么写，再用 Age 和重复次数看是一次还是一直在重试。BackOff 只是在等下一次重试，最初为什么失败，还得往前找。
 
 </details>
 
@@ -88,7 +88,7 @@ kubectl get nodes -L kubernetes.io/arch,pool
 <details>
 <summary>看检查线索</summary>
 
-ARCH 是节点架构，POOL 是节点池标签，AGE 可帮助识别新加入的节点。若已查过 Pod 的 NODE 列，按节点名逐一对应，比较不同状态的副本分布。节点名字本身不能代替架构标签。
+ARCH 是节点架构，POOL 是节点池标签，AGE 能看出哪些是新加的。按节点名和 Pod 的 NODE 列一一对上。
 
 </details>
 
@@ -115,7 +115,7 @@ docker buildx imagetools inspect registry.example/atlas/report-api:2.3.1
 <details>
 <summary>看检查线索</summary>
 
-先用 MediaType 确认读到的是镜像索引，再逐项看 Platform 和 Annotations。标为 attestation-manifest 的项是构建证明，不能算作可运行平台。核对节点是否匹配时，还需要节点架构的查询结果。
+先看 MediaType 是不是镜像索引，再一项项看 Platform。标了 attestation-manifest 的是构建证明，不算能跑的平台。
 
 </details>
 
@@ -151,7 +151,7 @@ crictl pull registry.example/atlas/report-api:2.3.1; crictl pull registry.exampl
 <details>
 <summary>看检查线索</summary>
 
-两条拉取命令顺序执行，按镜像名分清各自的错误或返回结果。结果不同只能说明这台节点对两个镜像的拉取表现不同，仍要分别核对平台、访问权限和缓存，不能用其中一次拉取概括整个仓库。
+两条拉取按顺序跑，按镜像名分清各自的结果。同一台节点上一个拉得下、一个拉不下，能帮你排除一部分原因。
 
 </details>
 
@@ -175,7 +175,7 @@ curl -s -o /dev/null -w '%{http_code} %{time_total}\n' 'https://report.atlas.exa
 <details>
 <summary>看检查线索</summary>
 
-两列依次是 HTTP 状态码和本次请求总耗时，耗时单位为秒。把多次请求放在相近负载下比较，单次返回不能说明全部导出请求的成功率，也不能单独解释延迟来源。
+两列是状态码和这次请求的总耗时，单位秒。看耗时是不是贴着网关的 30 秒超时。
 
 </details>
 
@@ -253,48 +253,48 @@ kubectl -n report patch deployment report-api --type=json -p '[{"op":"replace","
 
 ### 判断说明
 
-- 镜像仓库的拉取凭据失效（不成立）：错误码是 NotFound 不是 401。同一台 arm64 节点上，同仓库的多架构镜像拉得下来，amd64 节点上的副本也正常启动。错误里出现 unauthorized、401 或 denied 时，再查凭据。
-- 镜像标签被覆盖或删除（不成立）：仓库找到了 2.3.1 的镜像索引，amd64 节点还在用这个标签，错误说的是平台不匹配。要是所有节点都拉不到，错误又指向 manifest unknown 或标签不存在，就该怀疑标签被动过。
+- 镜像仓库的拉取凭据失效（不成立）：拉不下镜像，第一反应常是凭据过期了。可错误码是 NotFound 不是 401；同一台 arm64 节点上，同一仓库的另一个多架构镜像拉得下来，amd64 节点上的副本也正常启动。
+- 镜像标签被覆盖或删除（不成立）：标签拉不到，也可能是被人覆盖或删了。可仓库找到了 2.3.1 的镜像索引，amd64 节点还在用这个标签，错误说的是平台不匹配。
 - 镜像只有 amd64 平台（成立）：失败的副本全在新加入的 arm64 节点上，镜像索引只有 linux/amd64，containerd 报 no match for platform in manifest。调度器不看镜像平台，同一个 pool 标签让 arm64 节点也成了候选。
-- 新节点磁盘空间不足以解包镜像（不成立）：错误发生在解析清单的阶段，镜像层还没开始下载，同一节点上另一个镜像也拉得下来。错误出在解包阶段、提示 no space left on device，或者节点有 DiskPressure 时，才查磁盘。
+- 新节点磁盘空间不足以解包镜像（不成立）：新节点刚加进来，磁盘没准备好也有可能。可错误发生在解析清单的阶段，镜像层还没开始下载，同一节点上另一个镜像也拉得下来。
 
 ### 处置说明
 
 - 先限定 amd64 节点，再补多架构构建（有效）：nodeSelector 只作用于 report-api，副本回到能运行的节点，容量马上恢复。多架构构建是长期修复，在 arm64 上验证通过后再去掉这个限制。改完看 4 个副本是否 Running，再请求一次导出。
-- 重建镜像仓库的拉取 Secret（不采用）：问题不在凭据，重建以后错误照旧，动凭据还平添泄漏风险。拉取错误明确是认证失败时，才需要重建 Secret。
-- 把 imagePullPolicy 改成 Always（不采用）：拉取策略只决定要不要重新拉，改变不了平台匹配的结果，amd64 节点上反而每次启动都多一次拉取。节点缓存了被覆盖标签的旧镜像、需要强制拿新内容时，才这样改。
-- 下线整个 arm64 节点池（不采用）：已经支持多架构的其他工作负载也会一起失去这部分容量，代价远大于给一个 Deployment 加调度约束。下线节点池针对的是 arm64 节点本身出问题，个别镜像缺平台用不着这么大动作。
+- 重建镜像仓库的拉取 Secret（不采用）：重建拉取 Secret 是处理拉取失败的常规动作。可问题不在凭据，重建以后错误照旧，动凭据还平添泄漏风险。
+- 把 imagePullPolicy 改成 Always（不采用）：改成 Always，每次启动都去仓库问一遍，听上去能刷掉什么坏缓存。可拉取策略只决定什么时候去仓库查，平台匹配的结果一点不变。amd64 节点上已有相同摘要的镜像不会重下，但每次启动都要多查一次仓库。
+- 下线整个 arm64 节点池（不采用）：新节点池一来就出事，干脆把它下线。可已经支持多架构的其他工作负载也会跟着失去这部分容量，为一个镜像缺平台，代价远大于给一个 Deployment 加调度约束。
 
 ### 证据解释
 
 **查看 report-api 的 Pod 与所在节点**：加了 -o wide，除了 STATUS 还能看到 NODE 列。把正常和失败的副本按节点分组，看失败是不是集中在某几台节点上。AGE 能分出哪些是这次扩出来的。
 
-**查看副本的镜像与启动事件**：沿 Message 找到具体失败动作与错误文本，再用 Age 和重复次数区分单次失败与持续重试。BackOff 描述重试等待，并不解释最初为什么失败。缓存命中或启动记录也不能代替一次仓库拉取的验证。
+**查看副本的镜像与启动事件**：顺着 Message 找到具体是哪个动作失败、错误原文怎么写，再用 Age 和重复次数看是一次还是一直在重试。BackOff 只是在等下一次重试，最初为什么失败，还得往前找。
 
-**查看节点的 CPU 架构标签**：ARCH 是节点架构，POOL 是节点池标签，AGE 可帮助识别新加入的节点。若已查过 Pod 的 NODE 列，按节点名逐一对应，比较不同状态的副本分布。节点名字本身不能代替架构标签。
+**查看节点的 CPU 架构标签**：ARCH 是节点架构，POOL 是节点池标签，AGE 能看出哪些是新加的。按节点名和 Pod 的 NODE 列一一对上。
 
-**查看镜像标签包含哪些平台**：先用 MediaType 确认读到的是镜像索引，再逐项看 Platform 和 Annotations。标为 attestation-manifest 的项是构建证明，不能算作可运行平台。核对节点是否匹配时，还需要节点架构的查询结果。
+**查看镜像标签包含哪些平台**：先看 MediaType 是不是镜像索引，再一项项看 Platform。标了 attestation-manifest 的是构建证明，不算能跑的平台。
 
-**在 node-arm-1 上手动拉取两个镜像对比**：两条拉取命令顺序执行，按镜像名分清各自的错误或返回结果。结果不同只能说明这台节点对两个镜像的拉取表现不同，仍要分别核对平台、访问权限和缓存，不能用其中一次拉取概括整个仓库。
+**在 node-arm-1 上手动拉取两个镜像对比**：两条拉取按顺序跑，按镜像名分清各自的结果。同一台节点上一个拉得下、一个拉不下，能帮你排除一部分原因。
 
-**请求一次报表导出**：两列依次是 HTTP 状态码和本次请求总耗时，耗时单位为秒。把多次请求放在相近负载下比较，单次返回不能说明全部导出请求的成功率，也不能单独解释延迟来源。
+**请求一次报表导出**：两列是状态码和这次请求的总耗时，单位秒。看耗时是不是贴着网关的 30 秒超时。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：前一天加入的节点池是 arm64，和老节点用同一个 pool 标签。report-api 2.3.1 的镜像索引只有 linux/amd64。HPA 扩容时，调度器把 2 个新副本放到了 arm64 节点上，containerd 在索引里找不到 linux/arm64 的清单，拉取失败。
+**原因**：前一天加入的节点池是 arm64，和老节点共用同一个 pool 标签。report-api 2.3.1 的镜像索引只有 linux/amd64。HPA 扩容时，调度器把 2 个新副本放到了 arm64 节点上，containerd 在索引里找不到 linux/arm64 的清单，拉取失败，导出接口的容量少了一半。
 
-**机制**：镜像标签可以指向镜像索引（image index），索引按平台列出多份镜像清单。kubelet 通过 CRI 请求拉取，containerd 按节点平台挑选匹配的清单，找不到就返回 NotFound。调度器只看节点标签和资源，不检查镜像支持哪些平台，所以这类错误要到节点上拉取时才暴露。
+**机制**：镜像标签可以指向镜像索引（image index），索引按平台列出多份镜像清单。kubelet 通过 CRI 请求拉取，containerd 按节点平台挑出匹配的那一份，找不到就返回 NotFound。调度器只看节点标签和资源，不管镜像支持哪些平台，所以这种错要到节点上拉镜像时才冒出来。
 
-回头看证据。两个失败的副本在 node-arm-1 和 node-arm-2，两个正常的在 node-a 和 node-c，同一个标签按节点分成了两组结果。事件里的错误码是 NotFound，原因是 no match for platform in manifest，仓库找到了这个标签，里面却没有适合本节点平台的清单，既不是认证失败，也不是标签不存在。两台新节点是 arm64，AGE 21 小时，和老节点用同一个 pool 标签，调度器把它们当成等价的候选。镜像索引里只有 linux/amd64 一个可运行平台，另一项 unknown/unknown 是证明清单。在 node-arm-1 上，report-web:5.0.2 拉得下来，report-api 拉不下来，仓库连通性和节点凭据可以排除。导出请求在网关 30 秒处返回 504，是容量减半后排队的结果。
+这次的链条很短。两台新节点 node-arm-1、node-arm-2 是 arm64，AGE 21 小时，和老节点共用 pool 标签，在调度器眼里跟老节点没有区别。HPA 一扩容，两个新副本正好落在这两台上，另外两个在 node-a 和 node-c 上照常运行，同一个标签按节点平台分成了两种结局。事件里的错误码是 NotFound，原因是 no match for platform in manifest：仓库找到了这个标签，里面却没有适合 arm64 的清单。镜像索引里只有 linux/amd64 一个可运行平台，另一项 unknown/unknown 是证明清单（attestation）。在 node-arm-1 上，report-web:5.0.2 拉得下来，report-api 拉不下来，仓库连通性和节点凭据都没问题。副本少了一半，导出请求排起队来，在网关 30 秒处返回 504。
 
-修复后的复验分两层。状态层：4 个副本都在 node-a、node-b、node-c 上运行，新 Pod 在 amd64 节点上直接用本地已有的镜像启动。镜像索引和 node-arm-1 上的手动拉取结果都没有变，这次止血只是不再把 report-api 调度到 arm64 节点，并没有让它能在那里运行，长期修复要靠构建流水线同时产出 linux/arm64。业务层：导出 4.8 秒完成，返回 200。
+处置给 report-api 加了只选 amd64 节点的 nodeSelector。4 个副本都回到 node-a、node-b、node-c 上运行，新 Pod 直接用本地已有的镜像启动，导出 4.8 秒完成，返回 200。这一刀只是不再把 report-api 往 arm64 上放，镜像本身没变，在 node-arm-1 上手动拉还是失败；长期修复要靠构建流水线同时产出 linux/arm64。
 
-**预防**：引入新架构的节点池之前，先盘点各工作负载镜像支持哪些平台。给新架构节点池加污点，由确认支持的工作负载显式容忍。构建流水线里检查镜像索引的平台列表。
+**预防**：引入新架构的节点池之前，先盘点各工作负载的镜像支持哪些平台。给新架构节点池加污点，由确认支持的工作负载显式容忍。构建流水线里检查镜像索引的平台列表。
 
-**边界与反例**：错误是 401、unauthorized 或 denied 时，是凭据问题。manifest unknown 指向标签不存在。解包阶段的 no space left on device 是磁盘问题。镜像如果是单平台清单而不是索引，不同 containerd 版本的报错文本可能不一样，也可能拉取成功，到启动时才报 exec format error。
+**边界与反例**：错误是 401、unauthorized 或 denied 时，是凭据问题；manifest unknown 指向标签不存在；解包阶段的 no space left on device 是磁盘问题。
 
 </details>
 
@@ -356,7 +356,7 @@ curl -s -o /dev/null -w '%{http_code} %{time_total}\n' 'https://report.atlas.exa
 200 4.812
 ```
 
-两列依次是 HTTP 状态码和本次请求总耗时，耗时单位为秒。把多次请求放在相近负载下比较，单次返回不能说明全部导出请求的成功率，也不能单独解释延迟来源。
+两列是状态码和这次请求的总耗时，单位秒。看耗时是不是贴着网关的 30 秒超时。
 
 </details>
 
@@ -394,7 +394,7 @@ Events:
   Normal  Started    4m    kubelet            Started container: report-api
 ```
 
-沿 Message 找到具体失败动作与错误文本，再用 Age 和重复次数区分单次失败与持续重试。BackOff 描述重试等待，并不解释最初为什么失败。缓存命中或启动记录也不能代替一次仓库拉取的验证。
+顺着 Message 找到具体是哪个动作失败、错误原文怎么写，再用 Age 和重复次数看是一次还是一直在重试。BackOff 只是在等下一次重试，最初为什么失败，还得往前找。
 
 </details>
 
@@ -416,7 +416,7 @@ node-b       Ready    <none>   96d   v1.33.5   amd64   general
 node-c       Ready    <none>   96d   v1.33.5   amd64   general
 ```
 
-ARCH 是节点架构，POOL 是节点池标签，AGE 可帮助识别新加入的节点。若已查过 Pod 的 NODE 列，按节点名逐一对应，比较不同状态的副本分布。节点名字本身不能代替架构标签。
+ARCH 是节点架构，POOL 是节点池标签，AGE 能看出哪些是新加的。按节点名和 Pod 的 NODE 列一一对上。
 
 </details>
 
@@ -447,7 +447,7 @@ Manifests:
     vnd.docker.reference.type:   attestation-manifest
 ```
 
-先用 MediaType 确认读到的是镜像索引，再逐项看 Platform 和 Annotations。标为 attestation-manifest 的项是构建证明，不能算作可运行平台。核对节点是否匹配时，还需要节点架构的查询结果。
+先看 MediaType 是不是镜像索引，再一项项看 Platform。标了 attestation-manifest 的是构建证明，不算能跑的平台。
 
 </details>
 
@@ -466,9 +466,16 @@ FATA[0001] pulling image: rpc error: code = NotFound desc = failed to pull and u
 Image is up to date for sha256:4b5e57f6eb2f42b9039b3d1e13929295f231749c510cbe341cd68036d9af97e2
 ```
 
-两条拉取命令顺序执行，按镜像名分清各自的错误或返回结果。结果不同只能说明这台节点对两个镜像的拉取表现不同，仍要分别核对平台、访问权限和缓存，不能用其中一次拉取概括整个仓库。
+两条拉取按顺序跑，按镜像名分清各自的结果。同一台节点上一个拉得下、一个拉不下，能帮你排除一部分原因。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+所有节点都拉不到、错误又指向 manifest unknown 或标签不存在，才该怀疑标签被动过。错误出在解包阶段、提示 no space left on device，或节点有 DiskPressure 时，才查磁盘。拉取错误明确是认证失败时，才需要重建 Secret。节点缓存了被覆盖标签的旧镜像、需要强制拿新内容时，才改成 Always。下线节点池针对的是 arm64 节点本身出了问题。镜像如果是单平台清单而不是索引，不同 containerd 版本的报错文本可能不一样，也可能拉取成功，到启动时才报 exec format error。
 
 </details>
 
@@ -483,8 +490,8 @@ Linux 节点从同一个固定的镜像索引冷拉取，仓库认证和连通�
 
 | 组别 | 节点平台 | 索引可运行平台 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | linux/amd64 | 仅 amd64 | 能选中 amd64 清单 | 单平台索引和节点匹配，平台选择这一关能过。后面的下载、解包和进程启动各有各的检查，不能只凭匹配就说副本健康。 | 核对节点架构、固定索引里的平台项和运行时选中的清单摘要。 |
-| B | linux/amd64 | amd64 与 arm64 | 从双平台索引里选中 amd64 | 多了 arm64 清单，不应改变 amd64 的匹配目标。平台列表齐全，也替代不了对选中镜像内容的验证。 | 把节点平台和最终的镜像摘要对上，确认没有误选证明清单。 |
+| A | linux/amd64 | 仅 amd64 | 能选中 amd64 清单 | 单平台索引和节点匹配，平台选择这一关能过。后面的下载、解包和进程启动各有各的检查，别只凭匹配就说副本健康。 | 核对节点架构、固定索引里的平台项和运行时选中的清单摘要。 |
+| B | linux/amd64 | amd64 与 arm64 | 从双平台索引里选中 amd64 | 多了一份 arm64 清单，amd64 该匹配哪份还是哪份。平台列表齐全了，选中的镜像内容也还要另外验证。 | 把节点平台和最终的镜像摘要对上，确认没有误选证明清单。 |
 | C | linux/arm64 | 仅 amd64 | 索引里没有 arm64 清单 | 索引存在，却没有本节点的平台，拉取会在平台选择阶段失败。不同版本的报错文本可能不同，要看失败停在哪个阶段。 | 对照节点架构、索引里可运行的平台和拉取事件中的具体错误。 |
 | D | linux/arm64 | amd64 与 arm64 | 能选中 arm64 清单 | 双平台索引提供了匹配项，解决的只是平台选择。认证、解包、程序架构和启动后的行为仍要各自验证。 | 核对 arm64 那一项的摘要和运行时的选择结果，再查容器创建和启动记录。 |
 
@@ -495,7 +502,7 @@ Linux 节点从同一个固定的镜像索引冷拉取，仓库认证和连通�
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要一台能访问 registry.k8s.io 的工作站：第 1 条命令用 docker buildx，第 2 条用 crane 和 jq，缺哪个工具就跳过对应的那条。kubectl 指向任意可读的集群，动手前用 kubectl config current-context 确认目标。全部是只读查询，不推送镜像，也不制造拉取失败。
+需要一台能访问 registry.k8s.io 的工作站：第 1 条命令用 docker buildx，第 2 条用 crane 和 jq，缺哪个工具就跳过对应的那条。kubectl 指向任意可读的集群，动手前先跑 kubectl config current-context，看清楚目标。全部是只读查询，不推送镜像，也不制造拉取失败。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -550,9 +557,9 @@ kubectl config current-context && kubectl get nodes -L kubernetes.io/arch
 <details>
 <summary>继续读相关主题</summary>
 
-- [镜像下载完了，根目录在哪？](image-snapshot.md)
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
-- [给 Pod 换一个选节点条件](scheduler.md)
+- [镜像都拉完了，容器的根目录在哪？](image-snapshot.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
+- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
 - [刚报完创建超时，容器名又说被占了](cri-timeout.md)
 
 </details>

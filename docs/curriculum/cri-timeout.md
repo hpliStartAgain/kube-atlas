@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-10:01 node-c 维护，report-api 的一个副本被重建到 node-d。10:04:11 新副本报 context deadline exceeded，10:04:23 又报 failed to reserve container name，状态为 CreateContainerError。node-d 上其他 Pod 运行正常。10:05 值班同事接到告警，有人提议重启运行时，或者直接删掉那个容器。
+10:01 node-c 维护，report-api 的一个副本被重建到 node-d。10:04:11 新副本报 context deadline exceeded，10:04:23 又报 failed to reserve container name，状态是 CreateContainerError。node-d 上其他 Pod 运行正常。10:05 值班接到告警，有人提议重启运行时，或者干脆删掉那个容器。
 
-影响：report-api 只剩 1 个副本对外服务，导出接口 P95 延迟从约 0.9 秒升到约 3.8 秒，没有请求失败。
+影响：report-api 只剩 1 个副本对外，导出接口 P95 从约 0.9 秒涨到约 3.8 秒，还没有请求失败。
 
 <details>
 <summary>看案情提要</summary>
 
-node-d 上新建的 report-api 副本 10:04:11 报创建超时，12 秒后又报容器名已被保留。
+node-d 上新建的 report-api 副本 10:04:11 报创建超时，过了 12 秒又报容器名已被保留。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl get pod report-api-6f7d9c8b5-x4k2m -n report -o wide
 <details>
 <summary>看检查线索</summary>
 
-把 STATUS、READY、IP 和 RESTARTS 分开读，区分等待状态、就绪数量、已记录地址与重启计数。已有 IP 不能证明沙箱网络和所有创建步骤正常，也不能单独确定业务容器为何等待。计数变化是否涉及进程退出，要结合实例状态与日志核对。
+分开读 STATUS、READY、IP 和 RESTARTS。CreateContainerError 说的是业务容器卡在创建这一步；有 IP 只说明 API 记下了地址。
 
 </details>
 
@@ -53,7 +53,7 @@ kubectl describe pod report-api-6f7d9c8b5-x4k2m -n report | sed -n '/^Events:/,$
 <details>
 <summary>看检查线索</summary>
 
-读 Age、From 和 Message，把超时与名字保留等记录按发生先后排列，并记下完整名字、末尾编号及容器 ID。Age 是相对本次查询的时间，换算时需记录各次查询时刻。聚合事件的重复次数也不是独立的完整日志。事件描述的是报告方观察到的结果，运行时内部进度还需另查。
+按 Age 把超时和名字保留两条记录排出先后，记下名字末尾的编号和容器 ID。Age 是相对这次查询的时间，换成钟点得记下查询时刻。
 
 </details>
 
@@ -81,7 +81,7 @@ journalctl -u containerd --since '10:02' --until '10:06' --no-pager | grep -E 'C
 <details>
 <summary>看检查线索</summary>
 
-按 sandbox、Name、Attempt 和返回的容器 ID 关联创建与启动记录，再用时间戳计算候选请求的耗时。同一个 Attempt 可能被多次请求复用，不能仅按它配对起止。缺少唯一请求标识时，需结合完整日志消除歧义。返回 ID 与启动成功是两个阶段，日志片段也不能解释慢调用的原因。
+按 sandbox、Name、Attempt 把请求记录和带容器 ID 的返回记录配起来，用时间戳算每次花了多久。同一个 Attempt 可能被好几次请求用到，光按它配对会配错。
 
 </details>
 
@@ -106,7 +106,7 @@ crictl ps -a --name report-api
 <details>
 <summary>看检查线索</summary>
 
-用 CONTAINER 的 ID 前缀、POD ID、NAME 和 ATTEMPT 核对实例身份，再读 STATE 与 CREATED。Created 和 Running 表示当前状态，列表行数与 attempt 都不能直接当作已执行进程的次数。要确认某个实例是否曾启动、退出，还需它的详情或启动终止记录。
+看 CONTAINER 前缀、ATTEMPT、STATE 和 CREATED。Created 是建好了还没启动；列表有几行，不等于进程跑过几次。
 
 </details>
 
@@ -129,7 +129,7 @@ kubectl get --raw /api/v1/nodes/node-d/proxy/metrics | grep -E '^kubelet_runtime
 <details>
 <summary>看检查线索</summary>
 
-le="10" 是耗时不超过 10 秒的累计次数，+Inf 与 count 表示累计总次数，errors\_total 是累计错误数。先确认同一 kubelet 指标序列未重置，再比较两次读取的增量：总次数增量减去 10 秒桶增量，才是间隔内超过 10 秒的次数。指标覆盖该节点的创建调用，具体归属和慢因还需日志。
+le="10" 是不超过 10 秒的累计次数，count 是累计总次数，两者相减就是超过 10 秒的次数；errors\_total 是累计错误数。前后两次读数，比的是增量。
 
 </details>
 
@@ -154,7 +154,7 @@ kubectl get pods -A --field-selector spec.nodeName=node-d
 <details>
 <summary>看检查线索</summary>
 
-比较其他 Pod 的 READY、STATUS、RESTARTS 和 AGE，了解本次列表覆盖的运行情况。已运行较久的 Pod 不能证明当前创建请求顺畅，AGE 也不记录这段时间是否有过容器重建。判断创建路径还需对应事件或运行时记录。
+看其他 Pod 的 STATUS、RESTARTS 和 AGE。它们早就在跑了，此刻新建容器顺不顺，从这里看不出来。
 
 </details>
 
@@ -181,7 +181,7 @@ iostat -dx nvme0n1 5 2 | tail -n 3
 <details>
 <summary>看检查线索</summary>
 
-r\_await、w\_await 是读写请求的平均等待时间，单位毫秒，aqu-sz 是平均队列长度，%util 是设备忙碌时间比例。这条命令末尾保留的是一次短时采样，比较故障时段前先核对采样时间和设备。当前样本不能回溯此前的 I/O，追查历史慢调用还需当时的监控或日志。
+r\_await、w\_await 是读写平均等待，单位毫秒，aqu-sz 是队列长度，%util 是忙碌比例。这是现在的短时采样，回答不了 10:02 那会儿磁盘怎么样。
 
 </details>
 
@@ -204,7 +204,7 @@ curl -s https://prometheus.ops.example/api/v1/query --data-urlencode 'query=hist
 <details>
 <summary>看检查线索</summary>
 
-输出是最近 5 分钟导出请求延迟的 P95 估计值，单位秒，表示按这组直方图估算的 95% 分位。连续窗口可能包含相同的较早请求，比较时留意窗口与请求量。副本数、错误率和延迟变化的原因，需要各自的证据。
+这是最近 5 分钟导出请求的 P95，单位秒。相邻窗口会重叠，前后比时留意请求量。
 
 </details>
 
@@ -284,54 +284,52 @@ kubectl -n report get pod report-api-6f7d9c8b5-x4k2m -w
 
 ### 判断说明
 
-- 镜像拉取太慢导致超时（不成立）：事件显示镜像已在本地，CreateContainer 发生在拉取之后，containerd 日志里慢的是创建请求本身。镜像拉取要查的迹象是 Pulling 持续很久，或者超时发生在 PullImage 调用上，这两样这里都没有。
-- attempt 计算缺陷让 Pod 永久卡住（不成立）：第一次请求完成后，下一轮同步改用 attempt 1，1.2 秒就创建成功，Pod 已经恢复。上游讨论中，维护者认为这种冲突是慢调用之后的预期行为，永久卡住没有被复现，原因也没查明。第一次请求早已返回、之后多轮同步仍用同一个 attempt 冲突、长时间不收敛时，再考虑这一项。
-- 首次创建超时后仍在执行，重试撞名（成立）：第一次请求在 kubelet 一侧超时，但在 containerd 里继续执行，2 分 37 秒后建出了容器 3f7a…。第二次请求发出时，kubelet 还看不到这个容器，沿用 attempt 0，撞上了被保留的名字。容器可见后，第三次请求改用 attempt 1 成功。第一次为什么慢，现有证据定不下来。
-- containerd 元数据损坏（不成立）：保留名字的 3f7a… 在容器列表里有对应实例，containerd 的返回记录也指向这个 ID，本案时序能用尚未完成的首次创建解释。第三次创建随后成功，不需要用元数据损坏解释冲突。现场若保留的 ID 查不到，还需先核对运行时端点、Pod 与容器身份及回收记录，持续多轮不收敛后再调查元数据。
+- 镜像拉取太慢导致超时（不成立）：刚调度到一台新节点，镜像拉取慢是常见的嫌疑。可事件显示镜像早在本地，CreateContainer 发生在拉取之后，containerd 日志里慢的是创建请求本身。
+- attempt 计算缺陷让 Pod 永久卡住（不成立）：名字冲突加上 attempt，很容易让人想起上游那个 Pod 永久卡住的讨论。可第一次请求完成后，下一轮同步就改用 attempt 1，1.2 秒创建成功，Pod 已经恢复。上游维护者也认为这种冲突是慢调用之后的预期行为。
+- 首次创建超时后仍在执行，重试撞名（成立）：第一次请求在 kubelet 一侧超时了，在 containerd 里却还在跑，2 分 37 秒后建出了容器 3f7a…。第二次请求发出时，kubelet 还看不到这个容器，沿用 attempt 0，撞上了被保留的名字。容器可见以后，第三次请求改用 attempt 1 成功。
+- containerd 元数据损坏（不成立）：名字被占了却说不清被谁占，听着像元数据坏了。可保留名字的 3f7a… 在容器列表里有对应实例，containerd 的返回记录也指向这个 ID。首次创建当时还没完成，这样一想时序就通了，第三次创建随后也成功了。
 
 ### 处置说明
 
-- 重启 node-d 的 containerd（不采用）：会打断节点上所有正在进行的运行时操作，也会丢掉前后几次请求的现场。containerd 并没有失去响应，第一次请求已经完成。crictl 这类只读命令也返回不了、containerd 确实失去响应，并且诊断信息已经收集好时，才重启。
-- 删除 Pod 让它重新调度（不采用）：新 Pod 多半能直接成功，但旧容器、事件和时间线跟着消失，慢调用的证据也没了，而当前 Pod 在下一轮同步时本来就会自己恢复。第一次请求返回后冲突仍持续多轮，并且日志、容器列表和指标都已保存时，才这样做。
-- 用 crictl 删除保留的容器（不采用）：绕过 kubelet 直接改运行时状态，可能和 kubelet 正在进行的同步撞车，而 3f7a… 本来就会在新实例启动后由 kubelet 回收。手动删除留给 kubelet 长时间无法自行收敛的情况，而且要先和运行时维护者确认手工清理步骤。
-- 只读取证后等待下一轮同步（有效）：本案日志显示首次创建已经返回，保留名字的 ID 也能在列表中找到，适合先保存证据并观察同步能否收敛。后续样例中 attempt 1 成功，不表示所有同名冲突都会在下一轮恢复。观察时继续核对 Pod 状态、各次创建耗时和导出延迟，若冲突持续多轮再评估干预，首次调用的慢因仍保留待查。
+- 重启 node-d 的 containerd（不采用）：运行时报超时，重启它像是在治本。可这会打断节点上所有正在进行的运行时操作，几次请求的现场也跟着没了；containerd 并没有失去响应，第一次请求已经完成。
+- 删除 Pod 让它重新调度（不采用）：删掉 Pod 换个地方重建，新 Pod 多半能直接成功，看着最省事。可旧容器、事件和时间线会一起消失，慢调用的证据也没了，而这个 Pod 下一轮同步本来就会自己恢复。
+- 用 crictl 删除保留的容器（不采用）：名字被 3f7a… 占着，把它删了好像就腾出来了。可这是绕过 kubelet 直接改运行时状态，可能和 kubelet 正在做的同步撞车；3f7a… 本来就会在新实例启动后由 kubelet 回收。
+- 只读取证后等待下一轮同步（有效）：首次创建已经返回，保留名字的 ID 也在列表里，这时先把证据存下来，等同步自己收敛。观察期间盯着 Pod 状态、各次创建耗时和导出延迟，冲突持续多轮再评估要不要干预；首次调用为什么慢，记为待查。
 
 ### 证据解释
 
-**查看新副本的状态**：把 STATUS、READY、IP 和 RESTARTS 分开读，区分等待状态、就绪数量、已记录地址与重启计数。已有 IP 不能证明沙箱网络和所有创建步骤正常，也不能单独确定业务容器为何等待。计数变化是否涉及进程退出，要结合实例状态与日志核对。
+**查看新副本的状态**：分开读 STATUS、READY、IP 和 RESTARTS。CreateContainerError 说的是业务容器卡在创建这一步；有 IP 只说明 API 记下了地址。
 
-**查看新副本的事件**：读 Age、From 和 Message，把超时与名字保留等记录按发生先后排列，并记下完整名字、末尾编号及容器 ID。Age 是相对本次查询的时间，换算时需记录各次查询时刻。聚合事件的重复次数也不是独立的完整日志。事件描述的是报告方观察到的结果，运行时内部进度还需另查。
+**查看新副本的事件**：按 Age 把超时和名字保留两条记录排出先后，记下名字末尾的编号和容器 ID。Age 是相对这次查询的时间，换成钟点得记下查询时刻。
 
-**在 node-d 上查看 containerd 对这几次请求的记录**：按 sandbox、Name、Attempt 和返回的容器 ID 关联创建与启动记录，再用时间戳计算候选请求的耗时。同一个 Attempt 可能被多次请求复用，不能仅按它配对起止。缺少唯一请求标识时，需结合完整日志消除歧义。返回 ID 与启动成功是两个阶段，日志片段也不能解释慢调用的原因。
+**在 node-d 上查看 containerd 对这几次请求的记录**：按 sandbox、Name、Attempt 把请求记录和带容器 ID 的返回记录配起来，用时间戳算每次花了多久。同一个 Attempt 可能被好几次请求用到，光按它配对会配错。
 
-**在 node-d 上列出这个容器的所有实例**：用 CONTAINER 的 ID 前缀、POD ID、NAME 和 ATTEMPT 核对实例身份，再读 STATE 与 CREATED。Created 和 Running 表示当前状态，列表行数与 attempt 都不能直接当作已执行进程的次数。要确认某个实例是否曾启动、退出，还需它的详情或启动终止记录。
+**在 node-d 上列出这个容器的所有实例**：看 CONTAINER 前缀、ATTEMPT、STATE 和 CREATED。Created 是建好了还没启动；列表有几行，不等于进程跑过几次。
 
-**查看 node-d 上 CreateContainer 的耗时分布与错误数**：le="10" 是耗时不超过 10 秒的累计次数，+Inf 与 count 表示累计总次数，errors\_total 是累计错误数。先确认同一 kubelet 指标序列未重置，再比较两次读取的增量：总次数增量减去 10 秒桶增量，才是间隔内超过 10 秒的次数。指标覆盖该节点的创建调用，具体归属和慢因还需日志。
+**查看 node-d 上 CreateContainer 的耗时分布与错误数**：le="10" 是不超过 10 秒的累计次数，count 是累计总次数，两者相减就是超过 10 秒的次数；errors\_total 是累计错误数。前后两次读数，比的是增量。
 
-**查看 node-d 上其他 Pod**：比较其他 Pod 的 READY、STATUS、RESTARTS 和 AGE，了解本次列表覆盖的运行情况。已运行较久的 Pod 不能证明当前创建请求顺畅，AGE 也不记录这段时间是否有过容器重建。判断创建路径还需对应事件或运行时记录。
+**查看 node-d 上其他 Pod**：看其他 Pod 的 STATUS、RESTARTS 和 AGE。它们早就在跑了，此刻新建容器顺不顺，从这里看不出来。
 
-**在 node-d 上查看当前磁盘状态**：r\_await、w\_await 是读写请求的平均等待时间，单位毫秒，aqu-sz 是平均队列长度，%util 是设备忙碌时间比例。这条命令末尾保留的是一次短时采样，比较故障时段前先核对采样时间和设备。当前样本不能回溯此前的 I/O，追查历史慢调用还需当时的监控或日志。
+**在 node-d 上查看当前磁盘状态**：r\_await、w\_await 是读写平均等待，单位毫秒，aqu-sz 是队列长度，%util 是忙碌比例。这是现在的短时采样，回答不了 10:02 那会儿磁盘怎么样。
 
-**查询导出接口的 P95 延迟**：输出是最近 5 分钟导出请求延迟的 P95 估计值，单位秒，表示按这组直方图估算的 95% 分位。连续窗口可能包含相同的较早请求，比较时留意窗口与请求量。副本数、错误率和延迟变化的原因，需要各自的证据。
+**查询导出接口的 P95 延迟**：这是最近 5 分钟导出请求的 P95，单位秒。相邻窗口会重叠，前后比时留意请求量。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：本案模拟中，首次 CreateContainer（R1）用了 2 分 37 秒，超过给定的 2 分钟调用时限。kubelet 报告超时后，containerd 仍继续完成创建。R1 返回前，第二次请求（R2）沿用 attempt 0，撞上已保留的名字。R1 的结果可见后，第三次请求（R3）用 attempt 1，1.2 秒完成，Pod 恢复。R1 为什么慢仍未确认，稍后的磁盘样本不能回溯当时情况。
+**原因**：本案模拟中，node-d 上第一次 CreateContainer（R1）用了 2 分 37 秒，超过给定的 2 分钟调用时限。kubelet 这边报了超时，containerd 那边却继续把容器建完了。R1 还没返回时，第二次请求（R2）沿用 attempt 0，撞上了已经被保留的名字；R1 的结果可见后，第三次请求（R3）改用 attempt 1，1.2 秒完成，Pod 自己恢复了。R1 为什么慢，到最后也没查明。
 
-**机制**：kubelet 通过 gRPC 调用 CRI。本案为 CreateContainer 设置 2 分钟调用时限，对应场景中的 runtime-request-timeout。客户端收到 DeadlineExceeded 不保证运行时操作已经停止，这组日志恰好记录了超时后的创建返回，不能把它推广成所有 CRI 调用的时限或取消方式。containerd 为容器名做保留，名字包含 attempt。kubelet 按观察到的容器状态计算 attempt，在旧结果尚不可见时可能复用同一名字而冲突。上游 #94085 的维护者用这一时序解释了慢调用后的冲突。
+**机制**：kubelet 通过 gRPC 调用 CRI，本案给 CreateContainer 设了 2 分钟调用时限，对应场景里的 runtime-request-timeout。时限到了，kubelet 收到 DeadlineExceeded，可这只是客户端不等了，运行时那边的操作不一定停。containerd 会给容器名做保留，名字里带着 attempt；kubelet 按自己看到的容器状态算 attempt，旧结果还看不见，就会复用同一个名字，撞上冲突。上游 #94085 的维护者就是用这个时序解释慢调用之后的冲突。
 
-已有 Pod IP 只表示 API 记录了地址，不能证明沙箱网络及所有创建步骤正常。把问题定位到 CreateContainer，要看事件与运行时日志。按本案处置前查询时刻 10:05:05 换算，kubelet 在 10:04:11 报超时，12 秒后记录名字 …\_0 已被 3f7a… 保留。containerd 日志中，R1 从 10:02:11 到 10:04:48 返回该 ID，约 2 分 37 秒，R2 在 10:04:23 用的仍是 Attempt:0。本案给定三次请求的对应时序，现场若同一 sandbox、Name、Attempt 被并发复用，还要用请求标识和完整日志核对，不能只按 attempt 配对。
+把三次请求排在一条时间线上就清楚了。10:02:11 R1 发出。10:04:11 kubelet 等满 2 分钟报超时，可 containerd 还在建。10:04:23 R2 发出，kubelet 还看不到 R1 建的容器，仍用 Attempt:0，于是记下名字 …\_0 已被 3f7a… 保留。10:04:48 R1 才返回这个 ID，前后约 2 分 37 秒。此时 crictl 里 3f7a… 是 Created、ATTEMPT 为 0。10:05:31 R3 看到了它，改用 Attempt:1，约 1.2 秒返回并启动，Pod 变成 Running，RESTARTS 为 1。attempt 0 那个实例仍是 Created，之后由 kubelet 回收。kubelet 指标里累计总数 414、10 秒桶 413，有 1 次调用超过 10 秒，错误数为 2。卡住的这几分钟，导出接口 P95 的样本约 3.8 秒，恢复后约 0.9 秒。
 
-crictl 里的 3f7a… 当前为 Created、ATTEMPT 为 0，表明有对应容器对象。它是否曾启动或退出，还需该实例详情和启动终止记录，状态快照不能替代历史。kubelet 指标累计总数为 414，10 秒桶为 413，相减得到累计 1 次超过 10 秒，错误数为 2。节点级累计值不能唯一归给 R1 或 R2，更不能由此推定慢因。其他 Pod 的运行状态与稍后不到 1 毫秒的磁盘等待样本，也回答不了 10:02 到 10:04 的运行时情况。导出接口这次 P95 样本约为 3.8 秒。
+这件事里真正没坐实的只有一处：R1 为什么会慢 2 分多钟。其他 Pod 运行正常，稍后的磁盘等待不到 1 毫秒，都回答不了 10:02 到 10:04 运行时里发生了什么，现场的样本已经回溯不了。
 
-后续日志显示，10:05:31 的 R3 用 Attempt:1，约 1.2 秒返回并启动，同一 Pod 变为 Running。RESTARTS 为 1，需与实例的 attempt 和历史并读，不能直接认定曾有进程崩溃。容器列表里 attempt 1 在运行，attempt 0 仍是 Created，旧实例由 kubelet 后续回收。若两份指标来自同一条未重置的 kubelet 序列，总次数和 10 秒桶都增加 1、错误数不变，说明两次采样间新增一次不超过 10 秒的调用，具体归属仍靠日志。业务 P95 后续样本约为 0.9 秒，两个副本恢复服务是本案给定的恢复情景，现场还需查副本及端点状态。
+**预防**：监控 kubelet 的 CRI 调用耗时和错误数，对超过时限的调用告警。出现超时，先保留 containerd 日志和容器列表，再决定要不要干预。runtime-request-timeout 保持默认值，别为了盖住慢调用随手调高。节点上留着足够细的 I/O 和运行时指标，慢调用发生后才回溯得了。
 
-**预防**：监控 kubelet 的 CRI 调用耗时和错误数，对超过时限的调用告警。出现超时时，先保留 containerd 日志和容器列表，再决定要不要干预。runtime-request-timeout 保持默认值，不要为了掩盖慢调用随意调高。给节点保留足够细的 I/O 和运行时指标，以便回溯慢调用发生的时段。
-
-**边界与反例**：R1 早已返回后，多轮同步仍复用同一 attempt 冲突，或保留名字的 ID 没有可核实的对应对象时，本案时序不足以解释问题。上游报告中的长时间卡住未得到完整解释，不能把本案的恢复推广过去。crictl 读取失败也可能涉及端点、权限或连接，应先分清查询失败与运行时失去响应。其他 CRI 操作的时限、流式调用和取消语义需按操作与实现版本核对，不能套用本案 2 分钟的设置。CreateContainerError 若带挂载、权限或配置错误，应按对应阶段另查。
+**边界与反例**：有两种情况，本案的时序解释不了：R1 早已返回，多轮同步却还在复用同一个 attempt 冲突；或者保留名字的 ID 找不到对应对象。
 
 </details>
 
@@ -387,7 +385,7 @@ NAME                         READY   STATUS    RESTARTS   AGE    IP             
 report-api-6f7d9c8b5-x4k2m   1/1     Running   1          4m42s  198.51.100.212  node-d   <none>           <none>
 ```
 
-把 STATUS、READY、IP 和 RESTARTS 分开读，区分等待状态、就绪数量、已记录地址与重启计数。已有 IP 不能证明沙箱网络和所有创建步骤正常，也不能单独确定业务容器为何等待。计数变化是否涉及进程退出，要结合实例状态与日志核对。
+分开读 STATUS、READY、IP 和 RESTARTS。CreateContainerError 说的是业务容器卡在创建这一步；有 IP 只说明 API 记下了地址。
 
 </details>
 
@@ -407,7 +405,7 @@ kubelet_runtime_operations_duration_seconds_count{operation_type="create_contain
 kubelet_runtime_operations_errors_total{operation_type="create_container"} 2
 ```
 
-le="10" 是耗时不超过 10 秒的累计次数，+Inf 与 count 表示累计总次数，errors\_total 是累计错误数。先确认同一 kubelet 指标序列未重置，再比较两次读取的增量：总次数增量减去 10 秒桶增量，才是间隔内超过 10 秒的次数。指标覆盖该节点的创建调用，具体归属和慢因还需日志。
+le="10" 是不超过 10 秒的累计次数，count 是累计总次数，两者相减就是超过 10 秒的次数；errors\_total 是累计错误数。前后两次读数，比的是增量。
 
 </details>
 
@@ -424,7 +422,7 @@ curl -s https://prometheus.ops.example/api/v1/query --data-urlencode 'query=hist
 0.917
 ```
 
-输出是最近 5 分钟导出请求延迟的 P95 估计值，单位秒，表示按这组直方图估算的 95% 分位。连续窗口可能包含相同的较早请求，比较时留意窗口与请求量。副本数、错误率和延迟变化的原因，需要各自的证据。
+这是最近 5 分钟导出请求的 P95，单位秒。相邻窗口会重叠，前后比时留意请求量。
 
 </details>
 
@@ -454,7 +452,7 @@ Events:
   Normal   Started    67s                 kubelet, node-d    Started container report-api
 ```
 
-读 Age、From 和 Message，把超时与名字保留等记录按发生先后排列，并记下完整名字、末尾编号及容器 ID。Age 是相对本次查询的时间，换算时需记录各次查询时刻。聚合事件的重复次数也不是独立的完整日志。事件描述的是报告方观察到的结果，运行时内部进度还需另查。
+按 Age 把超时和名字保留两条记录排出先后，记下名字末尾的编号和容器 ID。Age 是相对这次查询的时间，换成钟点得记下查询时刻。
 
 </details>
 
@@ -478,7 +476,7 @@ Dec 15 10:05:32 node-d containerd[1187]: time="2026-12-15T10:05:32.903174452+08:
 Dec 15 10:05:33 node-d containerd[1187]: time="2026-12-15T10:05:33.271589630+08:00" level=info msg="StartContainer for \"8c2e5f91a3d7b40e6c18f2a9d5b3e7c04f6a1d8e3b9c2f57a0d4e6b8c1f3a925\" returns successfully"
 ```
 
-按 sandbox、Name、Attempt 和返回的容器 ID 关联创建与启动记录，再用时间戳计算候选请求的耗时。同一个 Attempt 可能被多次请求复用，不能仅按它配对起止。缺少唯一请求标识时，需结合完整日志消除歧义。返回 ID 与启动成功是两个阶段，日志片段也不能解释慢调用的原因。
+按 sandbox、Name、Attempt 把请求记录和带容器 ID 的返回记录配起来，用时间戳算每次花了多久。同一个 Attempt 可能被好几次请求用到，光按它配对会配错。
 
 </details>
 
@@ -497,7 +495,7 @@ CONTAINER           IMAGE               CREATED              STATE              
 3f7a8e2c91d4b       7e3a9c1f2d8b4       About a minute ago   Created             report-api          0                   a91d4c7e2f6b
 ```
 
-用 CONTAINER 的 ID 前缀、POD ID、NAME 和 ATTEMPT 核对实例身份，再读 STATE 与 CREATED。Created 和 Running 表示当前状态，列表行数与 attempt 都不能直接当作已执行进程的次数。要确认某个实例是否曾启动、退出，还需它的详情或启动终止记录。
+看 CONTAINER 前缀、ATTEMPT、STATE 和 CREATED。Created 是建好了还没启动；列表有几行，不等于进程跑过几次。
 
 </details>
 
@@ -519,7 +517,7 @@ shop          cart-6f8b9c7d5-2nq7l          1/1     Running   0          5d
 shop          inventory-5d9c7b6f4-7hv3p     1/1     Running   0          5d
 ```
 
-比较其他 Pod 的 READY、STATUS、RESTARTS 和 AGE，了解本次列表覆盖的运行情况。已运行较久的 Pod 不能证明当前创建请求顺畅，AGE 也不记录这段时间是否有过容器重建。判断创建路径还需对应事件或运行时记录。
+看其他 Pod 的 STATUS、RESTARTS 和 AGE。它们早就在跑了，此刻新建容器顺不顺，从这里看不出来。
 
 </details>
 
@@ -537,9 +535,16 @@ Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrq
 nvme0n1          2.80   39.20     44.80    861.60     0.00    16.80   0.00  30.00    0.38    0.91   0.04    16.00    21.98   0.21   0.92
 ```
 
-r\_await、w\_await 是读写请求的平均等待时间，单位毫秒，aqu-sz 是平均队列长度，%util 是设备忙碌时间比例。这条命令末尾保留的是一次短时采样，比较故障时段前先核对采样时间和设备。当前样本不能回溯此前的 I/O，追查历史慢调用还需当时的监控或日志。
+r\_await、w\_await 是读写平均等待，单位毫秒，aqu-sz 是队列长度，%util 是忙碌比例。这是现在的短时采样，回答不了 10:02 那会儿磁盘怎么样。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+时间按处置前的查询时刻 10:05:05 换算。本案给定了三次请求的对应时序；现场如果同一 sandbox、Name、Attempt 被并发复用，要靠请求标识和完整日志配对，光按 attempt 会配错。这组日志恰好记下了超时后创建仍然返回。换成别的 CRI 调用，时限和取消方式不一定也这样。Pod 有 IP 只说明 API 记下了地址，沙箱网络和创建步骤要看事件和运行时日志。3f7a… 有没有启动过、退出过，要看实例详情和启动终止记录。RESTARTS 为 1 要和实例的 attempt、历史一起看，不等于有进程崩溃过。节点级的累计指标没法唯一算到 R1 或 R2 头上，更看不出为什么慢。如果两份指标来自同一条没重置过的 kubelet 序列，总次数和 10 秒桶都加了 1、错误数没变，说明两次采样之间多了一次不超过 10 秒的调用。具体是哪一次，要靠日志。两个副本恢复服务是本案给定的恢复情景，现场要看副本和端点状态。后续样例里 attempt 1 成功了，不代表所有同名冲突都会在下一轮恢复。上游讨论里的永久卡住没能复现，原因也没查明，别拿本案的恢复去套它。第一次请求早已返回，之后多轮同步还在同一个 attempt 冲突、长时间不收敛，才考虑那一项。拉取慢的迹象是 Pulling 持续很久，或超时出在 PullImage 调用上。现场保留的 ID 查不到时，先理清运行时端点、Pod 与容器身份和回收记录，持续多轮不收敛再查元数据。连 crictl 这类只读命令都返回不了、containerd 确实没了响应、诊断信息也收齐了，才重启它。第一次请求返回后冲突还持续好几轮，并且日志、容器列表和指标都已保存，才删 Pod 重建。手动删除保留的容器，留给 kubelet 长时间收敛不了的情况，要先跟运行时维护者对好手工清理步骤。crictl 读取失败也可能是端点、权限或连接的问题，先分清是查询失败还是运行时失去响应。其他 CRI 操作的时限、流式调用和取消语义，按具体操作和实现版本去查，不能套用本案 2 分钟的设置。CreateContainerError 如果带着挂载、权限或配置错误，按对应阶段另查。
 
 </details>
 
@@ -554,8 +559,8 @@ r\_await、w\_await 是读写请求的平均等待时间，单位毫秒，aqu-sz
 
 | 组别 | 首次创建进度 | 重试容器名 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 仍在执行 | 沿用同一名字 | 同名请求被拒 | 首次创建期间名字已经被保留，重试会在入口处冲突。调用超时证明不了服务端已经停下，也说明不了首次操作为什么慢。 | 按沙箱、名字和容器 ID，对照首次请求的起点、重试冲突和后续返回。 |
-| B | 仍在执行 | 使用不同 attempt | 换名请求可以进入创建 | 另一个 attempt 产生不同的名字，绕开的是同名保留检查。首次操作可能还在继续，不能把换名请求被受理理解成旧操作已取消。 | 比较两次请求的完整名字、attempt 和各自返回的 ID，再跟踪首次操作的终态。 |
+| A | 仍在执行 | 沿用同一名字 | 同名请求被拒 | 首次创建期间名字已经被保留，重试会在入口处冲突。调用超时了，服务端可能还在接着做。首次操作为什么慢，从这里也看不出来。 | 按沙箱、名字和容器 ID，对照首次请求的起点、重试冲突和后续返回。 |
+| B | 仍在执行 | 使用不同 attempt | 换名请求可以进入创建 | 另一个 attempt 产生不同的名字，绕开的是同名保留检查。首次操作可能还在继续，别以为换名请求被受理了，旧操作就已经取消。 | 比较两次请求的完整名字、attempt 和各自返回的 ID，再跟踪首次操作的终态。 |
 | C | 已创建未启动 | 沿用同一名字 | 同名请求仍被拒 | 首次创建成功后，容器还占着名字，同名冲突会继续出现。已创建也不代表已经有运行中的 Task。 | 把保留名字的 ID 和容器列表对上，再单独看这个 ID 的状态和启动记录。 |
 | D | 已创建未启动 | 使用不同 attempt | 换名容器和旧容器并存 | 名字不同，就能再建一个容器，旧容器留待后续处理。第二个容器有没有启动、业务有没有恢复，要另外验证。 | 分别核对两个 ID 的创建和启动状态，再关联 Pod 状态和业务延迟。 |
 
@@ -566,7 +571,7 @@ r\_await、w\_await 是读写请求的平均等待时间，单位毫秒，aqu-sz
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要任意测试集群里的一个节点，有 kubectl 读权限，以及节点上 crictl、journalctl 的只读访问（通常要 root）。动手前用 kubectl config current-context 确认目标。全部是只读查询，不在实际服务中制造慢调用，也不删除或重启任何容器和服务。
+需要任意测试集群里的一个节点，有 kubectl 读权限，以及节点上 crictl、journalctl 的只读访问（通常要 root）。动手前先跑 kubectl config current-context，看清楚目标。全部是只读查询，不在实际服务中制造慢调用，也不删除或重启任何容器和服务。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -630,9 +635,9 @@ journalctl -u containerd --since '-30min' --no-pager | grep -E 'CreateContainer 
 <details>
 <summary>继续读相关主题</summary>
 
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
-- [沿 Task PID 找到父 shim](shim-task.md)
-- [沿着 Pod UID 找到节点上的进程](kubelet-sync.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
+- [容器配置查得到，Task 列表里却没有它](shim-task.md)
+- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
 - [同一个镜像标签，为什么只有一半副本拉得下来？](pull-fail.md)
 
 </details>

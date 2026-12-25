@@ -3,9 +3,9 @@
   "order": 7,
   "revision": 1,
   "group": "runtime",
-  "title": "第一次通信时，网桥知道多少？",
-  "summary": "把左端邻居表和桥 FDB 分开读，再沿 ARP 请求、回复与后继帧检查两张表的变化。",
-  "question": "右端 MAC 还不在动态 FDB 中。左端第一次发起通信时，网桥会怎样处理这些帧？",
+  "title": "第一次通信，网桥还不认识对方，帧往哪儿走？",
+  "summary": "左端的邻居表和网桥的 FDB 分开读，再跟着 ARP 请求、回复和之后的数据帧，看两张表各自怎么长出来。",
+  "question": "右端的 MAC 还不在网桥的动态表里，左端第一次发包，网桥是丢掉、等着，还是另有办法？",
   "minutes": 25,
   "tags": [
     "Linux bridge",
@@ -25,88 +25,92 @@
   ],
   "steps": [
     {
-      "title": "查哪些接口接在桥上",
-      "why": "先核对桥成员与端口条件，再看帧能走到哪些接口，不把 IP 配置混进二层成员判断。",
+      "title": "哪些接口接在桥上",
+      "why": "先看桥成员和端口条件，弄清帧能到哪些接口。IP 配置跟二层成员没关系，先放一边。",
       "command": "# 在实验的外层私有 netns 中回读\nip -j link show master br-lab\nbridge link show",
       "output": "实测成员节选：host-a 与 host-b 的 master 都为 br-lab。\n教学字段对照：port state=forwarding；learning=on；flood=on。",
-      "explain": "host-a、host-b 的 master 关系来自实测，forwarding、learning、flood 则是教学字段对照。网桥不用给自己配置 IP，也能在允许转发的端口间交换帧，本机 IP 用来参与本机三层通信。即使接口已经接桥，端口 down 或 STP 尚未允许转发，通信仍可能失败。",
+      "explain": "host-a、host-b 的 master 都是 br-lab，两个端口都挂在这个桥上了。网桥自己不配 IP，也能在允许转发的端口之间交换帧，本机 IP 只在本机要参与三层通信时才用得上。\n\n接口接上桥也不等于能通。端口 down 了，或者 STP 还没放行，帧照样过不去。",
+      "note": "实测只覆盖 master 成员关系，forwarding、learning、flood 这几个字段是教学对照。",
       "focus": 2,
       "evidence": "Linux 实测只覆盖 master 成员关系，forwarding、learning 和 flood 字段用于教学对照。"
     },
     {
-      "title": "先读两张表的初态",
-      "why": "分别看端点的邻居记录与桥的动态表项，确定它们各缺哪项信息。",
+      "title": "两张表一开始各是什么样",
+      "why": "分别看端点的邻居记录和桥的动态表项，弄清两边各缺什么。",
       "command": "nsenter --target \"$LEFT_PID\" --net -- ip neigh show\nbridge fdb show br br-lab",
       "output": "教学推演：左端无 192.0.2.2 邻居；桥上无右端 MAC 的动态表项。已有 self/permanent 项不等于学到了右端。",
-      "explain": "左端邻居表保存 IP→MAC，网桥 FDB 保存 MAC（也可能带 VLAN）→出端口。两张表分别属于三层主机与网桥，各自可以老化，也可以静态配置。一张表里有记录，不要求另一张表此时也有对应项。",
+      "explain": "左端的邻居表记的是 IP 对应哪个 MAC，网桥的 FDB 记的是 MAC（有时还带 VLAN）该从哪个端口出去。一张归三层主机，一张归网桥，各自会老化，也都能静态配置。一张表里有，另一张表此刻不一定有。\n\n这时左端还不知道 192.0.2.2 的 MAC，桥上也没有右端 MAC 的动态表项。已有的 self、permanent 项不算学到了右端。",
+      "note": "初态是教学推演。",
       "focus": 0,
       "predict": {
-        "prompt": "普通 ARP 广播从 host-a 入桥，两个端口都处于 forwarding 且允许泛洪。这次网桥会怎样处理？",
+        "prompt": "一个普通的 ARP 广播从 host-a 进了桥，两个端口都在 forwarding，也允许泛洪。网桥这次怎么处理？",
         "choices": [
-          "先转发请求，收到回复才学习源 MAC",
-          "先查目标 FDB，未命中便停止转发",
-          "泛洪请求，同时学习源 MAC 的入端口"
+          "先转发请求，等回复来了才学源 MAC",
+          "先查目标的 FDB，查不到就不转发",
+          "泛洪请求，同时记下源 MAC 的入端口"
         ],
         "answer": 2,
-        "reason": "广播可向合格端口泛洪，源 MAC 的学习来自这次入帧，不用等回复。未知目标单播也可能泛洪，但端口策略、VLAN 和过滤仍能改变转发行为。"
+        "reason": "广播可以往所有合格端口泛洪，源 MAC 是从这一帧进来的端口学到的，用不着等回复。\n\n「查不到就不转发」是把网桥想成了路由器，它对不认识的目标会泛洪而不是丢。「等回复才学」则是把学习和应答绑在了一起，其实网桥学的是发送者，每一帧进来都在学。端口策略、VLAN 和过滤规则仍然可以改变实际的转发。"
       }
     },
     {
       "title": "跟着一次 ARP 请求和回复走",
-      "why": "在同一组帧中，分别追问目标 IP 如何解析、发送者的位置如何记下。",
+      "why": "同一组帧里有两件事，分开来看：目标 IP 是怎么解析出来的，发送者的位置又是怎么记下的。",
       "command": "# 教学回放：左端发 ARP who-has 192.0.2.2\n# 外层读取 bridge fdb show；左右读取 ip neigh show",
       "output": "教学推演：ARP request 从 host-a 进入；桥学习 MAC-A→host-a，向 host-b 发送。右端 ARP reply 从 host-b 返回；桥学习 MAC-B→host-b。",
-      "explain": "广播请求询问谁拥有目标 IP，网桥从源 MAC 记录通往发送者的端口。这两件事可以借同一帧发生，作用却不同。这里的 MAC-A、MAC-B 与事件顺序是依据源码拆出的教学过程，本次没有采集 FDB 内容或 ARP 抓包。",
+      "explain": "广播请求问的是「谁有这个 IP」，网桥顺手从源 MAC 记下通往发送者的端口。请求从 host-a 进来，桥记住 MAC-A 在 host-a，再把它发给 host-b。回复从 host-b 回来，桥又记住 MAC-B 在 host-b。\n\n同一帧上同时发生了两件事，一件给端点解析地址，一件给网桥学位置，用途完全不同。",
+      "note": "MAC-A、MAC-B 和事件顺序是按源码拆出来的教学过程，这次没有采 FDB 内容，也没抓 ARP 包。",
       "focus": 1
     },
     {
-      "title": "再看解析之后的数据帧",
-      "why": "对照邻居表和 FDB 的当前内容，判断后继帧可以使用哪种转发方式。",
+      "title": "解析完以后，数据帧怎么走",
+      "why": "对着邻居表和 FDB 现在的内容，看后面的数据帧能用哪种方式转发。",
       "command": "bridge fdb show br br-lab\nnsenter --target \"$LEFT_PID\" --net -- ip neigh show 192.0.2.2",
       "output": "教学推演：MAC-B dev host-b master br-lab（动态）；左端 192.0.2.2 lladdr MAC-B。后继数据帧按 FDB 发往 host-b。",
-      "explain": "目的 FDB 命中后，通常可以定向单播。未命中时，若默认允许 flood，就可向合格端口泛洪。因此缺一项 FDB 记录还不能直接判定网络不通。双端口模型展示基本规则，端口更多时，才更容易比较无关端口有没有收到首帧。",
+      "explain": "桥上有了 MAC-B 在 host-b 的动态项，左端也拿到了 192.0.2.2 的 lladdr。后面的数据帧查 FDB 命中，就直接单播发往 host-b。\n\n要是没命中，默认允许 flood 时就往合格端口泛洪。所以 FDB 缺一项，网络照样可能是通的。",
+      "note": "双端口模型只展示基本规则。端口多了，才好比较无关端口有没有收到第一帧。",
       "focus": 3
     },
     {
-      "title": "用端口状态做一次对照",
-      "why": "回到这次实际采集的端口和请求结果，检验转发条件，别把教学中的表项当成现场记录。",
+      "title": "把端口关掉，再打开",
+      "why": "回到这次真正采集的端口状态和请求结果，看转发条件，别把教学里的表项当成现场记录。",
       "command": "# 固定脚本内依次 down/up 自有 host-b，并执行同一条 ping\nip link set host-b down\n# 有界请求后恢复\nip link set host-b up",
       "output": "实测节选：正常 rc=0；关闭 host-b 后 rc=1；恢复后 rc=0。",
-      "explain": "假设 FDB 已有 MAC-B→host-b，端口不能转发时，这条记录也无法让帧送达。本次实测只改变端口状态，再用同一请求检查恢复，为这个故障提供了对照证据。若恢复后仍失败，要继续查状态、VLAN、过滤和目标响应，不能只凭一行 FDB 报告网络健康。",
+      "explain": "正常时 rc=0，关掉 host-b 变成 rc=1，再打开又是 rc=0。端口不转发，就算 FDB 里有 MAC-B 指向 host-b，帧也送不过去。\n\n这次只动了端口状态，用同一条请求前后对照，给这类故障留了一个现成的证据。恢复以后还不通，就接着查端口状态、VLAN、过滤和目标有没有响应，一行 FDB 证明不了网络健康。",
       "focus": 4,
       "evidence": "Linux 实测只改变自有 host-b 状态，用同一条单次限时 ping 比较关闭前、关闭后与恢复后的结果。"
     }
   ],
   "deep": [
     {
-      "title": "入帧时怎样学习，转发时怎样查表",
-      "body": "Linux v5.14 的 br_handle_frame_finish 先结合端口和配置处理学习，再按目的地址选择本地、单播或泛洪路径。br_fdb_update 维护源 MAC 所在位置和时间。动态表项会老化，同一 MAC 从另一个端口进入也可能改变记录。fdb show 还会列出本地、静态和外部学习等表项，并非每行都来自流量学习。本课只讨论普通以太网和 ARP，VLAN、STP、组播侦听与过滤仍可能改变实际出端口集合。"
+      "title": "帧进来时怎么学，出去时怎么查",
+      "body": "Linux v5.14 的 br_handle_frame_finish 先结合端口和配置处理学习，再按目的地址决定走本地、单播还是泛洪。br_fdb_update 维护源 MAC 在哪个端口、什么时候看到的。动态表项会老化，同一个 MAC 换了个端口进来，记录也会跟着改。\n\nfdb show 里还有本地、静态和外部学习的表项，不是每一行都是从流量里学来的。本课只讲普通以太网和 ARP，VLAN、STP、组播侦听和过滤都可能改变实际的出端口集合。"
     },
     {
-      "title": "两张表都能查到，还需要看什么",
-      "body": "桥转发帧，不会替端点选默认路由，也不能保证 IP、掩码、rp_filter、主机防火墙或应用监听正确。邻居表里有 MAC，只能说明解析曾成功，目标此时未必仍可用。FDB 指向某端口，也不能保证回程正确。先核对本课的二层条件，再沿路由、NAT 和服务请求补充观察，逐层排除其他失败位置。"
+      "title": "两张表都查得到，还要看什么",
+      "body": "网桥只管转发帧，不替端点选默认路由，也管不了 IP、掩码、rp_filter、主机防火墙和应用有没有在监听。邻居表里有 MAC，只说明解析曾经成功过，目标现在未必还在。FDB 指向某个端口，也不代表回程没问题。\n\n先把本课的二层条件查清楚，再顺着路由、NAT 和服务请求一层层往上看，把别的失败位置逐个排除。"
     }
   ],
   "quiz": {
-    "prompt": "左端仍缓存着 MAC-B，但桥中的动态 MAC-B 表项已经老化。已知允许向合格端口泛洪未知单播，下一帧会怎样？",
+    "prompt": "左端还缓存着 MAC-B，可桥上 MAC-B 的动态表项已经老化了。已知允许往合格端口泛洪未知单播，下一帧会怎样？",
     "choices": [
-      "等 FDB 恢复以后再发送数据",
+      "等 FDB 恢复以后再发数据",
       "按未知单播处理，转发到合格端口",
-      "先重新发 ARP 才能继续发送数据",
-      "直接按邻居表选择网桥出端口"
+      "先重新发 ARP，才能继续发数据",
+      "直接按邻居表选网桥的出端口"
     ],
     "answer": 1,
-    "reason": "端点还有 IP 到 MAC 的映射，可以构造单播帧。桥查不到目的记录，就按未知单播规则处理。端点邻居表不记录桥的出端口，FDB 老化也不要求端点一定重新 ARP。"
+    "reason": "端点手里还有 IP 到 MAC 的映射，单播帧照样能构造出来。桥查不到目的记录，就按未知单播的规则处理。\n\n「先重发 ARP」最容易选，因为它把两张表当成了一张。端点的邻居表不记桥的出端口，FDB 老化了也不会逼端点重新 ARP。网桥也不会停下来等表项恢复。"
   },
   "lab": {
-    "requires": "先在可丢弃 Linux 中阅读公开实验包的固定脚本，以 root 权限运行，依赖 iproute2、ping、unshare/nsenter 和 cgroup v2。所有接口都只建在脚本外层私有 netns 与子空间，课中的变量仅用于回放。不要在宿主默认 netns 手工建桥或执行 down。身份、权限、依赖有任一不符就停止。",
+    "requires": "先在可以丢的 Linux 上读公开实验包的固定脚本，用 root 跑，需要 iproute2、ping、unshare/nsenter 和 cgroup v2。所有接口都只建在脚本外层的私有 netns 和子空间里，课里的变量只用于回放。不要在宿主默认 netns 手工建桥或执行 down。身份、权限、依赖有一项不对就停。",
     "commands": [
       "python3 linux-lab.py",
       "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o lab-init lab-init.go",
       "sudo python3 linux-lab.py --run --consent disposable-linux --binary ./lab-init"
     ],
-    "expect": "同一条单次限时 ping 在正常、关闭 host-b、恢复 host-b 时，样本依次成功、失败、成功。正常窗口内四端点 RX/TX 都有增量，包数和时序可随运行变化。",
-    "cleanup": "固定脚本停止子进程并退出自有 netns 后，读回 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。若有失败，保留回执，按本次随机身份检查，不删除宿主接口。"
+    "expect": "同一条单次限时 ping，在正常、关掉 host-b、恢复 host-b 三个时刻，依次是成功、失败、成功。正常窗口里四个端点的 RX/TX 都有增量，包数和时序每次跑会有出入。",
+    "cleanup": "固定脚本停掉子进程、退出自己的 netns 以后，读回 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。有失败就留着回执，按本次的随机身份去查，不删宿主接口。"
   },
   "source": {
     "kind": "现场实测",

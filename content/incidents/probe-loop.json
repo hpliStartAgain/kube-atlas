@@ -7,6 +7,13 @@
   "summary": "16:32 发布 3.8.0 后，订单服务 3 个副本 9 分钟里各重启 6 次，接口全部 503。",
   "symptom": "16:32 开始发布 orders-api 3.8.0，用的是 Recreate 策略。发布前的数据库结构迁移任务已经执行成功。9 分钟后 3 个副本都是 0/1，各重启了 6 次，状态在 Running 和 CrashLoopBackOff 之间来回切换。",
   "impact": "订单查询和下单接口全部返回 503。旧版本 3.7.2 读不了迁移后的新表结构，不能直接回滚。",
+  "opening": "16:32 orders-api 开始发 3.8.0，用的 Recreate，发布前的数据库迁移已经跑成功了。9 分钟过去，3 个副本全是 0/1，各重启了 6 次，下单和查订单全是 503；旧版 3.7.2 读不了迁移后的表，回滚这条路走不通。",
+  "hints": [
+    "容器是自己死的，还是被谁叫停的？先看清上一次是怎么结束的、活了多久。",
+    "看上一次运行的日志停在哪儿、它启动到底要多久，再看 Deployment 里的探针怎么配的：第几秒开始查、隔几秒查一次、失败几次就动手。",
+    "跑这两条对一对：`kubectl logs orders-api-7b9c6d5f4-k8d2q -n shop --previous | tail -6` 和 `kubectl get deploy orders-api -n shop -o jsonpath='startup={.spec.template.spec.containers[0].startupProbe}{\"\\n\"}liveness={.spec.template.spec.containers[0].livenessProbe}{\"\\n\"}'`。"
+  ],
+  "wrap": "3.8.0 启动时要先预热 124 万条价格缓存，大约 44 秒后才监听 8080。存活探针从第 10 秒开始、每 5 秒一次、连续 3 次失败就重启，kubelet 在第 20 到 22 秒就发了 SIGTERM，退出码 143，预热每次只走到一半；Recreate 又已经停掉了全部旧副本，入口只能回 503。加一个最多等 120 秒的启动探针、存活探针原样保留以后，新副本 43.6 秒预热完开始接请求，3 个都是 1/1，订单接口回到 200。预热完内存涨到 870 Mi 左右，离 1Gi 的 limit 不远了，容量评审时记得带上。",
   "level": "入门",
   "scene": "runtime",
   "minutes": 20,
@@ -35,7 +42,7 @@
       "before": "NAME                         READY   STATUS             RESTARTS      AGE\norders-api-7b9c6d5f4-k8d2q   0/1     CrashLoopBackOff   6 (41s ago)   9m12s\norders-api-7b9c6d5f4-p4n7s   0/1     Running            6 (18s ago)   9m12s\norders-api-7b9c6d5f4-x2c9m   0/1     CrashLoopBackOff   6 (55s ago)   9m12s",
       "after": "NAME                         READY   STATUS    RESTARTS   AGE\norders-api-6f8d4c7b9-2mz5k   1/1     Running   0          3m40s\norders-api-6f8d4c7b9-h7q1w   1/1     Running   0          3m40s\norders-api-6f8d4c7b9-v9r3d   1/1     Running   0          3m40s",
       "focus": 1,
-      "interpret": "看 READY、STATUS 和 RESTARTS，RESTARTS 括号里是最近一次重启距今多久。几个副本的节奏是否一致，有助于分辨问题跟着版本走还是跟着节点走。这张表不带 NODE 列，副本分布在哪些节点，要加 -o wide 另查。STATUS 说明不了是谁让容器退出的。"
+      "interpret": "看 READY、STATUS 和 RESTARTS，括号里是上次重启距今多久。三个副本的节奏一不一致，能帮你分辨问题跟着版本走还是跟着节点走。这张表没有 NODE 列。"
     },
     {
       "id": "describe",
@@ -44,7 +51,7 @@
       "before": "    Last State:     Terminated\n      Reason:       Error\n      Exit Code:    143\n      Started:      Tue, 15 Dec 2026 16:41:07 +0800\n      Finished:     Tue, 15 Dec 2026 16:41:29 +0800\n    Ready:          False\n    Restart Count:  6\nEvents:\n  Type     Reason     Age                 From      Message\n  ----     ------     ----                ----      -------\n  Warning  Unhealthy  3m (x18 over 9m)    kubelet   Liveness probe failed: Get \"http://198.51.100.52:8080/healthz\": dial tcp 198.51.100.52:8080: connect: connection refused\n  Normal   Killing    3m (x6 over 9m)     kubelet   Container orders-api failed liveness probe, will be restarted\n  Warning  BackOff    41s (x14 over 7m)   kubelet   Back-off restarting failed container orders-api in pod orders-api-7b9c6d5f4-k8d2q_shop(5a1d7c3e-9b2f-4e8a-b6c4-1d0e9f8a7b6c)",
       "after": "    Last State:     <none>\n    Ready:          True\n    Restart Count:  0\nEvents:\n  Type     Reason     Age                 From      Message\n  ----     ------     ----                ----      -------\n  Warning  Unhealthy  3m21s (x8 over 3m56s)  kubelet   Startup probe failed: Get \"http://198.51.100.58:8080/healthz\": dial tcp 198.51.100.58:8080: connect: connection refused\n  Normal   Started    3m56s               kubelet   Started container: orders-api",
       "focus": 0,
-      "interpret": "先看 Last State 是否有终止记录。有 Started 和 Finished 时可计算那次运行时长，再对照 Reason、Exit Code 与 Restart Count。事件按 Age、From、Reason 和 Message 关联探针类型、失败内容及终止动作。退出码需结合终止原因和事件解释，记录为空时不补算过去的运行过程。",
+      "interpret": "先看 Last State：Reason、Exit Code，再用 Started 和 Finished 算出这一次活了多久。然后看事件里是哪种探针在失败、失败的是什么、谁发出了 Killing。",
       "afterCommand": "kubectl describe pod orders-api-6f8d4c7b9-2mz5k -n shop | sed -n '/Last State:/,/Restart Count:/p;/^Events:/,$p'"
     },
     {
@@ -54,7 +61,7 @@
       "before": "2026-12-15T16:41:07.512+08:00 INFO  starting orders-api 3.8.0\n2026-12-15T16:41:08.031+08:00 INFO  schema version 412 ok\n2026-12-15T16:41:08.044+08:00 INFO  preloading price cache (1,240,000 items)\n2026-12-15T16:41:18.902+08:00 INFO  price cache 24%\n2026-12-15T16:41:28.877+08:00 INFO  price cache 47%\n2026-12-15T16:41:29.101+08:00 INFO  received SIGTERM, shutting down",
       "after": "2026-12-15T16:52:31.284+08:00 INFO  price cache 76%\n2026-12-15T16:52:41.315+08:00 INFO  price cache 100%\n2026-12-15T16:52:41.322+08:00 INFO  price cache ready in 43.6s\n2026-12-15T16:52:41.330+08:00 INFO  http server listening on :8080\n2026-12-15T16:53:02.115+08:00 INFO  GET /api/orders/recent 200 18ms\n2026-12-15T16:53:02.977+08:00 INFO  GET /api/orders/recent 200 12ms",
       "focus": 2,
-      "interpret": "先核对本次命令的 Pod、容器和时间段。带 --previous 时看上一次运行，没带时看当前运行。再按时间戳读启动阶段、进度、监听及终止相关记录。这里只显示末尾 6 行，完整启动耗时和终止来源还需其他日志或事件。",
+      "interpret": "带了 --previous，看的是上一次运行。按时间戳读启动、预热进度、开始监听和收到信号的那几行。只显示了末尾 6 行。",
       "afterCommand": "kubectl logs orders-api-6f8d4c7b9-2mz5k -n shop | tail -6"
     },
     {
@@ -64,7 +71,7 @@
       "before": "startup=\nliveness={\"failureThreshold\":3,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"initialDelaySeconds\":10,\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}",
       "after": "startup={\"failureThreshold\":24,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}\nliveness={\"failureThreshold\":3,\"httpGet\":{\"path\":\"/healthz\",\"port\":8080,\"scheme\":\"HTTP\"},\"initialDelaySeconds\":10,\"periodSeconds\":5,\"successThreshold\":1,\"timeoutSeconds\":1}",
       "focus": 0,
-      "interpret": "startup 和 liveness 分别对应启动与存活探针，等号后为空表示未配置。读 httpGet 的路径、端口，以及 initialDelaySeconds、periodSeconds、failureThreshold 和 timeoutSeconds，估计连续失败的判定窗口，再与实际启动时间比较。配置给出的是规则，真实检查和终止时刻仍需事件确认，存在启动探针时还要考虑它成功前其他探针不会执行。"
+      "interpret": "等号后面空着，说明没配这种探针。读 initialDelaySeconds、periodSeconds 和 failureThreshold，算出连续失败多久会被判死，再和实际启动要多久比。"
     },
     {
       "id": "mem",
@@ -73,7 +80,7 @@
       "before": "NAME                         CPU(cores)   MEMORY(bytes)\norders-api-7b9c6d5f4-k8d2q   812m         402Mi\norders-api-7b9c6d5f4-p4n7s   905m         377Mi\norders-api-7b9c6d5f4-x2c9m   0m           0Mi",
       "after": "NAME                         CPU(cores)   MEMORY(bytes)\norders-api-6f8d4c7b9-2mz5k   146m         871Mi\norders-api-6f8d4c7b9-h7q1w   151m         866Mi\norders-api-6f8d4c7b9-v9r3d   139m         880Mi",
       "focus": 1,
-      "interpret": "MEMORY(bytes) 列展示采样时的内存用量，数值后缀说明单位，容器 limit 需要另查 resources。低读数或零读数不能排除采样间隙的峰值，也不能确认容器所处的退避阶段。是否发生过内存终止，还要对照 Last State 和同一时段的内核记录。"
+      "interpret": "看 MEMORY(bytes) 列，单位看后缀。容器的 limit 不在这里，要另查 resources；退避中的副本读数是 0。"
     },
     {
       "id": "migrate",
@@ -82,7 +89,7 @@
       "before": "applied 0412_split_order_items (12.4s)\nschema version 412",
       "after": "applied 0412_split_order_items (12.4s)\nschema version 412",
       "focus": 1,
-      "interpret": "两行分别记录应用过的迁移名及耗时、迁移后的 schema 版本。用这个版本与应用启动日志核对，不能只凭迁移日志判断应用可用。旧版能否读取这个结构，需要另看兼容说明或验证记录，版本号本身给不出答案。"
+      "interpret": "两行是应用过的迁移及耗时、迁移后的 schema 版本，可以拿去和应用启动日志里的版本对一对。"
     },
     {
       "id": "business",
@@ -91,29 +98,29 @@
       "before": "503",
       "after": "200",
       "focus": 4,
-      "interpret": "这条命令只打印一次 HTTP 状态码，记录它时同时记下请求入口和时间。503 表示收到服务不可用的响应，具体来自入口还是应用、为何不可用，都需要响应或日志补证。一次成功响应也只代表这次请求，持续性与副本状态要另外观察。"
+      "interpret": "只打印了一次状态码，同时记下请求入口和时间。503 是从入口来的还是应用回的，这里看不出来。"
     }
   ],
   "hypotheses": [
     {
       "label": "存活探针在启动完成前判定失败",
       "correct": true,
-      "reason": "退出码 143 加上 Killing 事件，说明是 kubelet 按存活探针结果终止了容器。探针大约在第 20 秒达到失败阈值，3.8.0 的预热却要 44 秒，启动永远走不完。"
+      "reason": "退出码 143 加上 Killing 事件，是 kubelet 按存活探针结果终止了容器。探针大约在第 20 秒达到失败阈值，3.8.0 的预热却要 44 秒，启动永远走不完。"
     },
     {
       "label": "容器内存超限被 OOM 终止",
       "correct": false,
-      "reason": "退出码是 143 不是 137，Reason 是 Error 不是 OOMKilled，kubectl top 里内存约 400 Mi。容器的内存 limit 不在这几项输出里，可以从 Deployment 的 resources 补查。Last State 显示 OOMKilled，或者内核日志里有 cgroup OOM 记录时，再回头查内存。"
+      "reason": "重启得这么勤，有人会先猜内存超限。可退出码是 143 不是 137，Reason 是 Error 不是 OOMKilled，kubectl top 里内存约 400 Mi，离 1Gi 的 limit 远着呢。"
     },
     {
       "label": "新表结构让应用启动时崩溃",
       "correct": false,
-      "reason": "迁移成功了，启动日志也打印了 schema version 412 ok，之后没有报错，进程是收到 SIGTERM 才退出的。日志里出现 SQL 错误，或者进程以 143 以外的退出码自己退出，才需要怀疑表结构。"
+      "reason": "刚做完迁移就起不来，表结构是头号嫌疑。可迁移成功了，启动日志也打印了 schema version 412 ok，之后没有报错，进程是收到 SIGTERM 才退出的。"
     },
     {
       "label": "节点资源争用导致启动过慢",
       "correct": false,
-      "reason": "3 个副本 9 分钟里各重启 6 次，节奏一致。查过的那次运行只活了 22 秒，正好对上存活探针第 10 秒开始、每 5 秒一次、连续 3 次失败的参数，日志里预热也在匀速推进，没有卡顿。资源争用通常会让启动耗时随节点负载忽长忽短。副本分布在哪些节点，可以用 kubectl get pods -o wide 补查。只有部分节点上的副本失败，并且这些节点的 CPU 限流或 I/O 等待明显升高时，才往节点资源上查。"
+      "reason": "启动慢，也可能是节点忙。可 3 个副本 9 分钟里各重启 6 次，节奏整齐划一；查过的那次只活了 22 秒，正好对上存活探针的参数，日志里预热也在匀速推进。节点忙的话，启动耗时会随负载忽长忽短，不会这么准。"
     }
   ],
   "fixes": [
@@ -121,25 +128,25 @@
       "label": "回滚到上一版本 3.7.2",
       "command": "kubectl -n shop rollout undo deployment orders-api",
       "correct": false,
-      "reason": "数据库已经迁到 412，旧版本读不了新表结构，回滚只会把启动不了换成数据读不了。发布不带不可逆的数据变更，或者已有验证过的向下兼容方案，才能这样回滚。"
+      "reason": "发布出事先回滚，几乎是肌肉记忆。可数据库已经迁到 412，3.7.2 读不了新表结构，回滚只会把启动不了换成数据读不了。"
     },
     {
       "label": "删除存活探针",
       "command": "kubectl -n shop patch deployment orders-api --type=json -p '[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/livenessProbe\"}]'",
       "correct": false,
-      "reason": "副本能起来，但以后进程死锁或卡住时不会再被自动重启，为一个启动问题丢掉了运行期保护。应用确实没有可用的健康检查端点，并且有别的办法发现和恢复卡死，才这样做。"
+      "reason": "存活探针把容器杀了，那就删掉它，副本确实能起来。可以后进程死锁或卡住，也没人自动重启它了，为一个启动问题丢掉了运行期保护。"
     },
     {
       "label": "增加启动探针，保留存活探针",
       "command": "kubectl -n shop patch deployment orders-api --type=strategic -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"orders-api\",\"startupProbe\":{\"httpGet\":{\"path\":\"/healthz\",\"port\":8080},\"periodSeconds\":5,\"failureThreshold\":24}}]}}}}'",
       "correct": true,
-      "reason": "启动探针成功之前，存活和就绪探针都不执行。120 秒的启动预算盖得住 44 秒的预热，还留有余量，启动完成后原来的存活探针继续负责卡死检测。改完观察重启次数和订单接口。"
+      "reason": "启动探针成功之前，存活和就绪探针都不执行。120 秒的启动预算盖得住 44 秒的预热，还有余量；启动完成后，原来的存活探针继续管卡死检测。改完看重启次数和订单接口。"
     },
     {
       "label": "把内存 limit 提到 2Gi",
       "command": "kubectl -n shop set resources deployment orders-api --limits=memory=2Gi",
       "correct": false,
-      "reason": "内存不是终止原因。改动会触发一次新的发布，新副本照样在第 22 秒左右被存活探针终止。终止原因是 OOMKilled 时，提高 limit 才对路。"
+      "reason": "多给点内存，启动也许能快些。可内存不是终止原因，改动还会触发一次新的发布，新副本照样在第 22 秒左右被存活探针杀掉。"
     }
   ],
   "required": [
@@ -152,13 +159,14 @@
     "business"
   ],
   "debrief": {
-    "cause": "3.8.0 启动时先花约 44 秒预热价格缓存，之后才监听 8080。存活探针从第 10 秒开始、每 5 秒一次、连续 3 次失败就重启，kubelet 于是在第 20 到 22 秒发出 SIGTERM，容器永远启动不完。Recreate 策略已经停掉了全部旧副本，订单接口没有可用后端。",
-    "mechanism": "存活探针失败达到阈值后，kubelet 会终止并重启容器。就绪探针失败只把 Pod 从 Service 端点里移出，不重启容器。启动探针成功之前，kubelet 不执行存活和就绪探针，它就是为启动慢的应用准备的。重启间隔按退避递增，所以状态在 Running 和 CrashLoopBackOff 之间来回切换。\n\n回头看证据。Last State 的退出码 143 等于 128 加 15，进程是收到 SIGTERM 退出的，不是 OOM。Started 16:41:07 到 Finished 16:41:29，只活了 22 秒。事件里存活探针连续报 connection refused，6 次 Killing 都来自 kubelet。上一次运行的日志显示 3.8.0 新增了 124 万条价格缓存的预热，到 16:41:28 只完成 47%，一秒后收到 SIGTERM，全程没有错误日志。探针配置里没有启动探针，存活探针在第 10、15、20 秒连续失败，约第 20 到 22 秒发出终止信号，比约 44 秒的预热早得多。内存约 400 Mi，退避中的副本读数为 0。按场景设定，Deployment 里的内存 limit 是 1Gi，这个值不在探针输出中，现场可从 resources 补查。迁移任务成功，应用也确认了 schema version 412 ok，崩溃与新表结构无关，同时这条记录说明回滚到只认旧表结构的 3.7.2 会引出新故障。Recreate 先停掉了全部旧副本，新副本又一直不就绪，入口只能返回 503。\n\n修复后的复验分两层。状态层：新增启动探针，最多允许 24 × 5 = 120 秒完成启动，存活探针保持原样。新 Pod 的启动探针在前 35 秒左右失败 8 次，这是预热期间的预期表现，通过之后存活探针接管，没有重启。日志显示预热 43.6 秒完成，随后开始监听并处理请求，3 个副本 1/1 Running，重启次数为 0。业务层：订单接口返回 200。另外，预热完成后内存升到约 870 Mi，仍低于 limit，但余量已经不多，要放进后续的容量评审。",
-    "prevention": "启动时间可能变长的服务都配上启动探针。发布评审时比较新旧版本的启动耗时。带不可逆迁移的发布，先在预发环境走一遍完整启动，并准备好向下兼容或前向修复方案。",
-    "boundary": "退出码 143 只说明进程收到了 SIGTERM，发送方可能是 kubelet（探针、驱逐）、控制器缩容或人工删除，要结合事件判断。就绪探针失败不会重启容器，课程 Kubernetes 实验包的 k8s-readiness 观察记录了就绪数降到 0 时容器仍然没有重启。退出码 137 且 Reason 为 OOMKilled 时，应转查内存。"
+    "cause": "3.8.0 启动时要先花约 44 秒预热价格缓存，之后才监听 8080。存活探针从第 10 秒开始、每 5 秒一次、连续 3 次失败就重启，kubelet 于是在第 20 到 22 秒发出 SIGTERM，预热还没过半就被打断，容器永远启动不完。发布用的是 Recreate，旧副本早已全部停掉，订单接口没有可用后端。",
+    "mechanism": "存活探针失败达到阈值，kubelet 就终止并重启容器；就绪探针失败只把 Pod 从 Service 端点里摘掉，不重启。启动探针是给启动慢的应用准备的：它成功之前，kubelet 不跑存活和就绪探针。重启间隔按退避递增，所以状态在 Running 和 CrashLoopBackOff 之间来回切。\n\n3.8.0 新增了 124 万条价格缓存的预热，整个过程约 44 秒，这段时间 8080 还没监听。探针配置里没有启动探针，存活探针第 10、15、20 秒去敲门，三次都是 connection refused，阈值一到，kubelet 在第 20 到 22 秒发 SIGTERM。上一次运行的记录对得严丝合缝：Started 16:41:07，Finished 16:41:29，只活了 22 秒；日志里预热到 16:41:28 只完成 47%，一秒后收到 SIGTERM，全程没有一行错误。退出码 143 等于 128 加 15，就是 SIGTERM，6 次 Killing 都来自 kubelet。容器被杀、退避、再起、再被杀，每次都卡在同一个地方。\n\n容易被带偏的两条线也能从这里看清。内存约 400 Mi，退避中的副本读数为 0，离 1Gi 的 limit 很远，跟 OOM 无关。迁移任务成功，应用也打印了 schema version 412 ok，跟新表结构也无关；反过来，这条记录说明回滚到只认旧表结构的 3.7.2 会引出新故障。Recreate 先停掉了全部旧副本，新副本又一直不就绪，入口只能返回 503。\n\n处置加了一个启动探针，最多允许 24 × 5 = 120 秒完成启动，存活探针保持原样。新 Pod 的启动探针在前 35 秒左右失败 8 次，这是预热期间的正常表现；日志显示预热 43.6 秒完成，随后开始监听，启动探针通过，存活探针接管。3 个副本 1/1 Running，重启次数为 0，订单接口返回 200。预热完以后内存升到约 870 Mi，还在 limit 以内，但余量不多了，要放进后续的容量评审。",
+    "prevention": "启动时间可能变长的服务，都配上启动探针。发布评审时比较新旧版本的启动耗时。带不可逆迁移的发布，先在预发环境走一遍完整启动，并准备好向下兼容或前向修复方案。",
+    "boundary": "退出码 143 只说明进程收到了 SIGTERM，发信号的可能是 kubelet（探针、驱逐）、控制器缩容或人工删除，要结合事件判断。",
+    "note": "按场景设定，Deployment 里的内存 limit 是 1Gi，这个值不在探针输出中，现场可从 resources 补查。副本分布在哪些节点，可以用 kubectl get pods -o wide 补查；只有部分节点上的副本失败、这些节点的 CPU 限流或 I/O 等待又明显升高时，才往节点资源上查。日志里出现 SQL 错误，或者进程以 143 以外的退出码自己退出，才需要怀疑表结构。Last State 显示 OOMKilled，或内核日志里有 cgroup OOM 记录，再回头查内存；终止原因是 OOMKilled 时，提高 limit 才对路。发布不带不可逆的数据变更，或已有验证过的向下兼容方案，才能直接回滚。应用确实没有可用的健康检查端点、又有别的办法发现和恢复卡死，才删存活探针。就绪探针失败不会重启容器，课程 Kubernetes 实验包的 k8s-readiness 观察记录了就绪数降到 0 时容器仍然没有重启。退出码 137 且 Reason 为 OOMKilled 时，应转查内存。"
   },
   "lab": {
-    "requires": "需要一个可丢弃的 Kubernetes 集群（kind 即可），能拉取 busybox:1.36.1。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。",
+    "requires": "需要一个可丢弃的 Kubernetes 集群（kind 即可），能拉取 busybox:1.36.1。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。",
     "commands": [
       "kubectl config current-context && kubectl get nodes -o wide",
       "export RUN=${RUN:-$(date +%Y%m%d%H%M%S)} && export NS=atlas-probe-$RUN && kubectl create namespace \"$NS\" && kubectl label namespace \"$NS\" atlas.example/lab-run=\"$RUN\"",
@@ -233,7 +241,7 @@
       },
       {
         "signal": "预热能走完，之后检查接管",
-        "why": "44 秒在启动预算以内，启动成功前不做存活和就绪检查。能启动完成，也不自动说明服务已就绪、用户请求能成功。",
+        "why": "44 秒在启动预算以内，启动成功前不做存活和就绪检查。启动完成了，服务不一定已经就绪，用户请求也不一定能成功。",
         "check": "对照预热完成和启动探针成功的时刻，再看就绪、重启次数和真实业务响应。"
       }
     ],

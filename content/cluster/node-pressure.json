@@ -3,9 +3,9 @@
   "order": 14,
   "revision": 1,
   "group": "cluster",
-  "title": "节点有压力，先读条件和时间",
-  "summary": "把 Ready、Lease、资源信号和 Pod 事件放到同一时间线上，再比较压力驱逐与失联后的污点处理。用 requests、用量和优先级判断排序，分别核对磁盘字节与 inode。",
-  "question": "Pod 被标成 Evicted，或者节点迟迟没有心跳，分别该沿哪一条路径查？",
+  "title": "Pod 被驱逐了，是节点有压力还是失联了",
+  "summary": "节点赶走 Pod 有两条路，一条是 kubelet 看本地资源信号，一条是控制面收不到心跳。把 Ready、Lease、资源信号和 Pod 事件排到同一条时间线上，再分别算两边的计时。",
+  "question": "Pod 被标成 Evicted，和节点迟迟没有心跳，这两种情况各该顺着哪条线去查？",
   "minutes": 25,
   "tags": [
     "NodeReady",
@@ -31,38 +31,42 @@
   ],
   "steps": [
     {
-      "title": "记录节点条件和 allocatable",
-      "why": "先确定节点报告了哪些条件，再记录调度可使用的资源账本。健康状态与剩余可调度额度需要分开读。",
+      "title": "先记下节点条件和 allocatable",
+      "why": "先看节点报了哪些条件，再记下调度能用的资源账本。节点健不健康和还剩多少可调度额度，是两件事。",
       "command": "kubectl describe node <node-name>\nkubectl get node <node-name> -o jsonpath='{.status.conditions}'",
       "output": "Conditions: Ready=True, MemoryPressure=False, DiskPressure=False, PIDPressure=False\nAllocatable: cpu 1900m, memory 3Gi（教学推演样例，以实际节点为准）",
-      "explain": "样例中 Ready=True，MemoryPressure、DiskPressure、PIDPressure 都是 False，allocatable 为 cpu 1900m、memory 3Gi。它们是一份教学状态，不是本次采集。\n\nReady 是节点就绪条件，还需结合禁调度、污点与其他过滤条件判断能否接收新 Pod。压力条件来自 kubelet 的相应资源检查。allocatable 由容量扣除系统与驱逐等预留形成，调度再结合已计入的 requests 判断，不等于实时空闲量。",
+      "explain": "样例里 Ready=True，MemoryPressure、DiskPressure、PIDPressure 都是 False，allocatable 是 cpu 1900m、memory 3Gi。\n\nReady 是节点的就绪条件，能不能接新 Pod，还要看有没有禁调度、污点和别的过滤条件。压力条件来自 kubelet 对各类资源的检查。allocatable 是容量扣掉系统预留和驱逐预留以后的数，调度器再拿它去减已经计入的 requests，它不是此刻的实时空闲量。",
+      "note": "这是一份教学状态，不是本次采集，以实际节点为准。",
       "focus": 1
     },
     {
-      "title": "按时间核对 Node 状态和 Lease",
-      "why": "读取两条心跳的时间与来源，区分节点明确报告未就绪，还是控制面已经收不到更新。",
+      "title": "按时间对 Node 状态和 Lease",
+      "why": "读两条心跳的时间和来源，分清是节点自己报了未就绪，还是控制面已经收不到它的更新了。",
       "command": "kubectl get leases -n kube-node-lease\nkubectl get node <node-name> -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].lastHeartbeatTime}'",
       "output": "lease/<node-name> 持有者为对应节点，renewTime 近期\nlastHeartbeatTime 近期\n（教学推演样例）",
-      "explain": "Node .status 与 kube-node-lease 中的 Lease 都用于节点健康判断。Lease 由 kubelet 按节点名称创建并续约。命令的默认 Lease 表未必直接列出 renewTime，教学摘要中的近期续约仍需读实际字段确认。\n\nnodeStatusUpdateFrequency 的参数参考默认是 10 秒，具体状态提交与租约周期应按配置核对。node controller 在 node-monitor-grace-period 默认 50 秒内持续未收到心跳时，可将 Ready 判为 Unknown，并据状态添加 unreachable 等污点。Ready=False 则也可能由节点明确上报未就绪，不能把两者的来源混为一谈。",
+      "explain": "节点健康靠 Node .status 和 kube-node-lease 里的 Lease 两条心跳来判断。Lease 由 kubelet 按节点名建、按时续约。\n\nnodeStatusUpdateFrequency 的参考默认是 10 秒，实际的状态提交和租约周期按配置来看。node controller 在 node-monitor-grace-period（默认 50 秒）内一直收不到心跳，可以把 Ready 判成 Unknown，再按状态加上 unreachable 这类污点。Ready=False 则也可能是节点自己明确报了未就绪，这两种来源要分开。",
+      "note": "输出为教学推演。默认的 Lease 列表不一定直接列出 renewTime，摘要里的「近期续约」要读实际字段才算数。",
       "focus": 2
     },
     {
-      "title": "从 Evicted 记录找资源信号",
-      "why": "先读已有事件与 Pod status.message，判断是节点内存、文件系统字节还是 inode 信号。这个练习不制造压力。",
+      "title": "从 Evicted 记录里找资源信号",
+      "why": "先读已有的事件和 Pod 的 status.message，看是节点内存、文件系统字节还是 inode 出了问题。这个练习不制造压力。",
       "command": "kubectl get events -A --field-selector reason=Evicted\nkubectl get pods -A -o jsonpath='{range .items[?(@.status.reason==\"Evicted\")]}{.metadata.namespace}/{.metadata.name}: {.status.message}{\"\\n\"}{end}'",
       "output": "（健康集群无 Evicted 事件；教学推演样例：若有则消息含 The node had condition: [DiskPressure] 或 memory.available 阈值说明）",
-      "explain": "健康集群可能查不到 Evicted 事件，教学消息示意包括 DiskPressure 或 memory.available 的阈值。事件可能过期，空结果也不能证明历史上从未驱逐。\n\n资源信号包括 memory.available、nodefs.available、nodefs.inodesFree、imagefs.available、imagefs.inodesFree。Linux 的参考硬阈值为 memory.available<100Mi，nodefs.available<10%，imagefs.available<15%，两类 inodesFree<5%。\n\nmemory.available 按容量减 cgroup workingSet（工作集，计算时扣除被视为可回收的非活跃文件缓存）计算，不是直接读取 free。修改阈值后要核对完整配置及默认值合并方式，不能只改一项就假定其余参考默认仍生效。实际文件系统布局与阈值以节点配置为准。",
+      "explain": "资源信号有 memory.available、nodefs.available、nodefs.inodesFree、imagefs.available、imagefs.inodesFree 这几个。Linux 的参考硬阈值是 memory.available<100Mi，nodefs.available<10%，imagefs.available<15%，两类 inodesFree<5%。\n\nmemory.available 是拿容量减去 cgroup 的 workingSet（工作集，算的时候会扣掉被认为可回收的非活跃文件缓存），不是直接读 free。改阈值时要看完整配置和默认值是怎么合并的，只改一项，其余几项未必还按参考默认生效。",
+      "note": "健康集群可能查不到 Evicted 事件，样例消息里示意的是 DiskPressure 或 memory.available 阈值说明。事件会过期，查出来是空的，以前也可能驱逐过。实际的文件系统布局和阈值以节点配置为准。",
       "focus": 3
     },
     {
       "title": "把具体 Pod 的请求、用量和优先级对上",
-      "why": "表格给出 QoS 与 priority，requests 查询只展示首个容器。先补全同一 Pod 的实际资源与用量，再判断这些字段在内存压力下如何参与排序。",
+      "why": "表格给出了 QoS 和 priority，requests 那条查询只列了第一个容器。先把同一个 Pod 的实际资源和用量补齐，再看这些字段在内存压力下怎么参与排序。",
       "command": "kubectl get pods -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,QOS:.status.qosClass,PRIORITY:.spec.priority'\nkubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}: requests={.spec.containers[0].resources.requests}{\"\\n\"}{end}'",
       "output": "（教学推演样例：列出各 Pod 的 QoS、优先级与 requests，用于排序对照）",
-      "explain": "内存压力的排序先区分用量是否超过 requests，再看 Pod 优先级与相对超出程度。超过 requests 的低优先级 Burstable 可能先于高优先级 BestEffort；Guaranteed 与用量未超 requests 的 Burstable 通常位于后组。\n\nQoS 名称本身不是这套排序的直接键，它反映资源配置。BestEffort 的 requests 为 0，常在超出请求的一组，但不能因此断定它无论优先级如何都第一个被驱逐。其他压力信号要核对各自排序规则。当前命令没有采集实际用量，也只投影首个容器 requests，这份列表不足以算出全节点的实际驱逐顺序。",
+      "explain": "内存压力下的排序，先看用量有没有超过 requests，再看 Pod 优先级和超出了多少。超了 requests 的低优先级 Burstable，可能排在高优先级的 BestEffort 前面。Guaranteed 和用量没超 requests 的 Burstable，一般在后面那组。\n\nQoS 名字本身不是排序的键，它只是反映资源怎么配的。BestEffort 的 requests 是 0，所以常落在超出请求的那组。但谁先被赶还要看优先级，不一定第一个就是它。其他压力信号各有各的排序规则。",
+      "note": "这组命令没采实际用量，requests 也只投影了第一个容器，靠这份列表算不出全节点真实的驱逐顺序。",
       "focus": 4,
       "predict": {
-        "prompt": "只考虑节点内存压力触发的驱逐。下面哪类 Pod 更可能被优先驱逐？",
+        "prompt": "只看节点内存压力触发的驱逐。下面哪类 Pod 更可能先被赶走？",
         "choices": [
           "BestEffort 永远排第一，不考虑优先级",
           "用量最高的 Guaranteed Pod",
@@ -70,30 +74,31 @@
           "用量超 requests 的低优先级 Burstable"
         ],
         "answer": 3,
-        "reason": "先落入超过 requests 的一组，再比较优先级，低优先级 Burstable 可能早于高优先级 BestEffort。Guaranteed 与未超 requests 的 Burstable 通常在后组。\n\nBestEffort 常超出其为 0 的请求，但「永远第一」忽略了优先级。用量绝对值大与创建时间都不能单独替代这几个判定条件。实际排序还需同一时刻的请求、用量、优先级和压力类型，不能只凭 QoS 表断言。"
+        "reason": "先看落没落进超过 requests 的那组，再比优先级，低优先级的 Burstable 可能比高优先级的 BestEffort 先走。Guaranteed 和没超 requests 的 Burstable 一般在后面。\n\n「BestEffort 永远第一」是最常见的记法，它确实常超出自己为 0 的请求，但这种说法把优先级漏掉了。用量的绝对值大、创建时间新，单拿出来都顶替不了这几个条件。真实的顺序要拿同一时刻的请求、用量、优先级和压力类型来排，光看 QoS 表说不准。"
       }
     },
     {
-      "title": "分别计算污点容忍与本地压力窗口",
-      "why": "读取 Pod 容忍与节点污点，找出计时从哪里开始，再与 kubelet 的压力处理比较。",
+      "title": "污点容忍和本地压力，各算各的时间",
+      "why": "读 Pod 的容忍和节点的污点，找出计时从哪儿开始，再拿来和 kubelet 的压力处理比。",
       "command": "kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'\nkubectl get node <node-name> -o jsonpath='{.spec.taints}'",
       "output": "tolerations: node.kubernetes.io/not-ready 与 unreachable，effect NoExecute，tolerationSeconds 300（默认自动添加）\n（教学推演样例）",
-      "explain": "普通 Pod 常由默认准入获得 not-ready、unreachable 的 NoExecute 容忍，tolerationSeconds=300。这个约 5 分钟的窗口针对相应污点开始生效后的容忍，不是从最后一次业务成功或断线瞬间统一计时。显式容忍和控制器配置会改变行为，DaemonSet 对这两类污点通常默认无限容忍。\n\n压力驱逐由 kubelet 本地处理，按硬阈值或软阈值宽限期执行，并非等待上述失联容忍。NoSchedule 影响新调度，NoExecute 可导致现有 Pod 被驱逐，两种效果也要分别核对。输出为教学样例。",
+      "explain": "普通 Pod 一般由默认准入加上 not-ready、unreachable 的 NoExecute 容忍，tolerationSeconds=300。这大约 5 分钟，从对应污点生效以后开始算。最后一次业务成功、断线的那一刻，都不是起点。显式写了容忍或者控制器另有配置，行为会变，DaemonSet 对这两类污点一般默认无限容忍。\n\n压力驱逐由 kubelet 在本地处理，按硬阈值，或者软阈值加宽限期，不会去等上面那段失联容忍。NoSchedule 管的是新调度，NoExecute 会把已有的 Pod 赶走，两种效果也要分开看。",
+      "note": "输出为教学样例。",
       "focus": 5
     }
   ],
   "deep": [
     {
-      "title": "失联时间线：采样、判定与容忍分别计时",
-      "body": "kubelet 用 Node .status 与 Lease 提供心跳。nodeStatusUpdateFrequency 的参考默认值为 10 秒，状态上报还受实际提交配置与变化影响。Lease 在 kube-node-lease 中按节点名存在，时长由 nodeLeaseDurationSeconds 控制，用较轻对象承接高频续约，减少 Node 写入负担。\n\nnode-monitor-period 参考默认 5 秒，node-monitor-grace-period 默认 50 秒。控制面持续收不到心跳时可将 Ready 置为 Unknown，节点明确报告的 False 则是另一种未就绪证据。随后按状态处理 node.kubernetes.io/not-ready 或 unreachable 等污点，需记录其实际 effect 与时间。\n\nDefaultTolerationSeconds 通常为普通 Pod 加入这两类 NoExecute 污点的 300 秒容忍。容忍从相应污点生效后的时段看，不能省去前面的失联判定时间。显式设置会改变默认行为，DaemonSet 默认可无限容忍这两类污点。\n\n压力驱逐不走这条失联时间线，kubelet 依据本地信号与阈值处理。NotReady 不表示所有 Pod 立即被删除，压力事件也不能直接归因于 node controller。参考默认值仅供读配置时对照，实际时间线需要各阶段记录。"
+      "title": "失联的时间线：采样、判定、容忍各算各的",
+      "body": "kubelet 用 Node .status 和 Lease 发心跳。nodeStatusUpdateFrequency 参考默认 10 秒，状态什么时候上报，还受实际的提交配置和状态变化影响。Lease 按节点名放在 kube-node-lease 里，时长由 nodeLeaseDurationSeconds 控制，用一个更轻的对象承接高频续约，减轻 Node 的写入负担。\n\nnode-monitor-period 参考默认 5 秒，node-monitor-grace-period 默认 50 秒。控制面一直收不到心跳，可以把 Ready 置成 Unknown，节点自己明确报的 False 是另一种未就绪证据。接下来按状态处理 node.kubernetes.io/not-ready 或 unreachable 这类污点，实际的 effect 和时间要记下来。\n\nDefaultTolerationSeconds 一般给普通 Pod 加上这两类 NoExecute 污点的 300 秒容忍。容忍从对应污点生效以后算起，前面那段失联判定的时间省不掉。显式设置会改掉默认行为，DaemonSet 默认可以无限容忍这两类污点。\n\n压力驱逐不走这条失联时间线，kubelet 看的是本地信号和阈值。NotReady 不等于所有 Pod 马上被删，压力事件也不能算到 node controller 头上。这些参考默认值只是读配置时拿来对照的，真实的时间线要每个阶段都有记录。"
     },
     {
-      "title": "压力信号与 Evicted，怎样区别于容器 OOM",
-      "body": "memory.available 按容量减 workingSet 计算，来自节点的 cgroup 统计。nodefs.available/inodesFree 关注节点文件系统，imagefs 对应镜像等所在文件系统，具体可写层位置取决于节点布局。磁盘字节与 inode 是独立资源，只看 df 容量可能漏掉 inode 耗尽。\n\nLinux 参考硬阈值为 memory.available<100Mi、nodefs.available<10%、imagefs.available<15%、nodefs.inodesFree<5%、imagefs.inodesFree<5%。自定义时核对完整阈值与默认合并配置，软阈值还可设宽限期。kubelet 可先清理已退出容器或无用镜像，回收不足再按对应压力选择 Pod。\n\n内存排序会考虑是否超 requests、优先级与相对超出程度，QoS 本身不是直接排序键。其他资源的排序不能不看信号就照搬内存规则。只列 QoS、priority 和首个容器 requests，也不能替代完整用量证据。\n\n压力驱逐可使 Pod 进入 Failed、reason=Evicted，API 对象可能仍保留。上层控制器可创建新 UID 的替代副本，再由调度器选位置。OOMKilled 则属于容器退出，是否在原 Pod 重启还取决于 restartPolicy，137 也需结合 reason 判断。两者的对象身份、事件来源和后续动作应分别记录。"
+      "title": "压力信号和 Evicted，跟容器 OOM 怎么区分",
+      "body": "memory.available 是容量减 workingSet，数据来自节点的 cgroup 统计。nodefs.available/inodesFree 看的是节点文件系统，imagefs 对应镜像等所在的文件系统，可写层具体放在哪，取决于节点布局。磁盘字节和 inode 是两种独立的资源，只看 df 的容量，可能漏掉 inode 耗尽。\n\nLinux 参考硬阈值是 memory.available<100Mi、nodefs.available<10%、imagefs.available<15%、nodefs.inodesFree<5%、imagefs.inodesFree<5%。自己定阈值时，要看完整阈值和默认值的合并配置，软阈值还可以设宽限期。kubelet 会先清理已退出的容器和没用的镜像，回收不够，再按对应的压力挑 Pod。\n\n内存排序会看是否超 requests、优先级和超出了多少，QoS 本身不是直接的排序键。其他资源怎么排，要看是哪种信号，别照搬内存的规则。只列 QoS、priority 和第一个容器的 requests，也顶替不了完整的用量证据。\n\n压力驱逐会让 Pod 进入 Failed、reason=Evicted，API 对象可能还留着。上层控制器可以建一个新 UID 的替代副本，再由调度器挑位置。OOMKilled 则是容器退出，会不会在原 Pod 里重启，看 restartPolicy，137 也要结合 reason 来判断。两者的对象身份、事件来源和后续动作，要分开记。"
     }
   ],
   "quiz": {
-    "prompt": "Pod 为 Failed、reason=Evicted，消息含 The node had condition: [DiskPressure]。先检查什么？",
+    "prompt": "Pod 是 Failed、reason=Evicted，消息里有 The node had condition: [DiskPressure]。先查什么？",
     "choices": [
       "查节点文件系统容量、inode 与驱逐事件",
       "查容器 lastState 的 exitCode 是否为 137",
@@ -101,10 +106,10 @@
       "扩大该 Pod 使用的 PVC"
     ],
     "answer": 0,
-    "reason": "先把节点文件系统的容量、inode、驱逐信号和阈值对应起来，区分 nodefs、imagefs 及实际资源缺口。Evicted 与 DiskPressure 已提供这条方向的直接线索。\n\n容器 OOM 需要 lastState、reason 等另一组证据，137 本身不能解释磁盘驱逐。已终止 Pod 也不是靠原地重启容器修复节点压力。PVC 扩容只对相应卷的容量问题有意义，需先证明它与受压文件系统的关系，不能看到 DiskPressure 就扩卷。"
+    "reason": "先把节点文件系统的容量、inode、驱逐信号和阈值对起来，分清是 nodefs 还是 imagefs、实际缺的是哪样。Evicted 加 DiskPressure，已经直接指了这个方向。\n\n137 属于容器 OOM 那条线，要看 lastState、reason 那一组证据，解释不了磁盘驱逐。Pod 已经终止了，原地重启容器也治不了节点压力。PVC 扩容只对那块卷的容量问题有用，得先证明它和受压的文件系统有关系，看到 DiskPressure 就扩卷是走错了方向。"
   },
   "lab": {
-    "requires": "在可丢弃测试集群中用获授权的只读 kubectl 身份观察，不创建对象、不制造压力。节点侧 kubelet 配置为可选读取，需要单独授权。先选定具体节点与命名空间中的 Pod，替换占位符。无可用节点或权限不足时记录并停止。",
+    "requires": "在可丢弃的测试集群里，用获授权的只读 kubectl 身份观察，不建对象，不制造压力。节点侧的 kubelet 配置是可选读取，要单独授权。先选定具体的节点和命名空间里的 Pod，把占位符换掉。没有可用节点或权限不够时，记下来并停止。",
     "commands": [
       "kubectl get nodes -o wide",
       "kubectl describe node <node-name>",
@@ -114,8 +119,8 @@
       "kubectl get pods -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,QOS:.status.qosClass,PRIORITY:.spec.priority'",
       "kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'"
     ],
-    "expect": "分别记录节点条件、allocatable、Lease 字段、Pod QoS、优先级与容忍。默认 300 秒容忍需按实际 Pod 字段确认，未见 Evicted 只表示当前保留记录中没有该项。完整判断 QoS 或驱逐顺序还需要所有容器的 requests/limits 与实际用量，当前只读序列没有采集完整用量。",
-    "cleanup": "本实验只读，不创建对象，无需删除资源。若执行可选节点读取，确认没有写入文件或修改配置。"
+    "expect": "把节点条件、allocatable、Lease 字段、Pod 的 QoS、优先级和容忍分别记下来。默认的 300 秒容忍要看实际 Pod 字段才算数，没看到 Evicted，只表示当前留存的记录里没有。要完整判断 QoS 或驱逐顺序，还需要所有容器的 requests/limits 和实际用量，这组只读命令没有采完整用量。",
+    "cleanup": "本实验只读，不建对象，不用删资源。做了可选的节点读取的话，再看一眼有没有写过文件、改过配置。"
   },
   "source": {
     "kind": "教学推演",
@@ -159,8 +164,8 @@
     "memory-oom"
   ],
   "contrast": {
-    "question": "nodefs 的字节与 inode，哪项越过了阈值？",
-    "fixed": "本模型固定 Linux 节点，仅观察 nodefs，其他驱逐信号正常且状态已收敛。分别切换可用字节与空闲 inode 相对已配置硬阈值的位置。",
+    "question": "nodefs 的字节和 inode，是哪一项越过了阈值？",
+    "fixed": "Linux 节点，只看 nodefs，其他驱逐信号正常，状态已经收敛。分别切换可用字节和空闲 inode 落在硬阈值的哪一侧。",
     "axes": [
       {
         "label": "可用字节",
@@ -180,32 +185,32 @@
     "cells": [
       {
         "signal": "两项均未触发 nodefs 压力",
-        "why": "固定条件下，可用字节与 inode 都在阈值之上，不会由这两项触发 DiskPressure。",
-        "check": "读取同一文件系统的两项值与阈值，确认没有混入其他文件系统采样。"
+        "why": "可用字节和 inode 都在阈值上面，这两项不会触发 DiskPressure。",
+        "check": "读同一个文件系统的两项数值和阈值，留意别混进别的文件系统的采样。"
       },
       {
         "signal": "字节尚足，inode 已触发压力",
-        "why": "inode 低于阈值可独立触发 DiskPressure，容量充足不排除这一类缺口。",
-        "check": "对照 nodefs.inodesFree、配置阈值与压力条件，同时记录可用字节。"
+        "why": "inode 低于阈值就能单独触发 DiskPressure。容量够用，inode 也可能不够。",
+        "check": "把 nodefs.inodesFree、配置的阈值和压力条件对起来，可用字节也一并记下。"
       },
       {
         "signal": "字节触发压力，inode 尚足",
-        "why": "nodefs.available 低于阈值即可触发，不需要 inode 同时不足。",
-        "check": "核对同一时刻的可用字节、阈值、inode 余量与压力条件。"
+        "why": "nodefs.available 低于阈值就会触发，用不着 inode 也一起不够。",
+        "check": "看同一时刻的可用字节、阈值、inode 余量和压力条件。"
       },
       {
         "signal": "字节与 inode 都触发压力",
-        "why": "两个信号都满足压力条件，释放字节后仍需确认 inode 也恢复。",
-        "check": "分别保留两项缺口和条件更新时间，不能由一个 DiskPressure 值反推唯一原因。"
+        "why": "两个信号都满足压力条件，腾出了字节以后，还要看 inode 有没有一起恢复。",
+        "check": "两项缺口和条件的更新时间分开留，光看一个 DiskPressure，分不出是哪一项造成的。"
       }
     ],
     "cues": [
-      "资源读数是什么时刻的",
-      "条件与 Lease 是否同次采样",
+      "资源读数是什么时候的",
+      "条件和 Lease 是否同次采样",
       "失联判定用了哪些记录",
-      "哪个信号达到阈值",
+      "哪个信号到了阈值",
       "实际用量超过请求量了吗",
-      "污点和动作分别作用于谁"
+      "污点和动作分别作用在谁身上"
     ]
   }
 }

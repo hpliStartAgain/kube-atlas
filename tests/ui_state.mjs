@@ -18,9 +18,8 @@ const {
 } = await import(pathToFileURL(path.join(root, 'state.js')));
 const { validateModelValues } = await import(pathToFileURL(path.join(root, 'models.js')));
 const catalog = new Map();
-for (const group of ['kernel', 'runtime', 'cluster', 'incidents'])
-  for (const item of JSON.parse(await readFile(path.join(root, 'data', `${group}.json`), 'utf8')))
-    catalog.set(item.id, item);
+for (const entry of JSON.parse(await readFile(path.join(root, 'data', 'index.json'), 'utf8')))
+  catalog.set(entry.id, JSON.parse(await readFile(path.join(root, 'data', 'items', `${entry.id}.json`), 'utf8')));
 const incident = catalog.get('service-selector'),
   lesson = catalog.get('pid-proc');
 assert(incident && lesson, 'Built content must include service-selector and pid-proc.');
@@ -166,21 +165,43 @@ check('both new verification probes are required after fix', () => {
   }
 });
 let l = newAttempt(lesson);
-check('lesson requires ordered operations and each prediction', () => {
-  assert.throws(() => add(l, lesson, 'execute', { index: 1 }));
-  for (const [index, step] of lesson.steps.entries()) {
-    if (step.predict) {
-      assert.throws(() => add(l, lesson, 'execute', { index }));
-      l = add(l, lesson, 'predict', { index, choice: (step.predict.answer + 1) % step.predict.choices.length });
-    }
-    l = add(l, lesson, 'execute', { index });
-  }
+check('lesson reading can skip predictions and read steps in any order', () => {
+  l = add(l, lesson, 'quiz', { choice: lesson.quiz.answer });
   assert.equal(state(l, lesson).complete, false);
+  for (let index = lesson.steps.length - 1; index >= 0; index--) {
+    l = add(l, lesson, 'execute', { index });
+    assert.equal(state(l, lesson).complete, index === 0);
+  }
+  assert.deepEqual(state(l, lesson).predictions, {});
+  const prediction = lesson.steps.findIndex(step => step.predict);
+  l = add(l, lesson, 'predict', { index: prediction, choice: lesson.steps[prediction].predict.answer });
+  assert.equal(state(l, lesson).complete, true);
   l = add(l, lesson, 'quiz', { choice: (lesson.quiz.answer + 1) % lesson.quiz.choices.length });
   assert.equal(state(l, lesson).complete, false);
   l = add(l, lesson, 'quiz', { choice: lesson.quiz.answer });
   assert.equal(state(l, lesson).complete, true);
 });
+check('old ordered lesson events still replay; invalid reading events stay rejected', () => {
+  let old = newAttempt(lesson);
+  for (const [index, step] of lesson.steps.entries()) {
+    if (step.predict) old = add(old, lesson, 'predict', { index, choice: step.predict.answer });
+    old = add(old, lesson, 'execute', { index });
+  }
+  old = add(old, lesson, 'quiz', { choice: lesson.quiz.answer });
+  assert.equal(state(old, lesson).complete, true);
+  for (const [type, data] of [
+    ['execute', { index: -1 }], ['execute', { index: lesson.steps.length }],
+    ['execute', { index: '0' }], ['execute', { index: 0, complete: true }],
+    ['predict', { index: lesson.steps.findIndex(step => !step.predict), choice: 0 }],
+    ['predict', { index: lesson.steps.findIndex(step => step.predict), choice: 999 }],
+    ['quiz', { choice: -1 }], ['quiz', { choice: lesson.quiz.choices.length }],
+    ['quiz', { choice: lesson.quiz.answer, complete: true }],
+  ]) assert.throws(() => add(old, lesson, type, data));
+  const model = add(old, lesson, 'model', { values: {}, text: '旧模型' });
+  assert.throws(() => add(model, lesson, 'execute', { index: 0 }));
+  assert.throws(() => add(model, lesson, 'quiz', { choice: lesson.quiz.answer }));
+});
+
 let doc = {
   ...emptyArchive(),
   attempts: [a, l],
@@ -248,7 +269,7 @@ check('reject unknown fields, versions, ids, sequence and impossible actions', (
   assert.throws(() => replay(invalid, incident, validateModelValues));
   const impossible = newAttempt(lesson);
   impossible.events = [
-    { seq: 1, at: impossible.createdAt, type: 'quiz', data: { choice: lesson.quiz.answer } },
+    { seq: 1, at: impossible.createdAt, type: 'quiz', data: { choice: lesson.quiz.choices.length } },
   ];
   assert.throws(() => replay(impossible, lesson, validateModelValues));
   assert.throws(() => validateArchive('x'.repeat(LIMITS.bytes + 1), catalog, validateModelValues));

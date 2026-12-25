@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-14:10 报表批处理 report-worker 从 6 个副本扩到 10 个。落到 node-b 的 4 个新副本一直是 ContainerCreating，这台节点上已有的 11 个 Pod 照常运行，落在其他节点的新副本也都已 Running。node-b 在 12 月 9 日做过一次磁盘维护。
+14:10 报表批处理 report-worker 从 6 个副本扩到 10 个。落到 node-b 的 4 个新副本一直是 ContainerCreating，这台节点上原有的 11 个 Pod 照常运行，落在别的节点的新副本也都 Running 了。node-b 在 12 月 9 日做过一次磁盘维护。
 
-影响：批处理吞吐只有预期的 70%，夜间报表任务积压，预计赶不上业务约定的 18:00 出数时间。
+影响：批处理吞吐只有预期的 70%，夜间报表任务在积压，照这样赶不上业务约定的 18:00 出数。
 
 <details>
 <summary>看案情提要</summary>
 
-14:10 扩容后，node-b 上的 4 个新副本卡在 ContainerCreating，其他节点正常。
+14:10 扩容后，node-b 上的 4 个新副本一直卡在 ContainerCreating，别的节点都正常。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl get pods -A -o wide --field-selector spec.nodeName=node-b,status.phase!=
 <details>
 <summary>看检查线索</summary>
 
-这条命令只列 node-b 上 phase 不为 Running 的 Pod，先看 STATUS、IP 和 AGE。IP 列是 API 当前记录的地址，不能单凭它判断网络配置完成到了哪一步。空列表也不包含 Running Pod 的就绪情况。
+看 STATUS、IP 和 AGE：四个副本都卡在 ContainerCreating、都没有 IP，卡了多久。这条只列了没在 Running 的 Pod。
 
 </details>
 
@@ -56,7 +56,7 @@ kubectl describe pod report-worker-58c6d9f7b-8lq2v -n report | sed -n '/^Events:
 <details>
 <summary>看检查线索</summary>
 
-从 Message 里分清失败动作、插件名和更内层的错误，再看 Age 与重复次数。若消息涉及地址分配，记下范围，另查网络配置和地址记录来区分实际占用与记录占用，事件本身不提供地址归属。
+从 Message 里拆出三层：哪个动作失败、哪个插件、最里面的错误是什么，再看 Age 和重复次数。事件说得出分配失败，说不出地址被谁占着。
 
 </details>
 
@@ -87,7 +87,7 @@ tr -d '\r' < /var/lib/cni/networks/atlas-net/198.51.100.100
 <details>
 <summary>看检查线索</summary>
 
-先核对网络名、IPAM 类型、地址范围及 dataDir，未设置 dataDir 时再按默认目录对应记录。ls 的计数包含辅助文件，核算地址数前应另查完整目录，把 lock、last\_reserved\_ip.0 与地址文件分开。日期片段只展示部分记录，文件中的容器 ID 和接口名还要与运行时核对。格式随插件版本可能不同。
+先看网络名、IPAM 类型和地址范围，没设 dataDir 就是默认目录。ls 的计数里混着 lock、last\_reserved\_ip.0 这类辅助文件。最后两行是一条记录的内容，容器 ID 和接口名。
 
 </details>
 
@@ -117,7 +117,7 @@ crictl info >/dev/null && echo 'runtime: ok' && crictl pods
 <details>
 <summary>看检查线索</summary>
 
-runtime: ok 只表示前面的 crictl info 成功返回，随后列表还要确认是否读取成功。按 POD ID、STATE 和 CREATED 识别现存沙箱，NotReady 也要纳入归属核对。计算占地址的沙箱数还需另查 hostNetwork 等配置，不能直接把列表行数当成地址用量。
+按 POD ID、STATE 和 CREATED 数一数现存的沙箱，NotReady 的也算。hostNetwork 的 Pod 不占地址，列表行数不等于地址用量。
 
 </details>
 
@@ -167,7 +167,7 @@ grep ' absent ' "$W/ipam.txt" | sort -k4 | sed -n '1p;$p'
 <details>
 <summary>看检查线索</summary>
 
-汇总的两项分别是运行时查询结果和 API 地址匹配结果，present 表示查到沙箱，absent 仅指明确返回 NotFound，unknown 表示尚未查明。核对分类总数与地址文件数。有 absent 记录时，末尾才会列出日期最早和最晚的记录。一次比对不能确认记录长期无主，还要排除创建、删除中的变化并重复采样，unknown 不能算作无主。
+汇总有两列，前一列是运行时查没查到这个沙箱，后一列是 API 里有没有 Pod 用这个地址。absent 只指运行时明确回了 NotFound，unknown 是没查清。看各类加起来能不能和地址文件数对上。
 
 </details>
 
@@ -192,7 +192,7 @@ curl -s https://jobs.atlas.example/api/queues/report | jq '{pending, workers}'
 <details>
 <summary>看检查线索</summary>
 
-pending 是待处理任务数，workers 是正在消费的 worker 数。按时间重复读取，比较 worker 数与部署期望，以及积压的增减。一次积压较少，也可能只是新任务来得少。
+pending 是待处理任务数，workers 是正在消费的 worker 数。隔一阵再读一次，看积压在涨还是在降。
 
 </details>
 
@@ -278,48 +278,50 @@ pending 是待处理任务数，workers 是正在消费的 worker 数。按时�
 
 ### 判断说明
 
-- IPAM 残留了已删除沙箱的地址（成立）：地址池 61 个地址全有记录，只有 9 个属于现存沙箱。另外 52 条的容器 ID 运行时明确查不到，API 里也没有 Pod 用这些地址，日期都不晚于磁盘维护。按演练设定，维护时 containerd 的状态目录被重建，旧沙箱再也不会触发 CNI DEL，host-local 的文件就留了下来。
-- 节点缺少 bridge 插件（不成立）：错误来自 plugin type="bridge" failed (add) 里的地址分配步骤，插件已经找到并执行了，node-b 上也已经有 9 个沙箱在用这套网络。错误提示 failed to find plugin 或找不到网络配置时，才查插件。
-- 节点的 Pod 网段太小（不成立）：/26 可分配 61 个地址，节点上占地址的沙箱只有 9 个，加上 4 个新副本也才 13 个。现存的占地址沙箱真的接近地址池上限时，才是网段不够。
-- 节点上的 Pod 数达到 maxPods 上限（不成立）：调度器已经把 Pod 分到了 node-b，失败出在节点上配置沙箱网络的阶段。maxPods 不够时 Pod 会停在 Pending，调度事件里有 Too many pods，看到这种事件再查 maxPods。
+- IPAM 残留了已删除沙箱的地址（成立）：地址池 61 个地址全有记录，属于现存沙箱的只有 9 个。另外 52 条的容器 ID 运行时查不到，API 里也没有 Pod 用这些地址，日期都不晚于磁盘维护。维护时 containerd 的状态目录被重建（演练设定），旧沙箱再没触发过 CNI DEL，host-local 的文件就这么留了下来。
+- 节点缺少 bridge 插件（不成立）：事件里明明写着 bridge failed，第一眼像是插件出了问题。细看，错误出在 bridge 委托分配地址的那一步，插件已经找到并跑起来了，node-b 上也有 9 个沙箱在用这套网络。
+- 节点的 Pod 网段太小（不成立）：no IP addresses available，听上去就是网段不够大。可 /26 能分 61 个地址，节点上占地址的沙箱只有 9 个，加上 4 个新副本也才 13 个，账上剩下的地址是被别人占着。
+- 节点上的 Pod 数达到 maxPods 上限（不成立）：节点上 Pod 太多也会让新 Pod 起不来，容易往 maxPods 上想。可调度器已经把 Pod 分到了 node-b，失败出在节点上配沙箱网络的阶段；maxPods 不够时，Pod 会停在 Pending，调度事件里写 Too many pods。
 
 ### 处置说明
 
-- 按文件名清单直接删除记录（不采用）：一次快照加文件名证明不了归属，读取失败会被误当成不存在。cordon 之后在途的 ADD 还在进行，绕过插件的锁直接删文件，可能删掉刚分给新沙箱的记录，造成地址重复，链里 portmap 等插件的残留也清不掉。节点已排空、kubelet 和运行时都已停止，并按插件文档的手工步骤操作，或者节点马上要重建时，才这样做。
-- 重启 containerd（不采用）：本案的 containerd 已经不认识这些旧沙箱，重启不会替它们补发 CNI DEL（演练设定），地址照样被占着，重启期间节点上的沙箱操作还会中断。containerd 自己卡死，或者配置变更需要生效时才重启。运行时和插件支持并启用了 CNI GC 时，按文档确认回收在什么时机触发，不要靠重启碰运气。
-- 给节点换更大的 Pod 网段（不采用）：节点的 podCIDR 分配之后不能改，只能重新注册节点。泄漏的根子没有处理，新的地址池迟早也会被占满。现存的占地址沙箱确实接近地址池上限时，才考虑换网段。
-- 核实孤儿后按插件语义释放（有效）：只处理有归属证明、在途活动稳定后仍然成立的孤儿：运行时明确查不到，API 里也没有 Pod 用这个地址，两次采集结果一致。CNI 规范要求网络命名空间已经不在时 DEL 也能完成并释放地址，对同一容器 ID 和接口名重复 DEL 也应成功，所以用与 ADD 相同的参数发 DEL，让插件在自己的锁里释放记录，链里其他插件也有机会清理。cordon 停不了在途分配，每条释放前都要复核。改完复查新副本、现存地址、孤儿数和任务积压，再恢复原来的调度状态。
+- 按文件名清单直接删除记录（不采用）：已经比对出 52 个孤儿，照清单删文件最快。可 cordon 之后在途的 ADD 还在跑，绕过插件的锁直接删文件，可能删掉刚分给新沙箱的记录，造成地址重复，链里 portmap 这些插件的残留也清不掉。要直接删文件，得等节点排空、kubelet 和运行时都停下，或者这台节点马上就要重建。
+- 重启 containerd（不采用）：运行时出状况就重启 containerd，是老办法。可 containerd 已经不认识这些旧沙箱，重启也不会替它们补发 CNI DEL（演练设定），地址照样被占着，重启期间节点上的沙箱操作还会中断。
+- 给节点换更大的 Pod 网段（不采用）：地址不够就换个大网段，听着顺理成章。可节点的 podCIDR 分配后就改不了，只能重新注册节点；泄漏的根子没动，新池子迟早也会被占满。
+- 核实孤儿后按插件语义释放（有效）：只放掉坐实了无主的记录：运行时查不到、API 里没人用这个地址、两次采集结果一样。用和 ADD 相同的参数发 DEL，让插件在自己的锁里释放，链里其他插件也能顺手收拾；CNI 规范要求网络命名空间不在了 DEL 也能完成，重复发也该成功。cordon 挡不住在途分配，每条放之前再看一眼；改完复查新副本、地址记录、孤儿数和积压，再恢复调度。
 
 ### 证据解释
 
-**查看 node-b 上未运行的 Pod**：这条命令只列 node-b 上 phase 不为 Running 的 Pod，先看 STATUS、IP 和 AGE。IP 列是 API 当前记录的地址，不能单凭它判断网络配置完成到了哪一步。空列表也不包含 Running Pod 的就绪情况。
+**查看 node-b 上未运行的 Pod**：看 STATUS、IP 和 AGE：四个副本都卡在 ContainerCreating、都没有 IP，卡了多久。这条只列了没在 Running 的 Pod。
 
-**查看一个卡住副本的事件**：从 Message 里分清失败动作、插件名和更内层的错误，再看 Age 与重复次数。若消息涉及地址分配，记下范围，另查网络配置和地址记录来区分实际占用与记录占用，事件本身不提供地址归属。
+**查看一个卡住副本的事件**：从 Message 里拆出三层：哪个动作失败、哪个插件、最里面的错误是什么，再看 Age 和重复次数。事件说得出分配失败，说不出地址被谁占着。
 
-**在 node-b 上核对网络配置与地址记录**：先核对网络名、IPAM 类型、地址范围及 dataDir，未设置 dataDir 时再按默认目录对应记录。ls 的计数包含辅助文件，核算地址数前应另查完整目录，把 lock、last\_reserved\_ip.0 与地址文件分开。日期片段只展示部分记录，文件中的容器 ID 和接口名还要与运行时核对。格式随插件版本可能不同。
+**在 node-b 上核对网络配置与地址记录**：先看网络名、IPAM 类型和地址范围，没设 dataDir 就是默认目录。ls 的计数里混着 lock、last\_reserved\_ip.0 这类辅助文件。最后两行是一条记录的内容，容器 ID 和接口名。
 
-**在 node-b 上确认运行时可用并列出全部沙箱**：runtime: ok 只表示前面的 crictl info 成功返回，随后列表还要确认是否读取成功。按 POD ID、STATE 和 CREATED 识别现存沙箱，NotReady 也要纳入归属核对。计算占地址的沙箱数还需另查 hostNetwork 等配置，不能直接把列表行数当成地址用量。
+**在 node-b 上确认运行时可用并列出全部沙箱**：按 POD ID、STATE 和 CREATED 数一数现存的沙箱，NotReady 的也算。hostNetwork 的 Pod 不占地址，列表行数不等于地址用量。
 
-**在 node-b 上逐条核对地址记录的归属**：汇总的两项分别是运行时查询结果和 API 地址匹配结果，present 表示查到沙箱，absent 仅指明确返回 NotFound，unknown 表示尚未查明。核对分类总数与地址文件数。有 absent 记录时，末尾才会列出日期最早和最晚的记录。一次比对不能确认记录长期无主，还要排除创建、删除中的变化并重复采样，unknown 不能算作无主。
+**在 node-b 上逐条核对地址记录的归属**：汇总有两列，前一列是运行时查没查到这个沙箱，后一列是 API 里有没有 Pod 用这个地址。absent 只指运行时明确回了 NotFound，unknown 是没查清。看各类加起来能不能和地址文件数对上。
 
-**查询报表任务队列积压**：pending 是待处理任务数，workers 是正在消费的 worker 数。按时间重复读取，比较 worker 数与部署期望，以及积压的增减。一次积压较少，也可能只是新任务来得少。
+**查询报表任务队列积压**：pending 是待处理任务数，workers 是正在消费的 worker 数。隔一阵再读一次，看积压在涨还是在降。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：演练设定：12 月 9 日 node-b 磁盘维护时，containerd 的状态目录被重建，维护前的沙箱没有走正常的删除流程。host-local 留在 /var/lib/cni/networks/atlas-net 的 52 条地址记录因此没了主人，运行时明确查不到它们的容器 ID，API 里也没有 Pod 用这些地址。再加上 9 个现存沙箱的记录，61 个可分配地址全被记为占用，新沙箱拿不到地址。
+**原因**：12 月 9 日 node-b 做磁盘维护，containerd 的状态目录被重建（演练设定），维护前的沙箱没走正常删除。containerd 忘了这些沙箱，也就不会替它们发 CNI DEL，host-local 在 /var/lib/cni/networks/atlas-net 里留下 52 条无主的地址记录。再加上 9 个现存沙箱，61 个可分配地址全被记为占用，新沙箱拿不到地址。
 
-**机制**：kubelet 通过 CRI 让 containerd 创建沙箱，containerd 按网络配置依次调用 CNI 插件。bridge 把地址分配委托给 host-local，host-local 在 dataDir 里为每个地址建一个文件，记下容器 ID 和接口名。沙箱删除时，运行时按相反顺序对各插件发起 DEL，host-local 据此释放记录。CNI 规范要求网络命名空间已经不在时 DEL 也尽量成功，并允许对同一容器 ID 和接口名重复执行。containerd 状态丢失后，不会为它不认识的沙箱发起 DEL，这些记录就成了孤儿。规范 1.1.0 另外定义了 GC：运行时提供仍然有效的附件清单，由插件清理其余资源。不过规范明确说 GC 不能替代 DEL，而且只有运行时和插件都实现并启用时才可用。
+**机制**：kubelet 通过 CRI 让 containerd 建沙箱，containerd 按网络配置依次调用 CNI 插件。bridge 把分配地址交给 host-local，host-local 在 dataDir 里给每个地址建一个文件，记下容器 ID 和接口名。沙箱删除时，运行时按相反顺序给各插件发 DEL，host-local 才把文件删掉。所以这本账能不能还清，全靠运行时记得每个沙箱。状态目录一重建，containerd 不认识旧沙箱，DEL 永远不会来，文件就一直占着地址。
 
-回头看证据。4 个新副本都没有 IP，卡在沙箱的网络配置阶段，容器还没开始创建。事件显示 bridge 已经被调用，失败在它委托的地址分配步骤，198.51.100.65 到 198.51.100.126 里没有空闲地址，这个 /26 扣掉网关后可分配 61 个。节点上的网络名是 atlas-net，host-local 没设 dataDir，记录目录就是默认的 /var/lib/cni/networks/atlas-net，范围和事件一致。目录里 63 个条目，其中 61 个是地址文件，另 2 个是辅助文件，地址池已全部被记为占用，最早的文件来自 12 月 2 日。沙箱列表里有 11 个 Ready 和 1 个已完成 Job 的 NotReady 沙箱，后者停止时已释放地址，但仍算现存。按这两个 Pod 的规格（本案给定），11 个 Ready 里 kube-proxy 和 node-exporter 用 hostNetwork，不占地址，所以占地址的现存沙箱是 9 个，最早的创建于 6 天前，也就是 12 月 9 日维护之后。逐条比对的结果是 9 条 present 且对应 API 中的 Pod 地址，52 条 absent 且没有 Pod 在用，没有 unknown，absent 记录的日期从 12 月 2 日到 12 月 9 日，都不晚于磁盘维护。9 加 52 正好是 61。队列这边只有 6 个 worker 在消费，积压 1,840 个任务。
+这次的账是这样占满的。atlas-net 的地址段是 198.51.100.65 到 198.51.100.126，这个 /26 扣掉网关能分 61 个。host-local 没设 dataDir，记录就在默认目录里。63 个条目中，61 个是地址文件，另 2 个是辅助文件。最早的文件是 12 月 2 日的。节点上现存 11 个 Ready 沙箱，外加 1 个已完成 Job 的 NotReady 沙箱，后者停止时已经还了地址。11 个里，kube-proxy 和 node-exporter 用 hostNetwork，不占地址。真正占地址的是 9 个，最早的建于 6 天前，也就是维护之后。逐条比对，9 条 present 且对得上 API 里的 Pod 地址，52 条 absent 且没人在用，没有 unknown；absent 的日期从 12 月 2 日到 12 月 9 日，都在维护之前。9 加 52 正好 61。
 
-修复后的复验分两层。状态层：卡住的那个 Pod 拿到地址并启动，node-b 上已没有未运行的 Pod，沙箱列表多了 4 个 Ready 的 report-worker。地址目录只剩 15 个条目，即 13 个地址文件加 2 个辅助文件，198.51.100.100 的记录已经释放，逐条比对只剩 13 条 present 记录。业务层：10 个 worker 全部在线，积压降到 37。
+账满了，表现就落在新副本身上。4 个 report-worker 都卡在沙箱的网络配置阶段，容器还没开始建，事件里报的是 bridge 委托的地址分配失败。worker 只剩 6 个在消费，任务积压到 1,840 个。
 
-**预防**：涉及运行时状态目录的节点维护，先排空节点，让沙箱走完正常删除。维护后用运行时和 API 两个来源比对地址记录。运行时和插件都支持时启用 CNI GC。监控 FailedCreatePodSandBox 事件和地址池使用率，在用尽前告警。
+处置按插件的语义还账：对坐实无主的记录，用和 ADD 相同的参数发 DEL，host-local 在自己的锁里删文件。唯一要小心的是 cordon 挡不住在途的分配，比对结果是快照，每条放之前都要再看一次。放完以后，卡住的 Pod 拿到地址启动，沙箱列表多了 4 个 Ready 的 report-worker，地址目录只剩 15 个条目（13 个地址文件加 2 个辅助文件），198.51.100.100 的记录也已释放，逐条比对剩 13 条 present。10 个 worker 全部在线，积压降到 37。
 
-**边界与反例**：运行时读取失败、超时或返回 NotFound 以外的错误时，不能判定记录无主。NotReady 沙箱和正在创建或删除中的沙箱都是运行时认得的对象，要算进现存集合。cordon 只阻止新调度，已绑定的 Pod 和 DaemonSet 仍会触发分配。错误是 failed to find plugin 时，是插件或配置缺失。现存的占地址沙箱真的接近上限时，是容量问题。其他 IPAM（例如用自身数据存储的 CNI）记录方式不同，本案按文件比对的方法不适用。较旧的 host-local 记录可能只有容器 ID 没有接口名，释放前要按插件文档确认参数。
+**预防**：要动运行时状态目录的维护，先排空节点，让沙箱走完正常删除。维护完拿运行时和 API 两边比对一遍地址记录。运行时和插件都支持时启用 CNI GC。对 FailedCreatePodSandBox 事件和地址池使用率告警，别等用尽了才知道。
+
+**边界与反例**：运行时读取失败、超时，或者返回 NotFound 以外的错误时，这条记录不算无主，不能释放。
 
 </details>
 
@@ -375,7 +377,7 @@ kubectl get pods -A -o wide --field-selector spec.nodeName=node-b,status.phase!=
 No resources found
 ```
 
-这条命令只列 node-b 上 phase 不为 Running 的 Pod，先看 STATUS、IP 和 AGE。IP 列是 API 当前记录的地址，不能单凭它判断网络配置完成到了哪一步。空列表也不包含 Running Pod 的就绪情况。
+看 STATUS、IP 和 AGE：四个副本都卡在 ContainerCreating、都没有 IP，卡了多久。这条只列了没在 Running 的 Pod。
 
 </details>
 
@@ -407,7 +409,7 @@ grep ' absent ' "$W/ipam.txt" | sort -k4 | sed -n '1p;$p'
      13 present api-ip
 ```
 
-汇总的两项分别是运行时查询结果和 API 地址匹配结果，present 表示查到沙箱，absent 仅指明确返回 NotFound，unknown 表示尚未查明。核对分类总数与地址文件数。有 absent 记录时，末尾才会列出日期最早和最晚的记录。一次比对不能确认记录长期无主，还要排除创建、删除中的变化并重复采样，unknown 不能算作无主。
+汇总有两列，前一列是运行时查没查到这个沙箱，后一列是 API 里有没有 Pod 用这个地址。absent 只指运行时明确回了 NotFound，unknown 是没查清。看各类加起来能不能和地址文件数对上。
 
 </details>
 
@@ -427,7 +429,7 @@ curl -s https://jobs.atlas.example/api/queues/report | jq '{pending, workers}'
 }
 ```
 
-pending 是待处理任务数，workers 是正在消费的 worker 数。按时间重复读取，比较 worker 数与部署期望，以及积压的增减。一次积压较少，也可能只是新任务来得少。
+pending 是待处理任务数，workers 是正在消费的 worker 数。隔一阵再读一次，看积压在涨还是在降。
 
 </details>
 
@@ -455,7 +457,7 @@ Events:
   Normal  Started    3m    kubelet            Started container: worker
 ```
 
-从 Message 里分清失败动作、插件名和更内层的错误，再看 Age 与重复次数。若消息涉及地址分配，记下范围，另查网络配置和地址记录来区分实际占用与记录占用，事件本身不提供地址归属。
+从 Message 里拆出三层：哪个动作失败、哪个插件、最里面的错误是什么，再看 Age 和重复次数。事件说得出分配失败，说不出地址被谁占着。
 
 </details>
 
@@ -483,7 +485,7 @@ tr -d '\r' < /var/lib/cni/networks/atlas-net/198.51.100.100
 bash: /var/lib/cni/networks/atlas-net/198.51.100.100: No such file or directory
 ```
 
-先核对网络名、IPAM 类型、地址范围及 dataDir，未设置 dataDir 时再按默认目录对应记录。ls 的计数包含辅助文件，核算地址数前应另查完整目录，把 lock、last\_reserved\_ip.0 与地址文件分开。日期片段只展示部分记录，文件中的容器 ID 和接口名还要与运行时核对。格式随插件版本可能不同。
+先看网络名、IPAM 类型和地址范围，没设 dataDir 就是默认目录。ls 的计数里混着 lock、last\_reserved\_ip.0 这类辅助文件。最后两行是一条记录的内容，容器 ID 和接口名。
 
 </details>
 
@@ -517,9 +519,16 @@ a3c97d1e6f28b   6 days ago       Ready      web-7c5d8f9b6-p9w4z               sh
 51a8c3e9d7f2b   6 days ago       Ready      node-exporter-m8d5s               monitoring    0         (default)
 ```
 
-runtime: ok 只表示前面的 crictl info 成功返回，随后列表还要确认是否读取成功。按 POD ID、STATE 和 CREATED 识别现存沙箱，NotReady 也要纳入归属核对。计算占地址的沙箱数还需另查 hostNetwork 等配置，不能直接把列表行数当成地址用量。
+按 POD ID、STATE 和 CREATED 数一数现存的沙箱，NotReady 的也算。hostNetwork 的 Pod 不占地址，列表行数不等于地址用量。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+CNI 规范允许对同一容器 ID 和接口名重复 DEL，网络命名空间已经不在时 DEL 也应尽量成功。规范 1.1.0 另外定义了 GC：运行时交出仍有效的附件清单，插件清掉其余资源；GC 代替不了 DEL，要运行时和插件都实现并启用才用得上。NotReady 沙箱和正在创建、删除的沙箱都是运行时认得的对象，要算进现存集合。cordon 只挡新调度，已绑定的 Pod 和 DaemonSet 仍会触发分配。光凭一次快照加文件名，还定不了归属，读取失败也会被当成不存在。错误是 failed to find plugin 或找不到网络配置时，是插件或配置缺失。现存的占地址沙箱真接近上限时，才是网段容量问题。按插件文档的手工步骤直接删文件，只适合节点已排空、kubelet 和运行时都停了，或者节点马上重建。containerd 自己卡死或配置要生效时才重启它；启用了 CNI GC 时，照文档弄清回收什么时候触发。其他 IPAM（例如用自身数据存储的 CNI）记录方式不同，按文件比对的方法不适用。较旧的 host-local 记录可能只有容器 ID、没有接口名，释放前要按插件文档查清参数。
 
 </details>
 
@@ -534,8 +543,8 @@ runtime: ok 只表示前面的 crictl info 成功返回，随后列表还要确�
 
 | 组别 | 地址池记录余量 | 该记录运行时读取 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 尚有空闲地址 | 明确不存在 | 还能分配，有孤儿候选 | 有空闲地址，新的 ADD 照常进行。这条记录的 ID 运行时明确查不到，加上 API 结果，才构成孤儿候选。分配正常证明不了历史记录都对。 | 核对网络名、目录、记录里的 ID 和接口名，并确认两次运行时与 API 比对一致。 |
-| B | 尚有空闲地址 | 读取超时 | 还能分配，记录归属不明 | 池里有余量，和这个 ID 读取失败可以同时成立。超时没有给出对象的最终状态，不能据此删记录，也不能算进孤儿。 | 保留超时结果，先核对运行时是否可用，拿到明确答复后再和 API 地址比对。 |
+| A | 尚有空闲地址 | 明确不存在 | 还能分配，有孤儿候选 | 有空闲地址，新的 ADD 照常进行。这条记录的 ID 运行时明确查不到，加上 API 结果，才构成孤儿候选。分配正常，历史记录也可能有错。 | 核对网络名、目录、记录里的 ID 和接口名，并确认两次运行时与 API 比对一致。 |
+| B | 尚有空闲地址 | 读取超时 | 还能分配，记录归属不明 | 池里有余量，这个 ID 也照样可能读取失败。超时没说对象最后怎样了，别据此删记录，也别把它算进孤儿。 | 保留超时结果，先核对运行时是否可用，拿到明确答复后再和 API 地址比对。 |
 | C | 记录已占满 | 明确不存在 | 无地址可分，有孤儿候选 | 记录占满会挡住新的分配。明确无主的记录能解释一部分占用，但清理前仍要复核身份、在途操作和插件语义。 | 把可分配地址数和地址文件数对上，扣掉辅助文件，再逐条核实候选的归属。 |
 | D | 记录已占满 | 读取超时 | 无地址可分，归属仍不明 | 地址池耗尽不等于泄漏已经确认。读取超时可能遮住现存沙箱，也可能遮住旧记录，没法据此挑出要释放的对象。 | 分别核对 ADD 错误、地址记录占用和运行时读取结果，未知项保持未决。 |
 
@@ -558,7 +567,7 @@ ls "$D/data/atlas-lab"; cat "$D/data/atlas-lab/198.51.100.2"
 CNI_COMMAND=DEL CNI_CONTAINERID=lab1 CNI_NETNS=/dev/null CNI_IFNAME=eth0 CNI_PATH=/opt/cni/bin /opt/cni/bin/host-local < "$D/conf.json"; ls "$D/data/atlas-lab"
 ```
 
-预期与验证：第一条输出的 supportedVersions 包含 1.0.0。/29 扣掉网络地址、广播地址和网关后可分配 5 个地址，前 5 次 ADD 依次拿到 198.51.100.2 至 198.51.100.6，第 6 次报 no IP addresses available in range set。每个地址对应一个同名文件。以 host-local v1.5.1 为例，第一行是容器 ID，第二行是接口名，本实验中是 eth0。查看旧记录时要核对插件版本，不能假定格式都一样。对 lab1 执行 DEL 后，198.51.100.2 的文件消失，这个地址可以再次分配。
+预期与验证：第一条输出的 supportedVersions 包含 1.0.0。/29 扣掉网络地址、广播地址和网关后可分配 5 个地址，前 5 次 ADD 依次拿到 198.51.100.2 至 198.51.100.6，第 6 次报 no IP addresses available in range set。每个地址对应一个同名文件。以 host-local v1.5.1 为例，第一行是容器 ID，第二行是接口名，本实验中是 eth0。看旧记录时先查插件版本，格式不一定一样。对 lab1 执行 DEL 后，198.51.100.2 的文件消失，这个地址可以再次分配。
 
 </details>
 
@@ -567,7 +576,7 @@ CNI_COMMAND=DEL CNI_CONTAINERID=lab1 CNI_NETNS=/dev/null CNI_IFNAME=eth0 CNI_PAT
 <details>
 <summary>看实验清理与回读</summary>
 
-在同一终端执行，先核对 D 是本次 mktemp 的目录：case "$D" in /tmp/atlas-ipam.\*) ;; \*) echo '目录不是本次创建的，停止'; false ;; esac &amp;&amp; for i in 2 3 4 5; do CNI\_COMMAND=DEL CNI\_CONTAINERID=lab$i CNI\_NETNS=/dev/null CNI\_IFNAME=eth0 CNI\_PATH=/opt/cni/bin /opt/cni/bin/host-local &lt; "$D/conf.json"; done &amp;&amp; rm -f -- "$D/data/atlas-lab/lock" "$D/data/atlas-lab/last\_reserved\_ip.0" "$D/conf.json" &amp;&amp; rmdir -- "$D/data/atlas-lab" "$D/data" "$D"。先用 DEL 释放本次分配的地址，再删除 host-local 已知的两个辅助文件；rmdir 只删除空目录，出现意外文件时会失败，此时检查目录内容，不改用递归删除。
+在同一终端执行，先检查 D 是不是本次 mktemp 建的目录：case "$D" in /tmp/atlas-ipam.\*) ;; \*) echo '目录不是本次创建的，停止'; false ;; esac &amp;&amp; for i in 2 3 4 5; do CNI\_COMMAND=DEL CNI\_CONTAINERID=lab$i CNI\_NETNS=/dev/null CNI\_IFNAME=eth0 CNI\_PATH=/opt/cni/bin /opt/cni/bin/host-local &lt; "$D/conf.json"; done &amp;&amp; rm -f -- "$D/data/atlas-lab/lock" "$D/data/atlas-lab/last\_reserved\_ip.0" "$D/conf.json" &amp;&amp; rmdir -- "$D/data/atlas-lab" "$D/data" "$D"。先用 DEL 释放本次分配的地址，再删除 host-local 已知的两个辅助文件；rmdir 只删除空目录，出现意外文件时会失败，此时检查目录内容，不改用递归删除。
 
 </details>
 
@@ -606,9 +615,9 @@ DEL 与 GC 的语义以 CNI 规范 1.1.0 为准，host-local 的文件布局与�
 <details>
 <summary>继续读相关主题</summary>
 
-- [ADD 失败后，地址还占着吗？](cni-ipam.md)
-- [先有 sandbox，再启动业务容器](cri-sandbox.md)
-- [沿一对 veth 查收发方向](veth-pair.md)
+- [ADD 失败了，那个 IP 还占着吗？](cni-ipam.md)
+- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
+- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
 - [清晨一批节点接连失联，新补的节点却没事](missing-rule.md)
 
 </details>

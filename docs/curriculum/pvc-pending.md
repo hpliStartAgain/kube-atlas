@@ -4,14 +4,14 @@
 
 ## 现场问题
 
-13:40 新服务 report-cache 上线，Deployment 要求运行在 batch 节点池。25 分钟后 Pod 仍是 Pending。它的 PVC report-cache-data 已经 Bound，batch 节点的 CPU 和内存都空着一大截。
+13:40 新服务 report-cache 上线，Deployment 要求运行在 batch 节点池。25 分钟后 Pod 还是 Pending。它的 PVC report-cache-data 已经 Bound，batch 节点的 CPU 和内存都空着一大截。
 
 影响：报表服务拿不到缓存，每次查询都直接打到数据库，汇总页响应从约 0.4 秒变成约 8 秒，数据库读负载明显上升。
 
 <details>
 <summary>看案情提要</summary>
 
-13:40 上线的 report-cache 25 分钟后仍是 Pending，PVC 已 Bound，batch 节点也很空。
+13:40 上线的 report-cache 25 分钟后还是 Pending，PVC 已经 Bound，batch 节点也很空。
 
 </details>
 
@@ -30,7 +30,7 @@ kubectl get pods -n cache -l app=report-cache -o wide
 <details>
 <summary>看检查线索</summary>
 
-STATUS 和 NODE 要一起看，Pending 本身不能区分所有等待阶段。NODE 尚未分配时，应从调度事件缩小范围。有了节点名后，附加、挂载和启动是否完成仍要分别查。
+STATUS 和 NODE 一起看。NODE 还是 &lt;none&gt;，说明连节点都没分到，问题在调度这一步。
 
 </details>
 
@@ -53,7 +53,7 @@ kubectl get events -n cache --field-selector involvedObject.name=report-cache-6c
 <details>
 <summary>看检查线索</summary>
 
-MESSAGE 中逐项列出调度遇到的限制，先区分 Pod 节点选择、卷亲和与资源条件。各原因的节点计数可能重叠，不能一律相加当作互斥分组。具体哪些节点同时满足约束，还需查询标签和对象配置。此命令固定查询一个旧 Pod 名，空结果不说明其他 Pod 没有调度失败。
+MESSAGE 逐项列出调度遇到的限制，先分清是 Pod 自己的节点选择、卷的亲和还是资源。不同原因的节点计数可能重叠。这条命令只查了一个固定的旧 Pod 名。
 
 </details>
 
@@ -76,7 +76,7 @@ kubectl get pvc -n cache report-cache-data
 <details>
 <summary>看检查线索</summary>
 
-看 STATUS、VOLUME 和 STORAGECLASS，先确认 PVC 当前对应哪个 PV。Bound 只表示绑定关系成立，卷的位置和 Pod 的候选节点是否相容，还需查看 PV 亲和与节点标签。
+看 STATUS、VOLUME 和 STORAGECLASS，弄清 PVC 现在对应哪个 PV、用的哪个存储类。Bound 只说明绑定关系成立，卷在哪儿是另一回事。
 
 </details>
 
@@ -99,7 +99,7 @@ kubectl get pv $(kubectl get pvc -n cache report-cache-data -o jsonpath='{.spec.
 <details>
 <summary>看检查线索</summary>
 
-读取 matchExpressions 时，把 key、operator 和 values 连在一起看，它们共同定义可用节点的条件。命令每次都从 PVC 取当前卷名，前后比较前先确认是否还是同一个 PV。节点是否符合条件还需另查标签。
+key、operator 和 values 连起来读，就是这块卷允许哪些节点用它。命令每次都从 PVC 取当前卷名，前后可能不是同一个 PV。
 
 </details>
 
@@ -121,7 +121,7 @@ kubectl get sc -o custom-columns=NAME:.metadata.name,PROVISIONER:.provisioner,BI
 <details>
 <summary>看检查线索</summary>
 
-NAME 对应存储类，BINDING 表示何时处理卷的供应与绑定。Immediate 会尽早处理，WaitForFirstConsumer 会延后到调度器结合使用卷的 Pod 选择节点时处理，并非等 Pod 已完成调度再开始。当前 PVC 使用哪一类，需要另查 PVC 的 STORAGECLASS。
+BINDING 说的是什么时候处理卷的供应和绑定。Immediate 是 PVC 一建就办；WaitForFirstConsumer 会等调度器结合用卷的 Pod 挑节点时再办，不是等 Pod 调度完才开始。
 
 </details>
 
@@ -145,7 +145,7 @@ kubectl get nodes -L topology.kubernetes.io/zone,pool
 <details>
 <summary>看检查线索</summary>
 
-按 NAME 逐行读 ZONE 和 POOL，找出同时符合 Pod 节点约束与 PV 亲和的节点。这张表只给标签和节点状态，不包含 Pod 的选择条件、卷亲和或资源余量，缺哪一项就另查哪一项。
+按行读 ZONE 和 POOL，找出既满足 Pod 的 pool 要求、又符合卷亲和的节点有哪几台。
 
 </details>
 
@@ -173,7 +173,7 @@ curl -s -o /dev/null -w '%{http_code} %{time_total}\n' https://report.atlas.exam
 <details>
 <summary>看检查线索</summary>
 
-第一列是 HTTP 状态码，第二列是这次请求的总耗时，单位为秒。用相同请求连续观察延迟变化。要确认是否命中缓存，还需缓存指标或应用日志，耗时本身不能证明。
+两列是状态码和这次请求的总耗时，单位秒。命中没命中缓存，光看耗时看不出来，要看缓存指标或应用日志。
 
 </details>
 
@@ -253,50 +253,52 @@ kubectl patch pv pvc-3c1e7a92-5b4d-4f0e-9a61-d2b8c7e04f15 --type=merge -p '{"spe
 
 ### 判断说明
 
-- PVC 还没有绑定到卷（不成立）：PVC 已经是 Bound，也查得到对应的 PV。PVC 停在 Pending、事件提示的是 waiting for first consumer 以外的供应失败，或者调度消息里出现 unbound immediate PersistentVolumeClaims 时，才回到绑定上查。
+- PVC 还没有绑定到卷（不成立）：Pod 带着 PVC 排不上，最常见的原因是卷还没绑上。可 PVC 已经是 Bound，对应的 PV 也查得到，绑定这一步早就过了。
 - 卷建在了 Pod 去不了的可用区（成立）：存储类是 Immediate，卷在 PVC 创建时就供应到了 zone-a，Pod 要求的 batch 节点却全在 zone-b。调度消息里 3 个节点因节点选择被排除，另外 3 个因卷的节点亲和被排除，两边没有交集。
-- CSI 挂载失败（不成立）：Pod 还没分到节点，挂载发生在调度之后，根本还没开始，也没有 FailedMount 或 FailedAttachVolume 事件。等 Pod 已经分到节点却停在 ContainerCreating、事件里出现挂载或附加失败，才轮到 CSI。
-- batch 节点的 CPU 或内存不足（不成立）：调度消息里没有 Insufficient cpu 或 Insufficient memory，3 个 batch 节点都是因为卷冲突被排除的。调度消息列出资源不足，或者 batch 节点的已分配请求接近可分配量时，才查资源。
+- CSI 挂载失败（不成立）：存储相关的 Pod 起不来，常被归到 CSI 挂载失败。可 Pod 还没分到节点，挂载在调度之后才发生，根本还没开始，事件里也没有 FailedMount 或 FailedAttachVolume。
+- batch 节点的 CPU 或内存不足（不成立）：Pod Pending，顺手就会去看资源够不够。可调度消息里没有 Insufficient cpu 或 Insufficient memory，3 个 batch 节点都是因为卷冲突被排除的。
 
 ### 处置说明
 
-- 去掉 pool 节点选择（不采用）：Pod 会被调度到 zone-a 的 general 节点并马上运行，但违背了缓存要放在 batch 节点池的部署要求，还会挤占在线业务的节点。节点池约束只是临时偏好、可以接受跑在 general 节点上时，才这样做。
-- 按延迟绑定类重建空 PVC（有效）：这个 PVC 随新服务创建，还没被任何 Pod 用过，里面没有数据，缓存也能重新预热，重建不丢数据。延迟绑定让调度器结合 Pod 的 batch 节点要求选择可用拓扑，供应器据此在 zone-b 供应卷，卷的供应与绑定要和调度过程协调，并非等 Pod 完成节点绑定后才开始。改完复查 Pod 是否 Running、新 PV 的节点亲和是不是 zone-b，再请求汇总页。卷里已有要保留的数据时，要先迁移，不能直接删。
-- 修改 PV 的节点亲和（不采用）：API 会拒绝，PV 的节点亲和创建后不可变。就算改得动，云盘实体还在 zone-a，zone-b 的节点也挂不上。这个做法没有适用的场景，节点亲和由供应器按卷的实际位置写入，要换位置就迁移数据或重建卷。
-- 在 zone-a 新增 batch 节点（不采用）：能让 Pod 和卷碰到一起，但为一个缓存实例扩一组节点，花费和交付时间都远超问题本身。存储类不改，下一个 PVC 照样可能落错可用区。如果 batch 池本来就计划跨可用区部署，扩容也已经在进行，可以顺势这样做。
+- 去掉 pool 节点选择（不采用）：去掉 pool 约束，Pod 马上就能在 zone-a 跑起来，见效最快。可缓存本该放在 batch 节点池，这样一改就挤到在线业务的 general 节点上去了，等于拿部署要求换一时省事。
+- 按延迟绑定类重建空 PVC（有效）：这个 PVC 随新服务创建，还没被任何 Pod 用过，里面没有数据，缓存也能重新预热，重建不丢东西。换成延迟绑定的存储类后，调度器先按 Pod 的 batch 节点要求挑出 zone-b，供应器再照着在 zone-b 建卷。改完看 Pod 是否 Running、新 PV 的节点亲和是不是 zone-b，再请求一次汇总页。
+- 修改 PV 的节点亲和（不采用）：卷亲和写的是 zone-a，改成 zone-b 不就对上了？API 会直接拒绝，PV 的节点亲和创建后不可变；就算改得动，云盘实体还在 zone-a，zone-b 的节点也挂不上。要换位置，只能迁移数据或重建卷。
+- 在 zone-a 新增 batch 节点（不采用）：在 zone-a 补几台 batch 节点，Pod 和卷就碰到一起了。可为一个缓存实例扩一组节点，花费和交付时间都远超问题本身；存储类不改，下一个 PVC 照样可能落错可用区。
 
 ### 证据解释
 
-**查看 report-cache 的 Pod**：STATUS 和 NODE 要一起看，Pending 本身不能区分所有等待阶段。NODE 尚未分配时，应从调度事件缩小范围。有了节点名后，附加、挂载和启动是否完成仍要分别查。
+**查看 report-cache 的 Pod**：STATUS 和 NODE 一起看。NODE 还是 &lt;none&gt;，说明连节点都没分到，问题在调度这一步。
 
-**查看调度失败的原因**：MESSAGE 中逐项列出调度遇到的限制，先区分 Pod 节点选择、卷亲和与资源条件。各原因的节点计数可能重叠，不能一律相加当作互斥分组。具体哪些节点同时满足约束，还需查询标签和对象配置。此命令固定查询一个旧 Pod 名，空结果不说明其他 Pod 没有调度失败。
+**查看调度失败的原因**：MESSAGE 逐项列出调度遇到的限制，先分清是 Pod 自己的节点选择、卷的亲和还是资源。不同原因的节点计数可能重叠。这条命令只查了一个固定的旧 Pod 名。
 
-**查看 PVC 的绑定状态**：看 STATUS、VOLUME 和 STORAGECLASS，先确认 PVC 当前对应哪个 PV。Bound 只表示绑定关系成立，卷的位置和 Pod 的候选节点是否相容，还需查看 PV 亲和与节点标签。
+**查看 PVC 的绑定状态**：看 STATUS、VOLUME 和 STORAGECLASS，弄清 PVC 现在对应哪个 PV、用的哪个存储类。Bound 只说明绑定关系成立，卷在哪儿是另一回事。
 
-**查看卷的节点亲和**：读取 matchExpressions 时，把 key、operator 和 values 连在一起看，它们共同定义可用节点的条件。命令每次都从 PVC 取当前卷名，前后比较前先确认是否还是同一个 PV。节点是否符合条件还需另查标签。
+**查看卷的节点亲和**：key、operator 和 values 连起来读，就是这块卷允许哪些节点用它。命令每次都从 PVC 取当前卷名，前后可能不是同一个 PV。
 
-**查看存储类的绑定模式**：NAME 对应存储类，BINDING 表示何时处理卷的供应与绑定。Immediate 会尽早处理，WaitForFirstConsumer 会延后到调度器结合使用卷的 Pod 选择节点时处理，并非等 Pod 已完成调度再开始。当前 PVC 使用哪一类，需要另查 PVC 的 STORAGECLASS。
+**查看存储类的绑定模式**：BINDING 说的是什么时候处理卷的供应和绑定。Immediate 是 PVC 一建就办；WaitForFirstConsumer 会等调度器结合用卷的 Pod 挑节点时再办，不是等 Pod 调度完才开始。
 
-**查看节点的可用区与节点池**：按 NAME 逐行读 ZONE 和 POOL，找出同时符合 Pod 节点约束与 PV 亲和的节点。这张表只给标签和节点状态，不包含 Pod 的选择条件、卷亲和或资源余量，缺哪一项就另查哪一项。
+**查看节点的可用区与节点池**：按行读 ZONE 和 POOL，找出既满足 Pod 的 pool 要求、又符合卷亲和的节点有哪几台。
 
-**请求一次报表汇总页**：第一列是 HTTP 状态码，第二列是这次请求的总耗时，单位为秒。用相同请求连续观察延迟变化。要确认是否命中缓存，还需缓存指标或应用日志，耗时本身不能证明。
+**请求一次报表汇总页**：两列是状态码和这次请求的总耗时，单位秒。命中没命中缓存，光看耗时看不出来，要看缓存指标或应用日志。
 
 </details>
 
 <details>
 <summary>复盘：从影响追到原因</summary>
 
-**原因**：存储类 fast-ssd 的 volumeBindingMode 是 Immediate。report-cache 上线时先创建了 PVC，供应器在不知道 Pod 去向的情况下把卷建在了 zone-a。Deployment 要求运行在 batch 节点池，而 batch 节点全在 zone-b。卷的节点亲和和 Pod 的节点选择没有交集，Pod 一直调度不出去。
+**原因**：存储类 fast-ssd 的 volumeBindingMode 是 Immediate。report-cache 上线时先建了 PVC，供应器还不知道 Pod 要去哪儿，就把卷建在了 zone-a。Deployment 要求跑在 batch 节点池，而 batch 节点全在 zone-b。卷只能去 zone-a，Pod 只能去 zone-b，两边没有交集，Pod 一直调度不出去。
 
-**机制**：Immediate 模式下，PVC 一创建就触发供应和绑定，PV 的节点亲和由供应器按卷的实际位置写入。调度器做卷绑定检查时，会排除与已绑定 PV 的节点亲和不符的节点，报 volume node affinity conflict。WaitForFirstConsumer 让卷的供应与绑定结合使用它的 Pod 的调度约束进行。调度器先据这些约束选择合适的节点拓扑，供应器据此建卷，再协调卷绑定与 Pod 的节点绑定，避免卷先落在 Pod 去不了的位置。
+**机制**：Immediate 模式下，PVC 一创建就触发供应和绑定，供应器按卷的实际位置把节点亲和写进 PV。之后调度器做卷绑定检查，会把不满足这份亲和的节点排除掉，报 volume node affinity conflict。WaitForFirstConsumer 把这个顺序倒过来：先等用它的 Pod 出现，调度器按 Pod 的约束挑出合适的拓扑，供应器再照着建卷，卷就不会先落在 Pod 去不了的地方。
 
-回头看证据。Pod 没有分到任何节点，停在调度阶段，问题不在节点上的挂载或容器启动。调度消息把 6 个节点分成两组，3 个不满足 Pod 的节点选择，3 个和卷的节点亲和冲突，没有一个是因为 CPU 或内存不够被排除的。PVC 是 Bound，用的存储类是 fast-ssd，这正是容易看走眼的地方。PV 的节点亲和只允许 zone-a。fast-ssd 是 Immediate，卷在 PVC 创建时就由供应器按自己的规则建在了 zone-a。节点表显示 batch 节点全在 zone-b，zone-a 只有 general 节点，满足 pool=batch 的恰好是与卷冲突的那 3 台，两个圈没有交集，调度器无论如何也找不到节点。缓存不可用期间，汇总页每次直接查库，约 8 秒才返回。
+这次就是顺序错了。fast-ssd 是 Immediate，report-cache 的 PVC 一建，卷就按供应器自己的规则落到了 zone-a，PV 的节点亲和只允许 zone-a。Pod 的节点选择要 pool=batch，而 batch 节点全在 zone-b，zone-a 只有 general 节点。调度消息把 6 个节点分成两组：3 个不满足节点选择，3 个和卷的节点亲和冲突，满足 pool=batch 的恰好就是冲突的那 3 台，没有一台是因为 CPU 或内存被排除的。两个圈没有交集，调度器怎么挑都挑不出节点，Pod 一直停在调度阶段，连挂载都还没轮到。
 
-修复后的复验分两层。状态层：新 Pod 在 batch 节点 node-b2 上运行。PVC 绑定到了新卷，存储类变为 fast-ssd-wffc，新 PV 的节点亲和是 zone-b，和 batch 节点所在的可用区一致。存储类和节点本身都没改动。旧 Pod 已不存在，所以按旧 Pod 名查不到新的调度失败事件，这一条只能算辅助。业务层：汇总页 0.4 秒返回，首次请求要预热，连续请求几次后再下结论。
+最容易看走眼的是 PVC 的状态。它显示 Bound，看着存储一切正常，可 Bound 只说明卷建好了、绑上了，不管卷在哪个可用区。缓存起不来，汇总页每次都直接查库，约 8 秒才返回。
 
-**预防**：有拓扑限制的块存储，默认使用 WaitForFirstConsumer 的存储类。评审新服务时，检查它的节点约束和存储类的绑定模式是否相容。对长时间 Pending、调度消息含 volume node affinity conflict 的 Pod 告警。
+处置把 PVC 换成延迟绑定的存储类重建。新 Pod 跑在 batch 节点 node-b2 上，PVC 绑到新卷，存储类是 fast-ssd-wffc，新 PV 的节点亲和是 zone-b，和 batch 节点在同一个可用区。存储类和节点本身都没动。汇总页回到 0.4 秒。
 
-**边界与反例**：PVC 本身是 Pending 时，先查供应器和存储类。Pod 已分配到节点却停在 ContainerCreating，问题在附加或挂载阶段。调度消息说的是资源不足时，与卷无关。已有数据的卷不能用重建 PVC 的方式处理，要先做跨可用区的数据迁移。
+**预防**：有拓扑限制的块存储，默认用 WaitForFirstConsumer 的存储类。评审新服务时，把它的节点约束和存储类的绑定模式放在一起看。对长时间 Pending、调度消息带 volume node affinity conflict 的 Pod 告警。
+
+**边界与反例**：已有数据的卷不能靠重建 PVC 处理，要先做跨可用区的数据迁移。
 
 </details>
 
@@ -338,7 +340,7 @@ NAME                            READY   STATUS    RESTARTS   AGE   IP           
 report-cache-6c9f7d8b5-w7q4m    1/1     Running   0          2m    198.51.100.142  node-b2   <none>           <none>
 ```
 
-STATUS 和 NODE 要一起看，Pending 本身不能区分所有等待阶段。NODE 尚未分配时，应从调度事件缩小范围。有了节点名后，附加、挂载和启动是否完成仍要分别查。
+STATUS 和 NODE 一起看。NODE 还是 &lt;none&gt;，说明连节点都没分到，问题在调度这一步。
 
 </details>
 
@@ -355,7 +357,7 @@ kubectl get pv $(kubectl get pvc -n cache report-cache-data -o jsonpath='{.spec.
 {"nodeSelectorTerms":[{"matchExpressions":[{"key":"topology.kubernetes.io/zone","operator":"In","values":["zone-b"]}]}]}
 ```
 
-读取 matchExpressions 时，把 key、operator 和 values 连在一起看，它们共同定义可用节点的条件。命令每次都从 PVC 取当前卷名，前后比较前先确认是否还是同一个 PV。节点是否符合条件还需另查标签。
+key、operator 和 values 连起来读，就是这块卷允许哪些节点用它。命令每次都从 PVC 取当前卷名，前后可能不是同一个 PV。
 
 </details>
 
@@ -372,7 +374,7 @@ curl -s -o /dev/null -w '%{http_code} %{time_total}\n' https://report.atlas.exam
 200 0.412
 ```
 
-第一列是 HTTP 状态码，第二列是这次请求的总耗时，单位为秒。用相同请求连续观察延迟变化。要确认是否命中缓存，还需缓存指标或应用日志，耗时本身不能证明。
+两列是状态码和这次请求的总耗时，单位秒。命中没命中缓存，光看耗时看不出来，要看缓存指标或应用日志。
 
 </details>
 
@@ -394,7 +396,7 @@ kubectl get events -n cache --field-selector involvedObject.name=report-cache-6c
 No resources found in cache namespace.
 ```
 
-MESSAGE 中逐项列出调度遇到的限制，先区分 Pod 节点选择、卷亲和与资源条件。各原因的节点计数可能重叠，不能一律相加当作互斥分组。具体哪些节点同时满足约束，还需查询标签和对象配置。此命令固定查询一个旧 Pod 名，空结果不说明其他 Pod 没有调度失败。
+MESSAGE 逐项列出调度遇到的限制，先分清是 Pod 自己的节点选择、卷的亲和还是资源。不同原因的节点计数可能重叠。这条命令只查了一个固定的旧 Pod 名。
 
 </details>
 
@@ -412,7 +414,7 @@ NAME                STATUS   VOLUME                                     CAPACITY
 report-cache-data   Bound    pvc-8b7d2f40-1e6c-4a93-b5d7-0c9e3a6f21d8   20Gi       RWO            fast-ssd-wffc   <unset>                 2m
 ```
 
-看 STATUS、VOLUME 和 STORAGECLASS，先确认 PVC 当前对应哪个 PV。Bound 只表示绑定关系成立，卷的位置和 Pod 的候选节点是否相容，还需查看 PV 亲和与节点标签。
+看 STATUS、VOLUME 和 STORAGECLASS，弄清 PVC 现在对应哪个 PV、用的哪个存储类。Bound 只说明绑定关系成立，卷在哪儿是另一回事。
 
 </details>
 
@@ -431,7 +433,7 @@ fast-ssd        csi.atlas.example   Immediate
 fast-ssd-wffc   csi.atlas.example   WaitForFirstConsumer
 ```
 
-NAME 对应存储类，BINDING 表示何时处理卷的供应与绑定。Immediate 会尽早处理，WaitForFirstConsumer 会延后到调度器结合使用卷的 Pod 选择节点时处理，并非等 Pod 已完成调度再开始。当前 PVC 使用哪一类，需要另查 PVC 的 STORAGECLASS。
+BINDING 说的是什么时候处理卷的供应和绑定。Immediate 是 PVC 一建就办；WaitForFirstConsumer 会等调度器结合用卷的 Pod 挑节点时再办，不是等 Pod 调度完才开始。
 
 </details>
 
@@ -454,9 +456,16 @@ node-b2   Ready    <none>   41d   v1.34.10   zone-b   batch
 node-b3   Ready    <none>   41d   v1.34.10   zone-b   batch
 ```
 
-按 NAME 逐行读 ZONE 和 POOL，找出同时符合 Pod 节点约束与 PV 亲和的节点。这张表只给标签和节点状态，不包含 Pod 的选择条件、卷亲和或资源余量，缺哪一项就另查哪一项。
+按行读 ZONE 和 POOL，找出既满足 Pod 的 pool 要求、又符合卷亲和的节点有哪几台。
 
 </details>
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+旧 Pod 已经不在了，按旧 Pod 名查不到新的调度失败事件，这条只算辅助证据。汇总页首次请求要预热，连续请求几次再下结论。延迟绑定下，卷的供应与绑定和调度过程协调进行，不是等 Pod 完成节点绑定后才开始。PVC 本身是 Pending 时，先查供应器和存储类；事件提示 waiting for first consumer 以外的供应失败，或调度消息出现 unbound immediate PersistentVolumeClaims，也回到绑定上查。Pod 已分到节点却停在 ContainerCreating、事件里有挂载或附加失败，问题在附加或挂载阶段。调度消息列出资源不足，或 batch 节点已分配的请求接近可分配量时，才查资源。去掉节点池约束，只适合约束本来就是临时偏好、能接受跑在 general 节点上。batch 池本来就计划跨可用区、扩容已经在做时，在 zone-a 补节点可以顺势做。
 
 </details>
 
@@ -483,7 +492,7 @@ PVC 已经绑定时，卷和 Pod 的拓扑还能碰上吗？
 <details>
 <summary>看隔离环境的前提与复现方法</summary>
 
-需要一个 kind 集群，包含 kind-worker 和 kind-worker2 两个工作节点，使用 kind 默认的 standard 存储类（local-path，WaitForFirstConsumer，回收策略 Delete）。第 2 条预检的结果对不上时，停止实验。动手前用 kubectl config current-context 确认当前指向本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
+需要一个 kind 集群，包含 kind-worker 和 kind-worker2 两个工作节点，使用 kind 默认的 standard 存储类（local-path，WaitForFirstConsumer，回收策略 Delete）。第 2 条预检的结果对不上时，停止实验。动手前先跑 kubectl config current-context，看清楚指向的是本次新建的一次性集群，共享集群和生产集群都不要碰。命名空间名带本次运行编号，由 kubectl create 新建。名字已被占用时创建会失败，这时停止实验，不复用已有的命名空间。所有命令在同一个终端里按顺序执行，RUN 和 NS 两个变量才不会丢。
 
 以下命令用于自有隔离环境中的独立复现。先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -543,9 +552,9 @@ sleep 10; kubectl -n "$NS" get pod w2; kubectl -n "$NS" get events --field-selec
 <details>
 <summary>继续读相关主题</summary>
 
-- [从 PVC 追到容器里的 /data](pvc-csi.md)
-- [给 Pod 换一个选节点条件](scheduler.md)
-- [容器换了，文件该到哪里找？](volume-mount.md)
+- [PVC 一直 Pending，卡在存储的哪一段](pvc-csi.md)
+- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
+- [容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md)
 - [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
 
 </details>

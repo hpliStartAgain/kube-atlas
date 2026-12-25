@@ -1,20 +1,20 @@
 <a id="hpa-与-pdb"></a>
 
-# HPA 在算什么，PDB 又在等什么
+# CPU 早就超了目标，HPA 怎么一动不动？
 
-先核对指标 API 和 CPU requests，用小样本计算原始推荐，再读行为限制与副本状态。维护侧单独检查 PDB 健康数和 Eviction API，分清两个控制过程。
+先看指标 API 和 CPU requests，用一个小样本算出原始推荐，再读行为限制和副本状态。维护那边单独看 PDB 的健康数和 Eviction API，两个控制过程别搅在一起。
 
 ## 本课问题
 
-CPU 读数已经高于目标，副本却没变。节点维护又在等驱逐，应该分别从哪些状态查起？
+HPA 那条公式算出来的数，为什么常常不是最后的副本数？drain 卡在等驱逐时，PDB 又在等什么？
 
 [动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/hpa-pdb) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
 <a id="步骤-1确认指标-api-可用"></a>
 
-## 步骤 1：先确认资源指标能读到
+## 步骤 1：先看资源指标读不读得到
 
-读取 metrics API 与 top 的结果，确认本课 CPU 计算有没有输入，先把指标缺失和扩缩策略分开。
+读 metrics API 和 top 的结果，看本课的 CPU 计算有没有输入，先把「没指标」和「扩缩策略」分开。
 
 ### 操作
 
@@ -30,23 +30,30 @@ kubectl -n atlas-hpa top pods
 （教学推演样例：metrics-server 正常时返回 Pod 指标 JSON；缺失时返回 404 或 ServiceUnavailable）
 ```
 
-metrics.k8s.io 常由独立安装的 Metrics Server 提供，读取成功后还需看指标覆盖的 Pod 与时间。404、ServiceUnavailable 等响应要按实际错误定位，不能当成业务容器 CPU 为零。
+metrics.k8s.io 一般由单独安装的 Metrics Server 提供。读到了，还要看指标覆盖了哪些 Pod、是什么时候的。回的是 404 或 ServiceUnavailable，就按实际报错去定位，别当成业务容器 CPU 为零。
 
-自定义和外部指标使用 custom.metrics.k8s.io、external.metrics.k8s.io 等 API。资源指标获取失败可在 HPA 中出现 FailedGetResourceMetric 等事件，当前示意没有实际指标样本。
+自定义和外部指标走 custom.metrics.k8s.io、external.metrics.k8s.io 这些 API。资源指标拿不到时，HPA 里会出现 FailedGetResourceMetric 这类事件。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这里是示意，没有实际的指标样本。
 
 </details>
 
 <a id="步骤-2用公式算期望副本"></a>
 
-## 步骤 2：用当前值与目标值算原始推荐
+## 步骤 2：用当前值和目标值，算出原始推荐
 
-把 4 个当前副本、平均 200m 用量与 100m 目标代入公式。先看不考虑实际限制的推荐，再与集群状态比较。
+把 4 个副本、平均用量 200m、目标 100m 代进公式，先看不考虑任何限制时推荐多少，再和集群状态比。
 
 ### 先预测
 
-先忽略窗口、策略与上下限。当前 4 副本，平均 CPU 用量 200m，目标 100m，公式给出的原始推荐是多少？
+先不管窗口、策略和上下限。现在 4 个副本，平均 CPU 用量 200m，目标 100m，公式给的原始推荐是多少？
 
-1. 保持 4，只有比值接近 1 才动作
+1. 保持 4，比值接近 1 时才会动
 2. 扩到 8
 3. 缩到 2
 4. 扩到 6
@@ -72,23 +79,30 @@ ratio = 2.0 desiredReplicas = 8
 tolerance skip? False
 ```
 
-desiredReplicas=ceil(currentReplicas×currentMetricValue/desiredMetricValue)。这里 200/100=2，ceil(4×2)=8，tolerance skip? 为 False。这个结果是教学原始推荐，实际 HPA 目标还要经过后续限制。
+desiredReplicas=ceil(currentReplicas×currentMetricValue/desiredMetricValue)。200/100=2，ceil(4×2)=8，比值不在容差范围里，所以不会跳过。8 只是原始推荐，实际的 HPA 目标还要经过后面一串限制。
 
-默认容差为 0.1，比值在 0.9 至 1.1 附近可跳过动作，实际以配置为准。若指标使用 CPU 利用率，分母是 requests。本步直接比较平均用量与目标值，不能把 200m 混称为 200%。后续还要考虑缺失指标、就绪、behavior 与副本上下限。
+默认容差是 0.1，比值落在 0.9 到 1.1 之间就可能不动作，实际以配置为准。这一步直接拿平均用量和目标值比，200m 别说成 200%。用 CPU 利用率时，分母是 requests。
 
 答案：第 2 项。
 
-平均值之比是 2，原始推荐 ceil(4×2)=8。保持 4 通常对应比值在容差范围，而 2 不在默认 0.9 至 1.1 内。
+平均值的比是 2，原始推荐 ceil(4×2)=8。保持 4 对应的是比值在容差里，2 远不在默认的 0.9 到 1.1 之间。
 
-缩到 2 把这里的比例方向反了，若平均用量换成 50m、目标仍为 100m，才会得到那组原始推荐。6 也不是当前公式的结果。实际状态还需读 currentReplicas、desiredReplicas 与控制限制，原始算术不能替代最后决策。
+缩到 2 是把比例倒过来了，平均用量换成 50m、目标还是 100m，才会算出这个数。6 也不是这条公式的结果，它可能让人想起 lab 里的上限。实际状态还得读 currentReplicas、desiredReplicas 和控制限制，原始算术替代不了最后的决策。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+后面还要考虑缺失的指标、就绪状态、behavior 和副本上下限。
 
 </details>
 
 <a id="步骤-3核对利用率分母与指标缺失"></a>
 
-## 步骤 3：把 CPU 用量对到 requests 分母
+## 步骤 3：CPU 用量对上 requests 这个分母
 
-先读容器 requests，再看 HPA 条件、事件和 Pod 覆盖，确认显示的利用率是在对哪些对象、哪个分母计算。
+先读容器的 requests，再看 HPA 的条件、事件和覆盖了哪些 Pod，弄清利用率是对哪些对象、拿哪个分母算的。
 
 ### 操作
 
@@ -107,17 +121,24 @@ HPA events: 正常时 ScalingActive；指标缺失时 FailedGetResourceMetric
 （教学推演样例）
 ```
 
-同样 200m 用量，requests=100m 时为 200%，requests=200m 时为 100%。分母改变会改变利用率，即使进程实际用量没变。
+同样是 200m 的用量，requests=100m 就是 200%，requests=200m 就是 100%。进程实际用多少没变，分母一换，利用率就跟着变，HPA 的判断也跟着变。
 
-ScalingActive 属于 HPA 条件，FailedGetResourceMetric 等是可能出现的事件，教学摘要没有把两者作为同一种记录。删除中或失败 Pod、未就绪 Pod 与缺失指标会按规则影响计算，特别是缩容时可能采取保守判断。命令只投影首个容器 requests，实际利用率还需完整核对目标资源和相关容器。
+ScalingActive 是 HPA 的条件，FailedGetResourceMetric 是可能出现的事件，两者不是同一种记录。正在删除或失败的 Pod、没就绪的 Pod、缺指标的 Pod，都会按规则影响计算，缩容时尤其可能保守。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+命令只取了第一个容器的 requests，实际利用率要把目标资源和相关容器都看全。
 
 </details>
 
 <a id="步骤-4读稳定窗口与行为策略"></a>
 
-## 步骤 4：原始推荐之外，再读窗口与限制
+## 步骤 4：原始推荐之后，还有窗口和限制
 
-读 HPA YAML 和条件，看看哪项稳定窗口、步长或上下限决定这一轮同步能否动作，以及能改变多少副本。
+读 HPA 的 YAML 和条件，看是哪个稳定窗口、步长或上下限，决定了这一轮同步能不能动、能动多少。
 
 ### 操作
 
@@ -135,17 +156,17 @@ conditions: AbleToScale=True, ScalingActive=True
 （教学推演样例）
 ```
 
-参考同步周期为 15 秒，缩容稳定窗口默认 300 秒，即 5 分钟。窗口内采用较高的历史推荐，避免指标下降后立即反复缩容。
+参考同步周期是 15 秒，缩容稳定窗口默认 300 秒，也就是 5 分钟。窗口里取较高的那个历史推荐，免得指标一降就马上来回缩。
 
-behavior 可以设置扩缩窗口和步长策略，扩容通常响应较快，但仍受配置和上下限约束。利用率高而副本未变时，结合 AbleToScale、ScalingActive 与 ScalingLimited 等条件或原因，核对限制来自哪里。
+behavior 可以设扩缩窗口和步长，扩容一般反应快些，但同样受配置和上下限约束。利用率高、副本却不变时，结合 AbleToScale、ScalingActive、ScalingLimited 这些条件或原因，找出限制是从哪儿来的。
 
 </details>
 
 <a id="步骤-5读-pdb-与驱逐边界"></a>
 
-## 步骤 5：用健康数核对一次可驱逐额度
+## 步骤 5：用健康数算一次能驱逐几个
 
-这一步转到维护侧，读取 PDB 当前健康数、目标健康数和允许中断数，确认它保护哪些 Pod，是否适用于本次 Eviction。
+这一步换到维护那边，读 PDB 的当前健康数、目标健康数和允许中断数，看它护着哪些 Pod、管不管这次 Eviction。
 
 ### 操作
 
@@ -163,9 +184,16 @@ disruptionsAllowed=1, currentHealthy=2, desiredHealthy=1
 （教学推演样例）
 ```
 
-独立教学样例中副本为 2，currentHealthy=2，desiredHealthy=1，disruptionsAllowed=1。这个无并发、状态已收敛的例子可用两者之差解释额度，不能把差值当成所有时刻未经限制的实际允许数。
+样例里副本是 2，currentHealthy=2，desiredHealthy=1，disruptionsAllowed=1。在这个没有并发、状态已经稳定的例子里，额度可以用两者之差来解释。换个时刻，实际额度可能还受别的限制，别直接套这个差值。
 
-PDB 用 minAvailable 或 maxUnavailable 描述健康要求，约束经 Eviction API 发起的相关自愿驱逐。当 PDB 状态已更新到最新且 disruptionsAllowed=0 时，健康 Pod 通常无法继续该次驱逐，drain 可能等待，未健康 Pod 还要按其驱逐策略判断。直接 delete、删除控制器、工作负载滚动更新和节点故障不会因 PDB 自动获得同样保护。
+PDB 用 minAvailable 或 maxUnavailable 描述健康要求，管的是经 Eviction API 发起的自愿驱逐。PDB 状态已经是最新、disruptionsAllowed=0 时，健康 Pod 这次一般驱逐不了，drain 可能就等着。没就绪的 Pod 还要看它的驱逐策略。直接 delete、删控制器、负载自己滚动更新、节点故障，这些情况有 PDB 也得不到同样的保护。
+
+</details>
+
+<details>
+<summary>补充说明</summary>
+
+这是独立的教学样例。
 
 </details>
 
@@ -176,27 +204,27 @@ PDB 用 minAvailable 或 maxUnavailable 描述健康要求，约束经 Eviction 
 
 <a id="hpa-控制循环分母公式容差与窗口"></a>
 
-### 推荐副本为什么可能不等于实际副本
+### 推荐副本，为什么可能不等于实际副本
 
-HPA 通过 scale 子资源读写 Deployment、ReplicaSet、StatefulSet 等目标，参考同步周期为 15 秒。资源指标来自 metrics.k8s.io，自定义和外部指标来自相应聚合 API。
+HPA 通过 scale 子资源去读写 Deployment、ReplicaSet、StatefulSet 这些目标，参考同步周期 15 秒。资源指标来自 metrics.k8s.io，自定义和外部指标来自对应的聚合 API。
 
-核心原始公式是 desiredReplicas=ceil(currentReplicas×currentMetricValue/desiredMetricValue)。默认容差 0.1，对应比值 0.9 至 1.1。利用率以 requests 为分母，不是 limits 或节点容量，过低或过高的请求量会改变利用率与扩缩判断。
+核心公式是 desiredReplicas=ceil(currentReplicas×currentMetricValue/desiredMetricValue)。默认容差 0.1，对应比值 0.9 到 1.1。利用率以 requests 为分母，不是 limits，也不是节点容量，requests 设得过低或过高，都会改变利用率和扩缩判断。
 
-原始推荐之后，还要处理指标缺失、就绪与删除状态、缩容稳定窗口和行为限制。默认缩容窗口为 5 分钟，可配置例如每 15 秒最多扩 4 个或 100% 等策略。minReplicas/maxReplicas 进一步限定目标。本课独立公式得到 8，而 lab 设置最大 6，两者条件不同，不能以 8 作为 lab 必须达到的实际数量。
+原始推荐之后，还要处理缺指标、就绪和删除状态、缩容稳定窗口和行为限制。默认缩容窗口 5 分钟，可以配成比如每 15 秒最多扩 4 个或 100% 这样的策略。minReplicas、maxReplicas 再把目标框住。本课独立公式算出 8，lab 里最大值设的是 6，条件不一样，别指望 lab 真到 8。
 
-GitOps 或手工固定 replicas 与 HPA 同时写入时，也可能覆盖目标。先核对所有写入者和事件，再判断是否控制故障。手动扩容不能代替修复缺失的指标来源，缩容稳定窗口也不应只凭等待就认定异常。
+GitOps 或者手工固定的 replicas 和 HPA 同时在写，也可能把目标盖掉。先把所有写入者和事件看清楚，再判断是不是控制出了问题。缺了指标来源，就去把它修好，手动扩容替代不了。缩容本来就有稳定窗口，别等了一会儿没动就当成异常。
 
 <a id="pdb-的保护边界与-drain-决策"></a>
 
-### PDB 能约束哪种维护动作
+### PDB 拦得住哪种维护动作
 
-PDB 约束通过 Eviction API 发起的相关自愿驱逐，例如 drain、集群缩容或节点维护。节点故障和内核崩溃不能被 PDB 阻止，直接 delete、删除控制器或工作负载自己的更新也不能当成同样受到保护的动作。
+PDB 管的是经 Eviction API 发起的自愿驱逐，比如 drain、集群缩容、节点维护。节点故障、内核崩溃它拦不住，直接 delete、删控制器、负载自己的更新，也别当成受到了同样的保护。
 
-minAvailable 与 maxUnavailable 用于确定健康要求。教学样例在状态已收敛且无并发时，用 currentHealthy−desiredHealthy 解释 disruptionsAllowed，实际还需考虑状态代次、正在处理的驱逐及非负边界。minAvailable 等于当前健康副本时，可能没有健康 Pod 可用的中断额度，但未健康 Pod 的驱逐还需看相应策略，不能泛化为所有动作永远禁止。
+minAvailable 和 maxUnavailable 用来定健康要求。教学样例在状态稳定、没有并发时，用 currentHealthy−desiredHealthy 来解释 disruptionsAllowed，实际还要考虑状态代次、正在处理的驱逐和不能为负的边界。minAvailable 等于当前健康副本数时，健康 Pod 可能一个额度都没有，但没就绪的 Pod 怎么驱逐，还要看对应策略。别以为所有动作从此都被禁止了。
 
-drain 等待时，先核对 selector、currentHealthy、desiredHealthy、disruptionsAllowed，再看就绪与正在进行的驱逐。等待副本恢复、改期维护，或在授权下调整预算，都是需要结合服务容量判断的选择。
+drain 等着的时候，先看 selector、currentHealthy、desiredHealthy、disruptionsAllowed，再看就绪状态和正在进行的驱逐。等副本恢复、改期维护、或者在授权下调预算，都要结合服务容量来选。
 
-直接删除 Pod 会绕过 Eviction 的预算检查，删除 PDB 则改变整个保护范围，不能用来替代原因分析。滚动更新应看工作负载的更新策略，不能把其中的中断直接称为 PDB 失效。
+直接删 Pod 会绕过 Eviction 的预算检查，删 PDB 则改变了整个保护范围，都不能用来代替原因分析。滚动更新要看负载自己的更新策略，其中的中断别说成 PDB 失效。
 
 </details>
 
@@ -207,12 +235,12 @@ drain 等待时，先核对 selector、currentHealthy、desiredHealthy、disrupt
 
 | 对象 | 观察线索 |
 | --- | --- |
-| HPA 控制器 | 推荐使用哪次指标窗口 |
+| HPA 控制器 | 推荐用的是哪个指标窗口 |
 | metrics API | 指标覆盖了哪些 Pod |
-| scale 子资源 | 哪个控制器写 scale |
-| Deployment 与 RS | 当前与就绪副本各是多少 |
-| PDB | 预算保护哪些健康 Pod |
-| Eviction API | 走驱逐接口还是直接删除 |
+| scale 子资源 | 哪个控制器在写 scale |
+| Deployment 与 RS | 当前和就绪副本各多少 |
+| PDB | 预算护着哪些健康 Pod |
+| Eviction API | 走的是驱逐接口还是直接删除 |
 
 </details>
 
@@ -220,21 +248,21 @@ drain 等待时，先核对 selector、currentHealthy、desiredHealthy、disrupt
 
 换一个场景，再用刚才的机制判断一次。
 
-HPA 目标 CPU 利用率 50%，当前显示 80%，副本长期没有变化。先检查哪一组信息？
+HPA 目标 CPU 利用率 50%，现在显示 80%，副本一直没变。先查哪一组信息？
 
-1. 手动扩到预计副本数再观察
-2. 将目标利用率提高到 90%
-3. 删除并重新创建 HPA
-4. 查 HPA 事件与指标状态
+1. 手动扩到预计的副本数再观察
+2. 把目标利用率提到 90%
+3. 删掉 HPA 再重新创建
+4. 查 HPA 的事件和指标状态
 
 <details>
 <summary>看答案与理由</summary>
 
 答案：第 4 项。
 
-80%/50%=1.6，先读指标是否齐全、Pod 是否就绪，以及 FailedGetResourceMetric、FailedComputeMetricsReplicas、ScalingLimited 等事件或条件，结合 behavior 与 min/max 判断限制。
+80%/50%=1.6，该动却没动。先看指标齐不齐、Pod 就没就绪，以及有没有 FailedGetResourceMetric、FailedComputeMetricsReplicas、ScalingLimited 这类事件或条件，再结合 behavior 和 min/max 判断是谁在限。
 
-手动写副本可能与 HPA 交替覆盖，提高目标不解释原来的不动作，重建则可能丢掉已有事件。只有独立证据说明控制器失效并需应急，才考虑授权范围内的临时处置。
+手动写副本是最快的止血手段，可它会和 HPA 来回覆盖。提高目标解释不了原来为什么不动，重建 HPA 还可能把已有的事件弄丢。只有独立证据表明控制器失效、又必须应急，才在授权范围里考虑临时处置。
 
 </details>
 
@@ -243,16 +271,16 @@ HPA 目标 CPU 利用率 50%，当前显示 80%，副本长期没有变化。先
 <details>
 <summary>展开四种组合与验证方法（教学推演）</summary>
 
-相同 CPU 用量，换分母和目标会怎样？
+同样的 CPU 用量，换个分母、换个目标会怎样？
 
-模型固定 4 个已就绪 Pod，每 Pod 一个容器，各用 100m CPU，指标完整。仅比较原始推荐，暂不应用窗口、behavior 与副本上下限。
+模型固定 4 个已就绪的 Pod，每个 Pod 一个容器，各用 100m CPU，指标完整。只比较原始推荐，暂时不套窗口、behavior 和副本上下限。
 
 | 组别 | 单 Pod CPU 请求量 | 目标 CPU 利用率 | 预期现象 | 为什么 | 怎样核对 |
 | --- | --- | --- | --- | --- | --- |
-| A | 100m | 50% | 当前利用率 100%，原始推荐 8 | 100m/100m=100%，4×100%/50%=8。 | 分别核对用量、requests、目标与当前副本，再复算原始比例。 |
-| B | 100m | 100% | 当前利用率 100%，原始推荐 4 | 当前利用率等于 100% 目标，比值为 1，原始推荐为 4。 | 核对目标是 100%，再按请求分母计算当前利用率与实际容差。 |
-| C | 200m | 50% | 当前利用率 50%，原始推荐 4 | 用量仍为 100m，requests=200m，使利用率为 50%，等于目标。 | 对应同一窗口的 100m 用量、200m 请求与 50% 目标，确认分母没有使用 limits。 |
-| D | 200m | 100% | 当前利用率 50%，原始推荐 2 | 当前利用率是目标的一半，4×50%/100%=2，实际缩容还需独立处理限制。 | 手算后再读缩容窗口、历史推荐与最小副本数，核对实际期望。 |
+| A | 100m | 50% | 当前利用率 100%，原始推荐 8 | 100m/100m=100%，4×100%/50%=8。 | 用量、requests、目标和当前副本分别看一遍，再把原始比例重算一次。 |
+| B | 100m | 100% | 当前利用率 100%，原始推荐 4 | 当前利用率正好等于 100% 的目标，比值是 1，原始推荐还是 4。 | 看目标确实是 100%，再按 requests 分母算当前利用率和实际容差。 |
+| C | 200m | 50% | 当前利用率 50%，原始推荐 4 | 用量还是 100m，requests 换成 200m，利用率就成了 50%，正好等于目标。 | 对上同一窗口的 100m 用量、200m 请求和 50% 目标，看分母是不是误用了 limits。 |
+| D | 200m | 100% | 当前利用率 50%，原始推荐 2 | 当前利用率只有目标的一半，4×50%/100%=2，真要缩容还得另外过限制。 | 手算完，再读缩容窗口、历史推荐和最小副本数，看实际的期望是多少。 |
 
 | 数值对照 | A | B | C | D |
 | --- | --- | --- | --- | --- |
@@ -263,7 +291,7 @@ HPA 目标 CPU 利用率 50%，当前显示 80%，副本长期没有变化。先
 
 ## 独立复现与预检
 
-在可丢弃测试集群创建独占 Namespace atlas-hpa 与 Deployment/HPA/PDB，kubectl 需有相应权限，节点缓存 busybox:1.36.1 或等价镜像。Metrics Server 为可选前提，缺失时记录指标分支不支持，仍可读公式与 PDB。已有同名对象不属于本课、镜像不可用、准入拒绝，或 90 秒未 Available 时停止，确认归属后清理。
+在可以丢的测试集群里建独占的 Namespace atlas-hpa 以及 Deployment、HPA、PDB，kubectl 要有对应权限，节点上要有 busybox:1.36.1 或等价镜像。Metrics Server 可有可无，没有的话就记下指标这一支不支持，公式和 PDB 照样能读。碰到这几种情况就先停下：同名对象不归本课，镜像不可用，准入拒了，或者 90 秒还没 Available。弄清归属以后再清理。
 
 先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
 
@@ -299,12 +327,12 @@ kubectl -n atlas-hpa get pdb atlas-web -o jsonpath='{.status.disruptionsAllowed}
 python3 -c 'import math; print("desiredReplicas =", math.ceil(4*200/100))'
 ```
 
-预期与验证：指标 API 可用时应读取实际利用率与条件，无负载不扩容可以正常。指标缺失则保留获取失败事件。PDB 例子按当前健康数与目标健康数读额度，不能省略收敛前提。独立公式的 4×200/100 得 8，lab 的 HPA 最大值为 6，不期待其突破上限。本实验不制造负载、不执行 drain。
+预期与验证：指标 API 可用时，读实际利用率和条件，没负载不扩容是正常的。指标缺失就把获取失败的事件留下。PDB 的例子按当前健康数和目标健康数读额度，状态稳定这个前提不能省。独立公式 4×200/100 得 8，lab 里 HPA 的最大值是 6，别指望它突破上限。实验不造负载，也不执行 drain。
 
 
 ## 清理
 
-核对 atlas-hpa 归属后，执行 kubectl delete namespace atlas-hpa --wait=true，再执行 kubectl get namespace atlas-hpa --ignore-not-found，确认没有输出。只删除本课 Namespace，不修改节点或执行真实驱逐。
+确认 atlas-hpa 归本课以后，执行 kubectl delete namespace atlas-hpa --wait=true，再用 kubectl get namespace atlas-hpa --ignore-not-found 看一眼，没有输出就清干净了。只删本课的 Namespace，不改节点，也不做真实驱逐。
 
 ## 关联实测
 
@@ -329,13 +357,13 @@ python3 -c 'import math; print("desiredReplicas =", math.ceil(4*200/100))'
 
 ## 关联课程与演练
 
-- [发布进度和业务响应，分别看](rollout.md)
-- [ReplicaSet 怎样处理副本变化](controllers.md)
-- [节点有压力，先读条件和时间](node-pressure.md)
-- [把错误预算和尾延迟算一遍](observe-slo.md)
+- [请求一直成功，发布却卡住了](rollout.md)
+- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
+- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+- [告警面板上的预算和 p99，自己算一遍](observe-slo.md)
 - [新租户刚上线，生产写入就开始大面积 503](priority-chain.md)
 
-上一篇：[把错误预算和尾延迟算一遍](observe-slo.md) · 下一篇：[维护前，逐项查版本、健康和预算](cluster-ops.md)
+上一篇：[告警面板上的预算和 p99，自己算一遍](observe-slo.md) · 下一篇：[动手维护之前，哪些读数让你停下来？](cluster-ops.md)
 
 ---
 
