@@ -1,0 +1,31 @@
+@font-face{font-family:"Atlas Serif";src:url(fonts/title.woff2) format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:"Atlas Mono";src:url(fonts/mono-Regular.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Atlas Mono";src:url(fonts/mono-Medium.woff2) format("woff2");font-weight:500;font-display:swap}
+:root{
+ --sea:#0b1820;--shoal:#102733;--shoal-2:#17384a;--land:#2a2618;--land-line:#6e6238;
+ --ink:#d5dfdf;--ink-2:#93a7ab;--ink-3:#5f757b;--rule:#24404c;
+ --route:#e879ad;--route-wash:#e879ad1c;--ok:#5dbd95;--bad:#ef7654;--warn:#dfae4c;
+ --serif:"Atlas Serif","Songti SC","Noto Serif CJK SC",serif;--mono:"Atlas Mono",ui-monospace,Menlo,monospace;
+ --sans:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+:root[data-theme=light]{
+ --sea:#fbfbf7;--shoal:#e3eff4;--shoal-2:#c5dde8;--land:#f1e4b8;--land-line:#a8925a;
+ --ink:#1b2b33;--ink-2:#4e636c;--ink-3:#80939a;--rule:#c6d3d6;
+ --route:#ae1f6b;--route-wash:#ae1f6b12;--ok:#1f7a58;--bad:#c2431c;--warn:#946300}
+*{box-sizing:border-box}
+html{background:var(--sea);color:var(--ink);font:16px/1.75 var(--sans);-webkit-font-smoothing:antialiased}
+body{margin:0}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0;padding:0}
+:focus-visible{outline:2px solid var(--route);outline-offset:3px}
+h1,h2,h3{font-family:var(--serif);font-weight:600;line-height:1.35;margin:0;text-wrap:balance}
+a{color:var(--route);text-underline-offset:4px;text-decoration-thickness:1px}
+code,kbd,.mono{font-family:var(--mono)}
+.bar{display:flex;align-items:center;gap:32px;height:56px;padding:0 32px;border-bottom:1px solid var(--rule)}
+.brand{font:600 18px/1 var(--serif);color:var(--ink);text-decoration:none}
+.bar nav{display:flex;gap:24px;font-size:14px}
+.bar nav a{color:var(--ink-2);text-decoration:none;padding:16px 0}
+.bar nav a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px var(--route)}
+.bar .end{margin-left:auto;display:flex;gap:18px;font-size:14px;color:var(--ink-2)}
+.primary{background:var(--route);color:var(--sea);font-weight:600;padding:11px 20px;border-radius:3px;min-height:44px}
+.quiet{color:var(--route);min-height:44px;text-align:left}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

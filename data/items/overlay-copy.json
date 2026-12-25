@@ -1,0 +1,150 @@
+{
+  "deep": [
+    {
+      "body": "Linux v5.14 里，ovl_copy_up_one() 是 copy-up 的入口之一。它照着 lower 里的对象在 upper 造一个新的，元数据、数据，还有 work 目录里的中间状态都在这里处理。读这段源码时可以带着一个问题：是哪种操作决定了要不要抄数据？为什么看到一次 chmod 抄了东西，还不等于整个文件内容都抄上去了？\n\nmetacopy 这类特性允许先只抄元数据，等真要写数据时再补。本课追加了内容，upper 里确实出现了一份可写的完整文件。大文件的延迟、reflink、只抄元数据的那条路，这次都没测。\n\n所以「改一个字节可能付出很大的 copy-up 代价」是对的，「任何内核上 chmod 都抄整个文件」就说过头了。线上查 upper 用量为什么涨，把内核版本、挂载选项、上下层文件大小和用量的实际变化都记下来，才有得比。",
+      "note": "2026-12-14 那次 Linux 4.9 的实录里还有一组追加对照，lower 10 字节、upper 32 字节。它用的内容和本课 Linux 5.14 的字符串样本不同，别把 10/32 字节当成这里 base/changed 的大小。",
+      "title": "只改权限和改内容，抄上去的东西不一样多"
+    },
+    {
+      "body": "合并查找时先看 upper，再从左到右挨个看 lower。whiteout 让查找在这一层停下，遮住下层的同名文件；不透明目录能把一整个目录都遮住。运行时 OverlayFS 用的标记和 OCI 镜像层归档里的格式是两回事，0:0 文件只是其中一种表示。\n\n这就是为什么在后面的镜像层里删掉前面层的大文件，前面那层 blob 里的内容一般还在。反过来，文件如果就是在当前这层创建的，又在这层提交前清掉了，它可能根本进不了最终的层。\n\n容器里改大文件把 upper 撑大，可以考虑换成持久卷或专门的数据路径。迁移前先把数据和停机的影响验证清楚，别直接动运行时的存储目录。",
+      "title": "删掉的是名字，镜像层里的数据还在"
+    }
+  ],
+  "group": "kernel",
+  "id": "overlay-copy",
+  "lab": {
+    "cleanup": "回放不写任何东西。真实脚本先卸载私有挂载、看受控组已经空了，再回收本次的唯一目录。卸载失败就不删，留着现场。",
+    "commands": [
+      "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nx=json.loads(Path(\"labs/linux/measurements.json\").read_text())[\"topics\"][\"overlayfs\"][\"observations\"]\nfor k in (\"firstOrder\",\"lowerAfterWrite\",\"upperAfterWrite\",\"deletedMergedAbsent\",\"deletedLowerPresent\",\"whiteoutDevice\",\"restoredMergedContent\",\"reversedOrder\",\"mountRemovedInsideNamespace\"):\n print(k,repr(x[k]))\nPY",
+      "python3 labs/linux/linux-lab.py"
+    ],
+    "expect": "回放里能看到层序从 A 换到 B、lower 内容没变、upper 和 merged 出现追加结果、删除只遮住了下层的名字，最后卸载完成。整个包默认只预览。真跑按 README 来，文件是固定的，每个最多 16 MiB，外层总时限 180 秒。",
+    "requires": "在项目根目录用 Python 3 回放公开测量，只读。要在真机上复现，找一台用完就能丢的独立 Linux，先把固定包读一遍；需要 root、受限 cgroup 和支持 OverlayFS 的文件系统，upper 和 work 放在同一个文件系统上，所有目录都别指向运行时已有的存储。"
+  },
+  "minutes": 35,
+  "nodes": [
+    "lower-a",
+    "lower-b",
+    "upper",
+    "work",
+    "merged"
+  ],
+  "order": 9,
+  "question": "容器里改了镜像自带的配置，换个新容器又变回原样。改动到底落在了哪儿，镜像那层动没动？",
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "程序还在用换序之前打开的文件描述符",
+      "挂载其实还是换序之前的 lowerdir=A:B",
+      "upper 里留着一份同名的旧文件"
+    ],
+    "prompt": "已经查过，当前挂载是 lowerdir=B:A，读文件的程序也关掉旧 fd 重新打开了。A 里的 same.txt 是 old，B 里是 new，merged 读出来却还是 old。哪种解释还说得通？",
+    "reason": "upper 压在所有 lower 上面。它里面要是有一份 same.txt，lower 怎么换序都轮不到，重新打开读到的还是 old，下一步就去 upper 里看这个文件。\n\n旧 fd 确实会一直指着旧对象，很多人第一反应就是它，可题目里已经关掉重开了。挂载参数也查过，是 B:A。whiteout 只会让名字消失，解释不了还能读出 old。"
+  },
+  "related": [
+    "root-switch",
+    "mount-propagation",
+    "page-cache"
+  ],
+  "revision": 1,
+  "scene": "overlay",
+  "source": {
+    "factDate": "2026-12-15",
+    "kind": "现场实测",
+    "links": [
+      {
+        "title": "OverlayFS 官方文档",
+        "url": "https://docs.kernel.org/filesystems/overlayfs.html"
+      },
+      {
+        "title": "Linux v5.14 ovl_copy_up_one",
+        "url": "https://github.com/torvalds/linux/blob/v5.14/fs/overlayfs/copy_up.c#L868"
+      },
+      {
+        "title": "OCI 镜像层与 whiteout",
+        "url": "https://github.com/opencontainers/image-spec/blob/v1.1.1/layer.md"
+      }
+    ],
+    "note": "层序、追加、whiteout、恢复和卸载读数来自 2026-12-15 实测，完整版本见实测环境。宿主 PID 与 Namespace inode 以相等关系公开，数值保留，目录与变量由 linux-lab.py 创建。\n\n12 层挂载及 10/32 字节文件对照取自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。进程、路径与 Namespace 标识采用中性名称或相等关系。跨版本的元数据复制行为是原理说明，未纳入这组实测。",
+    "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3"
+  },
+  "steps": [
+    {
+      "command": "# 历史只读命令\nmount | grep \"type overlay\" | tr \",\" \"\\n\"",
+      "evidence": "2026-12-14，Linux 4.9 / Docker 18.06.3-ce 的只读挂载节选，路径已脱敏。",
+      "explain": "lowerdir 是镜像的各层，只读，这个容器有 12 层，换个镜像就是另一个数。upperdir 收这个容器自己的改动，workdir 是内核搬东西时用的中转站。应用只从 merged 进出，看到的是几层叠起来的结果。\n\n这些目录归运行时管，看看可以。后面动手的实验一律另起目录，别往这里写。",
+      "focus": 4,
+      "output": "旧挂载（路径伪名化）：\nlowerdir=/image/layer-a:/image/layer-b:...（共 12 层）\nupperdir=/container/diff\nworkdir=/container/work\n目标=/container/merged",
+      "title": "一个容器的根目录，是四个目录拼起来的",
+      "why": "先在一台老机器上只读地看一眼现成容器的 overlay 挂载参数，把几个目录认清楚。"
+    },
+    {
+      "command": "# 固定脚本在私有 mount namespace 内创建本次目录\nmount -t overlay overlay -o \"lowerdir=$A:$B,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"\ncat \"$MERGED/same.txt\"",
+      "evidence": "2026-12-15，私有 mount namespace 中的独占目录，先按 A:B 顺序挂载。",
+      "explain": "读到 A，也就是 lowerdir 里排在左边那层。左边的离 merged 更近，同名时它说了算。\n\n读完以后 upper 里还是没有 base.txt。光读文件用不着往上抄，会不会 copy-up，要等下一步真写的时候看。",
+      "focus": 0,
+      "note": "upperWorkSameFilesystem=true 是在查 upper 和 work 是否在同一个文件系统上，内核要求两者在一起，底层文件系统本身也得满足 OverlayFS 的要求。work 开始时应为空，也不给应用写。命令里的目录和变量由固定脚本在私有 mount namespace 里准备。",
+      "output": "upperWorkSameFilesystem=true\nsame.txt=A\nupper/base.txt exists=false",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "lower 还是 base，upper 变成 base+changed",
+          "lower 变成 base+changed，upper 还是空的",
+          "lower 还是 base，只有 work 留下 base+changed"
+        ],
+        "prompt": "upper 现在是空的，base.txt 只在 lower-b 里，内容是 base。从 merged 往它后面追加一行 changed，三个地方会变成什么样？",
+        "reason": "从 merged 写，内核先把 lower 的文件整份抄进 upper，再在抄本上追加，所以 lower 不变，upper 和 merged 都是新内容。\n\n以为 lower 会被改，多半是把 merged 当成了 lower 的快捷方式，只有直接写 lower 目录才会动到它。work 听着像「写的地方」，其实只是内核搬运时的中转，数据不会停在那儿。有些版本只改元数据时可以只抄元数据，可这里改的是内容，这条路走不了。"
+      },
+      "title": "两层都有 same.txt，读到的是谁的",
+      "why": "自己挂一套，lower 按 A:B 的顺序排。读一次同名文件，顺手看看读完以后 upper 里多没多东西。"
+    },
+    {
+      "command": "# 固定脚本 overlay_sample 中的实际文件操作\nwith (merged / \"base.txt\").open(\"a\") as f: f.write(\"changed\\n\")",
+      "evidence": "同一 OverlayFS 样本，通过 merged 追加后的三个内容读回。",
+      "explain": "lower 里还是老样子，upper 多出了一份完整的文件。内核先把整个文件抄上来，再在抄本上改，这就是 copy-up。所以改大文件的一个字节，第一次也要付整个文件的代价。\n\n线上见到某个容器的 upper 越长越大，先想想是不是有进程在改镜像里自带的大文件。",
+      "focus": 2,
+      "note": "只改元数据（比如 chmod）时，有些内核版本和挂载选项不会把数据也抄上来，见深读第一节。",
+      "output": "lower/base.txt=\"base\\n\"\nupper/base.txt=\"base\\nchanged\\n\"\nmerged/base.txt=\"base\\nchanged\\n\"",
+      "title": "追加一行，再看三个地方",
+      "why": "往 merged 里的 base.txt 追加一行，然后分别去读 lower、upper 和 merged。"
+    },
+    {
+      "command": "(merged / \"gone.txt\").unlink()\n# 随后检查 merged、lower 与 upper 的类型和设备号",
+      "evidence": "同一样本删除后的存在性检查，whiteout 采用该环境的 0:0 字符设备表示。",
+      "explain": "merged 里没了，lower 里那份原封不动。upper 里多了一个设备号 0:0 的字符设备，这就是 whiteout。它像一块挡板，告诉内核这个名字到这儿为止，别往下层找了。\n\n所以在容器里删镜像自带的文件，镜像一个字节也不会少。",
+      "focus": 2,
+      "note": "这台环境的 whiteout 是 0:0 字符设备。别的版本或挂载选项可能改用带 xattr 的标记，ls 里没看到字符设备，不代表删除没生效。别在正在用的 upper 里手工造标记；运行时导出镜像层时用的也是另一套 whiteout 格式。",
+      "output": "merged/gone.txt absent=true\nlower/gone.txt present=true\nwhiteout=character device 0:0",
+      "title": "删掉 gone.txt，lower 里那份还在吗",
+      "why": "从 merged 删掉一个文件，再去 lower 和 upper 里找它，看删掉的是名字还是数据。"
+    },
+    {
+      "command": "(merged / \"gone.txt\").write_text((b / \"gone.txt\").read_text())\numount \"$MERGED\"\nmount -t overlay overlay -o \"lowerdir=$B:$A,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"",
+      "evidence": "同一样本重建文件、卸载并改为 B:A 后的读回。",
+      "explain": "gone.txt 回来了，内容还是 keep lower。upper 里攒下的其他改动都还在，重建只管这一个名字。\n\n换成 B:A 以后，same.txt 读到了 B。这是因为 upper 里没有 same.txt，才轮到 lower 的顺序做主。upper 里要是有一份，lower 怎么换，读到的都是 upper 那份。",
+      "focus": 1,
+      "output": "restoredMergedContent=\"keep lower\\n\"\nsame.txt=B",
+      "title": "把文件重建回来，再给两层 lower 换个位置",
+      "why": "先把 gone.txt 照原样写回去，再卸载、把 lowerdir 改成 B:A 重新挂，看同名文件跟着谁走。"
+    },
+    {
+      "command": "umount \"$MERGED\"\n# 固定脚本确认私有挂载移除与父侧相关挂载数",
+      "evidence": "同一样本的私有卸载、空组与宿主相关挂载数检查。",
+      "explain": "三项都干净。私有空间里的挂载卸掉了，受控组里没有进程，宿主上的相关挂载是 0 个。每一项都单独查过，谁也不顶替谁。\n\n卸载失败就停手，把现场留着查。别拿一个递归删除把挂载残留糊过去。",
+      "focus": 3,
+      "output": "mountRemovedInsideNamespace=true\ngroupEmptyAfter=true\nhostOwnedMounts=0",
+      "title": "卸载以后，三样东西各看一眼",
+      "why": "删实验目录之前，看挂载卸掉没有、受控进程退干净没有、宿主上有没有留下相关挂载。"
+    }
+  ],
+  "summary": "自己搭一套 OverlayFS，两层 lower 里放同名文件，upper 一开始是空的。追加、删除、再重建，每做一步就去 lower、upper、merged 各看一眼。",
+  "tags": [
+    "OverlayFS",
+    "copy-up",
+    "whiteout",
+    "lowerdir",
+    "upperdir",
+    "metacopy"
+  ],
+  "title": "从 merged 改文件，upper 里留下了什么？"
+}

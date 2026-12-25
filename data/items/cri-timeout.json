@@ -1,0 +1,327 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "仍在执行",
+          "已创建未启动"
+        ],
+        "label": "首次创建进度"
+      },
+      {
+        "choices": [
+          "沿用同一名字",
+          "使用不同 attempt"
+        ],
+        "label": "重试容器名"
+      }
+    ],
+    "cells": [
+      {
+        "check": "按沙箱、名字和容器 ID，对照首次请求的起点、重试冲突和后续返回。",
+        "signal": "同名请求被拒",
+        "why": "首次创建期间名字已经被保留，重试会在入口处冲突。调用超时了，服务端可能还在接着做。首次操作为什么慢，从这里也看不出来。"
+      },
+      {
+        "check": "比较两次请求的完整名字、attempt 和各自返回的 ID，再跟踪首次操作的终态。",
+        "signal": "换名请求可以进入创建",
+        "why": "另一个 attempt 产生不同的名字，绕开的是同名保留检查。首次操作可能还在继续，别以为换名请求被受理了，旧操作就已经取消。"
+      },
+      {
+        "check": "把保留名字的 ID 和容器列表对上，再单独看这个 ID 的状态和启动记录。",
+        "signal": "同名请求仍被拒",
+        "why": "首次创建成功后，容器还占着名字，同名冲突会继续出现。已创建也不代表已经有运行中的 Task。"
+      },
+      {
+        "check": "分别核对两个 ID 的创建和启动状态，再关联 Pod 状态和业务延迟。",
+        "signal": "换名容器和旧容器并存",
+        "why": "名字不同，就能再建一个容器，旧容器留待后续处理。第二个容器有没有启动、业务有没有恢复，要另外验证。"
+      }
+    ],
+    "cues": [
+      "本轮同步看到了什么",
+      "时限约束的是哪一侧",
+      "按请求身份配对起止",
+      "保留名字属于哪个 ID",
+      "创建和启动分开看"
+    ],
+    "fixed": "沿用本案名字含 attempt 的实现，首次的名字仍被保留，后续创建没有别的故障。不同 attempt 只比较命名边界，不表示 kubelet 会在首次结果不可见时自动加一。",
+    "question": "名字冲突能说明首次创建停在了哪一步吗？"
+  },
+  "debrief": {
+    "boundary": "有两种情况，本案的时序解释不了：R1 早已返回，多轮同步却还在复用同一个 attempt 冲突；或者保留名字的 ID 找不到对应对象。",
+    "cause": "本案模拟中，node-d 上第一次 CreateContainer（R1）用了 2 分 37 秒，超过给定的 2 分钟调用时限。kubelet 这边报了超时，containerd 那边却继续把容器建完了。R1 还没返回时，第二次请求（R2）沿用 attempt 0，撞上了已经被保留的名字；R1 的结果可见后，第三次请求（R3）改用 attempt 1，1.2 秒完成，Pod 自己恢复了。R1 为什么慢，到最后也没查明。",
+    "mechanism": "kubelet 通过 gRPC 调用 CRI，本案给 CreateContainer 设了 2 分钟调用时限，对应场景里的 runtime-request-timeout。时限到了，kubelet 收到 DeadlineExceeded，可这只是客户端不等了，运行时那边的操作不一定停。containerd 会给容器名做保留，名字里带着 attempt；kubelet 按自己看到的容器状态算 attempt，旧结果还看不见，就会复用同一个名字，撞上冲突。上游 #94085 的维护者就是用这个时序解释慢调用之后的冲突。\n\n把三次请求排在一条时间线上就清楚了。10:02:11 R1 发出。10:04:11 kubelet 等满 2 分钟报超时，可 containerd 还在建。10:04:23 R2 发出，kubelet 还看不到 R1 建的容器，仍用 Attempt:0，于是记下名字 …_0 已被 3f7a… 保留。10:04:48 R1 才返回这个 ID，前后约 2 分 37 秒。此时 crictl 里 3f7a… 是 Created、ATTEMPT 为 0。10:05:31 R3 看到了它，改用 Attempt:1，约 1.2 秒返回并启动，Pod 变成 Running，RESTARTS 为 1。attempt 0 那个实例仍是 Created，之后由 kubelet 回收。kubelet 指标里累计总数 414、10 秒桶 413，有 1 次调用超过 10 秒，错误数为 2。卡住的这几分钟，导出接口 P95 的样本约 3.8 秒，恢复后约 0.9 秒。\n\n这件事里真正没坐实的只有一处：R1 为什么会慢 2 分多钟。其他 Pod 运行正常，稍后的磁盘等待不到 1 毫秒，都回答不了 10:02 到 10:04 运行时里发生了什么，现场的样本已经回溯不了。",
+    "note": "时间按处置前的查询时刻 10:05:05 换算。本案给定了三次请求的对应时序；现场如果同一 sandbox、Name、Attempt 被并发复用，要靠请求标识和完整日志配对，光按 attempt 会配错。这组日志恰好记下了超时后创建仍然返回。换成别的 CRI 调用，时限和取消方式不一定也这样。Pod 有 IP 只说明 API 记下了地址，沙箱网络和创建步骤要看事件和运行时日志。3f7a… 有没有启动过、退出过，要看实例详情和启动终止记录。RESTARTS 为 1 要和实例的 attempt、历史一起看，不等于有进程崩溃过。节点级的累计指标没法唯一算到 R1 或 R2 头上，更看不出为什么慢。如果两份指标来自同一条没重置过的 kubelet 序列，总次数和 10 秒桶都加了 1、错误数没变，说明两次采样之间多了一次不超过 10 秒的调用。具体是哪一次，要靠日志。两个副本恢复服务是本案给定的恢复情景，现场要看副本和端点状态。后续样例里 attempt 1 成功了，不代表所有同名冲突都会在下一轮恢复。上游讨论里的永久卡住没能复现，原因也没查明，别拿本案的恢复去套它。第一次请求早已返回，之后多轮同步还在同一个 attempt 冲突、长时间不收敛，才考虑那一项。拉取慢的迹象是 Pulling 持续很久，或超时出在 PullImage 调用上。现场保留的 ID 查不到时，先理清运行时端点、Pod 与容器身份和回收记录，持续多轮不收敛再查元数据。连 crictl 这类只读命令都返回不了、containerd 确实没了响应、诊断信息也收齐了，才重启它。第一次请求返回后冲突还持续好几轮，并且日志、容器列表和指标都已保存，才删 Pod 重建。手动删除保留的容器，留给 kubelet 长时间收敛不了的情况，要先跟运行时维护者对好手工清理步骤。crictl 读取失败也可能是端点、权限或连接的问题，先分清是查询失败还是运行时失去响应。其他 CRI 操作的时限、流式调用和取消语义，按具体操作和实现版本去查，不能套用本案 2 分钟的设置。CreateContainerError 如果带着挂载、权限或配置错误，按对应阶段另查。",
+    "prevention": "监控 kubelet 的 CRI 调用耗时和错误数，对超过时限的调用告警。出现超时，先保留 containerd 日志和容器列表，再决定要不要干预。runtime-request-timeout 保持默认值，别为了盖住慢调用随手调高。节点上留着足够细的 I/O 和运行时指标，慢调用发生后才回溯得了。"
+  },
+  "fixes": [
+    {
+      "command": "# 演练模拟：在 node-d 上重启 containerd 服务",
+      "correct": false,
+      "label": "重启 node-d 的 containerd",
+      "reason": "运行时报超时，重启它像是在治本。可这会打断节点上所有正在进行的运行时操作，几次请求的现场也跟着没了；containerd 并没有失去响应，第一次请求已经完成。"
+    },
+    {
+      "command": "kubectl -n report delete pod report-api-6f7d9c8b5-x4k2m",
+      "correct": false,
+      "label": "删除 Pod 让它重新调度",
+      "reason": "删掉 Pod 换个地方重建，新 Pod 多半能直接成功，看着最省事。可旧容器、事件和时间线会一起消失，慢调用的证据也没了，而这个 Pod 下一轮同步本来就会自己恢复。"
+    },
+    {
+      "command": "# 演练模拟：在 node-d 上执行 crictl rm 3f7a8e2c91d4b",
+      "correct": false,
+      "label": "用 crictl 删除保留的容器",
+      "reason": "名字被 3f7a… 占着，把它删了好像就腾出来了。可这是绕过 kubelet 直接改运行时状态，可能和 kubelet 正在做的同步撞车；3f7a… 本来就会在新实例启动后由 kubelet 回收。"
+    },
+    {
+      "command": "crictl ps -a --name report-api\njournalctl -u containerd --since '10:00' --no-pager > /tmp/containerd-1000.log\nkubectl get --raw /api/v1/nodes/node-d/proxy/metrics > /tmp/kubelet-metrics-1005.txt\nkubectl -n report get pod report-api-6f7d9c8b5-x4k2m -w",
+      "correct": true,
+      "label": "只读取证后等待下一轮同步",
+      "reason": "首次创建已经返回，保留名字的 ID 也在列表里，这时先把证据存下来，等同步自己收敛。观察期间盯着 Pod 状态、各次创建耗时和导出延迟，冲突持续多轮再评估要不要干预；首次调用为什么慢，记为待查。"
+    }
+  ],
+  "group": "incidents",
+  "hints": [
+    "两条报错只隔了 12 秒，先别当成两件事。按时间排一排：每一次创建请求是什么时候发出去的，什么时候回来的。",
+    "看 node-d 上 containerd 的日志：同一个 sandbox、同一个 Attempt 的 CreateContainer 发了几次，每次返回了哪个容器 ID。再用 crictl 看看那个 ID 现在在不在。",
+    "在 node-d 上跑这两条：`journalctl -u containerd --since '10:02' --until '10:06' --no-pager | grep -E 'CreateContainer within sandbox|StartContainer'` 和 `crictl ps -a --name report-api`。"
+  ],
+  "hypotheses": [
+    {
+      "correct": false,
+      "label": "镜像拉取太慢导致超时",
+      "reason": "刚调度到一台新节点，镜像拉取慢是常见的嫌疑。可事件显示镜像早在本地，CreateContainer 发生在拉取之后，containerd 日志里慢的是创建请求本身。"
+    },
+    {
+      "correct": false,
+      "label": "attempt 计算缺陷让 Pod 永久卡住",
+      "reason": "名字冲突加上 attempt，很容易让人想起上游那个 Pod 永久卡住的讨论。可第一次请求完成后，下一轮同步就改用 attempt 1，1.2 秒创建成功，Pod 已经恢复。上游维护者也认为这种冲突是慢调用之后的预期行为。"
+    },
+    {
+      "correct": true,
+      "label": "首次创建超时后仍在执行，重试撞名",
+      "reason": "第一次请求在 kubelet 一侧超时了，在 containerd 里却还在跑，2 分 37 秒后建出了容器 3f7a…。第二次请求发出时，kubelet 还看不到这个容器，沿用 attempt 0，撞上了被保留的名字。容器可见以后，第三次请求改用 attempt 1 成功。"
+    },
+    {
+      "correct": false,
+      "label": "containerd 元数据损坏",
+      "reason": "名字被占了却说不清被谁占，听着像元数据坏了。可保留名字的 3f7a… 在容器列表里有对应实例，containerd 的返回记录也指向这个 ID。首次创建当时还没完成，这样一想时序就通了，第三次创建随后也成功了。"
+    }
+  ],
+  "id": "cri-timeout",
+  "impact": "report-api 只剩 1 个副本对外，导出接口 P95 从约 0.9 秒涨到约 3.8 秒，还没有请求失败。",
+  "lab": {
+    "cleanup": "只读查询，无需清理。",
+    "commands": [
+      "crictl ps -a -o json | jq -r '.containers[] | \"\\(.metadata.name) attempt=\\(.metadata.attempt) state=\\(.state)\"' | head -n 5",
+      "NODE=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}'); kubectl get --raw \"/api/v1/nodes/$NODE/proxy/configz\" | jq -r .kubeletconfig.runtimeRequestTimeout",
+      "NODE=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}'); kubectl get --raw \"/api/v1/nodes/$NODE/proxy/metrics\" | grep -E '^kubelet_runtime_operations_(duration_seconds_count|errors_total)\\{operation_type=\"create_container\"'",
+      "journalctl -u containerd --since '-30min' --no-pager | grep -E 'CreateContainer within sandbox' | tail -n 4"
+    ],
+    "expect": "每个容器实例都带 attempt，容器重启一次，attempt 加一。configz 里的 runtimeRequestTimeout 通常是 2m0s。指标里能看到 CreateContainer 的调用总数和错误数。metrics 和 configz 查的是第一个节点，crictl 和 journalctl 在登录的节点上执行，两者要选同一个节点。containerd 日志里每次创建都有一条请求记录和一条带容器 ID 的返回记录，两者的时间差就是创建耗时。本节点没有慢调用时看不到本案的冲突，这是预期结果。",
+    "requires": "需要任意测试集群里的一个节点，有 kubectl 读权限，以及节点上 crictl、journalctl 的只读访问（通常要 root）。动手前先跑 kubectl config current-context，看清楚目标。全部是只读查询，不在实际服务中制造慢调用，也不删除或重启任何容器和服务。"
+  },
+  "level": "挑战",
+  "minutes": 35,
+  "nodes": [
+    "kubelet SyncPod",
+    "CRI 客户端（2 分钟时限）",
+    "containerd CRI 服务",
+    "容器名保留表",
+    "容器与 Task"
+  ],
+  "opening": "10:01 node-c 维护，report-api 有个副本挪到了 node-d，10:04:11 报创建超时，过了 12 秒又说容器名被占了。现在只剩一个副本在扛，导出接口 P95 从 0.9 秒涨到 3.8 秒上下，请求倒还没失败；群里已经有人提议重启运行时、或者直接删容器，还没人动手。",
+  "order": 17,
+  "probes": [
+    {
+      "after": "NAME                         READY   STATUS    RESTARTS   AGE    IP              NODE     NOMINATED NODE   READINESS GATES\nreport-api-6f7d9c8b5-x4k2m   1/1     Running   1          4m42s  198.51.100.212  node-d   <none>           <none>",
+      "before": "NAME                         READY   STATUS                 RESTARTS   AGE    IP              NODE     NOMINATED NODE   READINESS GATES\nreport-api-6f7d9c8b5-x4k2m   0/1     CreateContainerError   0          3m7s   198.51.100.212  node-d   <none>           <none>",
+      "command": "kubectl get pod report-api-6f7d9c8b5-x4k2m -n report -o wide",
+      "focus": 0,
+      "id": "pod",
+      "interpret": "分开读 STATUS、READY、IP 和 RESTARTS。CreateContainerError 说的是业务容器卡在创建这一步；有 IP 只说明 API 记下了地址。",
+      "label": "查看新副本的状态"
+    },
+    {
+      "after": "Events:\n  Type     Reason     Age                 From               Message\n  ----     ------     ----                ----               -------\n  Normal   Scheduled  4m42s               default-scheduler  Successfully assigned report/report-api-6f7d9c8b5-x4k2m to node-d\n  Normal   Pulled     69s (x3 over 4m29s) kubelet, node-d    Container image \"registry.example/atlas/report-api:2.3.1\" already present on machine\n  Warning  Failed     2m29s               kubelet, node-d    Error: context deadline exceeded\n  Warning  Failed     2m17s               kubelet, node-d    Error: failed to reserve container name \"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\": name \"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\" is reserved for \"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\"\n  Normal   Created    68s                 kubelet, node-d    Created container report-api\n  Normal   Started    67s                 kubelet, node-d    Started container report-api",
+      "before": "Events:\n  Type     Reason     Age                 From               Message\n  ----     ------     ----                ----               -------\n  Normal   Scheduled  3m7s                default-scheduler  Successfully assigned report/report-api-6f7d9c8b5-x4k2m to node-d\n  Normal   Pulled     42s (x2 over 2m54s) kubelet, node-d    Container image \"registry.example/atlas/report-api:2.3.1\" already present on machine\n  Warning  Failed     54s                 kubelet, node-d    Error: context deadline exceeded\n  Warning  Failed     42s                 kubelet, node-d    Error: failed to reserve container name \"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\": name \"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\" is reserved for \"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\"",
+      "command": "kubectl describe pod report-api-6f7d9c8b5-x4k2m -n report | sed -n '/^Events:/,$p'",
+      "focus": 1,
+      "id": "events",
+      "interpret": "按 Age 把超时和名字保留两条记录排出先后，记下名字末尾的编号和容器 ID。Age 是相对这次查询的时间，换成钟点得记下查询时刻。",
+      "label": "查看新副本的事件"
+    },
+    {
+      "after": "Dec 15 10:02:11 node-d containerd[1187]: time=\"2026-12-15T10:02:11.402871233+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for container &ContainerMetadata{Name:report-api,Attempt:0,}\"\nDec 15 10:04:23 node-d containerd[1187]: time=\"2026-12-15T10:04:23.511046982+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for container &ContainerMetadata{Name:report-api,Attempt:0,}\"\nDec 15 10:04:23 node-d containerd[1187]: time=\"2026-12-15T10:04:23.512338417+08:00\" level=error msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for &ContainerMetadata{Name:report-api,Attempt:0,} failed\" error=\"failed to reserve container name \\\"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\\\": name \\\"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\\\" is reserved for \\\"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\\\"\"\nDec 15 10:04:48 node-d containerd[1187]: time=\"2026-12-15T10:04:48.773519604+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for &ContainerMetadata{Name:report-api,Attempt:0,} returns container id \\\"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\\\"\"\nDec 15 10:05:31 node-d containerd[1187]: time=\"2026-12-15T10:05:31.624907315+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for container &ContainerMetadata{Name:report-api,Attempt:1,}\"\nDec 15 10:05:32 node-d containerd[1187]: time=\"2026-12-15T10:05:32.841266093+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for &ContainerMetadata{Name:report-api,Attempt:1,} returns container id \\\"8c2e5f91a3d7b40e6c18f2a9d5b3e7c04f6a1d8e3b9c2f57a0d4e6b8c1f3a925\\\"\"\nDec 15 10:05:32 node-d containerd[1187]: time=\"2026-12-15T10:05:32.903174452+08:00\" level=info msg=\"StartContainer for \\\"8c2e5f91a3d7b40e6c18f2a9d5b3e7c04f6a1d8e3b9c2f57a0d4e6b8c1f3a925\\\"\"\nDec 15 10:05:33 node-d containerd[1187]: time=\"2026-12-15T10:05:33.271589630+08:00\" level=info msg=\"StartContainer for \\\"8c2e5f91a3d7b40e6c18f2a9d5b3e7c04f6a1d8e3b9c2f57a0d4e6b8c1f3a925\\\" returns successfully\"",
+      "before": "Dec 15 10:02:11 node-d containerd[1187]: time=\"2026-12-15T10:02:11.402871233+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for container &ContainerMetadata{Name:report-api,Attempt:0,}\"\nDec 15 10:04:23 node-d containerd[1187]: time=\"2026-12-15T10:04:23.511046982+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for container &ContainerMetadata{Name:report-api,Attempt:0,}\"\nDec 15 10:04:23 node-d containerd[1187]: time=\"2026-12-15T10:04:23.512338417+08:00\" level=error msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for &ContainerMetadata{Name:report-api,Attempt:0,} failed\" error=\"failed to reserve container name \\\"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\\\": name \\\"report-api_report-api-6f7d9c8b5-x4k2m_report_5b1c9e47-2a8d-4f36-b0e2-9d7c61a4f830_0\\\" is reserved for \\\"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\\\"\"\nDec 15 10:04:48 node-d containerd[1187]: time=\"2026-12-15T10:04:48.773519604+08:00\" level=info msg=\"CreateContainer within sandbox \\\"a91d4c7e2f6b30d58e4a1c97b2f60e3d8a5c4b19e7f2d06a3c8b5e1f4d9a7c20\\\" for &ContainerMetadata{Name:report-api,Attempt:0,} returns container id \\\"3f7a8e2c91d4b6057e3a9c1f2d8b4e60a7c35f9e1b2d4c86f0a3e7d5c9b1f428\\\"\"",
+      "command": "journalctl -u containerd --since '10:02' --until '10:06' --no-pager | grep -E 'CreateContainer within sandbox|StartContainer'",
+      "focus": 2,
+      "id": "containerd-log",
+      "interpret": "按 sandbox、Name、Attempt 把请求记录和带容器 ID 的返回记录配起来，用时间戳算每次花了多久。同一个 Attempt 可能被好几次请求用到，光按它配对会配错。",
+      "label": "在 node-d 上查看 containerd 对这几次请求的记录"
+    },
+    {
+      "after": "CONTAINER           IMAGE               CREATED              STATE               NAME                ATTEMPT             POD ID\n8c2e5f91a3d7b       7e3a9c1f2d8b4       About a minute ago   Running             report-api          1                   a91d4c7e2f6b\n3f7a8e2c91d4b       7e3a9c1f2d8b4       About a minute ago   Created             report-api          0                   a91d4c7e2f6b",
+      "before": "CONTAINER           IMAGE               CREATED             STATE               NAME                ATTEMPT             POD ID\n3f7a8e2c91d4b       7e3a9c1f2d8b4       17 seconds ago      Created             report-api          0                   a91d4c7e2f6b",
+      "command": "crictl ps -a --name report-api",
+      "focus": 4,
+      "id": "crictl",
+      "interpret": "看 CONTAINER 前缀、ATTEMPT、STATE 和 CREATED。Created 是建好了还没启动；列表有几行，不等于进程跑过几次。",
+      "label": "在 node-d 上列出这个容器的所有实例"
+    },
+    {
+      "after": "kubelet_runtime_operations_duration_seconds_bucket{operation_type=\"create_container\",le=\"10\"} 414\nkubelet_runtime_operations_duration_seconds_bucket{operation_type=\"create_container\",le=\"+Inf\"} 415\nkubelet_runtime_operations_duration_seconds_count{operation_type=\"create_container\"} 415\nkubelet_runtime_operations_errors_total{operation_type=\"create_container\"} 2",
+      "before": "kubelet_runtime_operations_duration_seconds_bucket{operation_type=\"create_container\",le=\"10\"} 413\nkubelet_runtime_operations_duration_seconds_bucket{operation_type=\"create_container\",le=\"+Inf\"} 414\nkubelet_runtime_operations_duration_seconds_count{operation_type=\"create_container\"} 414\nkubelet_runtime_operations_errors_total{operation_type=\"create_container\"} 2",
+      "command": "kubectl get --raw /api/v1/nodes/node-d/proxy/metrics | grep -E '^kubelet_runtime_operations_(duration_seconds_(bucket|count)|errors_total)\\{operation_type=\"create_container\"' | grep -E 'le=\"10\"|le=\"\\+Inf\"|_count|errors'",
+      "focus": 1,
+      "id": "latency",
+      "interpret": "le=\"10\" 是不超过 10 秒的累计次数，count 是累计总次数，两者相减就是超过 10 秒的次数；errors_total 是累计错误数。前后两次读数，比的是增量。",
+      "label": "查看 node-d 上 CreateContainer 的耗时分布与错误数"
+    },
+    {
+      "after": "NAMESPACE     NAME                          READY   STATUS    RESTARTS   AGE\nkube-system   kube-proxy-9vq2d              1/1     Running   0          41d\nmonitoring    node-exporter-6kz8w           1/1     Running   0          41d\nreport        report-api-6f7d9c8b5-x4k2m    1/1     Running   1          4m42s\nshop          cart-6f8b9c7d5-2nq7l          1/1     Running   0          5d\nshop          inventory-5d9c7b6f4-7hv3p     1/1     Running   0          5d",
+      "before": "NAMESPACE     NAME                          READY   STATUS                 RESTARTS   AGE\nkube-system   kube-proxy-9vq2d              1/1     Running                0          41d\nmonitoring    node-exporter-6kz8w           1/1     Running                0          41d\nreport        report-api-6f7d9c8b5-x4k2m    0/1     CreateContainerError   0          3m7s\nshop          cart-6f8b9c7d5-2nq7l          1/1     Running                0          5d\nshop          inventory-5d9c7b6f4-7hv3p     1/1     Running                0          5d",
+      "command": "kubectl get pods -A --field-selector spec.nodeName=node-d",
+      "focus": 4,
+      "id": "node-pods",
+      "interpret": "看其他 Pod 的 STATUS、RESTARTS 和 AGE。它们早就在跑了，此刻新建容器顺不顺，从这里看不出来。",
+      "label": "查看 node-d 上其他 Pod"
+    },
+    {
+      "after": "Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\nnvme0n1          2.80   39.20     44.80    861.60     0.00    16.80   0.00  30.00    0.38    0.91   0.04    16.00    21.98   0.21   0.92",
+      "before": "Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\nnvme0n1          3.20   41.60     51.20    912.80     0.00    18.40   0.00  30.67    0.41    0.88   0.04    16.00    21.94   0.22   0.98",
+      "command": "iostat -dx nvme0n1 5 2 | tail -n 3",
+      "focus": 4,
+      "id": "iostat",
+      "interpret": "r_await、w_await 是读写平均等待，单位毫秒，aqu-sz 是队列长度，%util 是忙碌比例。这是现在的短时采样，回答不了 10:02 那会儿磁盘怎么样。",
+      "label": "在 node-d 上查看当前磁盘状态"
+    },
+    {
+      "after": "0.917",
+      "before": "3.812",
+      "command": "curl -s https://prometheus.ops.example/api/v1/query --data-urlencode 'query=histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{service=\"report-api\",route=\"/api/export\"}[5m])))' | jq -r '.data.result[0].value[1]'",
+      "focus": 0,
+      "id": "business",
+      "interpret": "这是最近 5 分钟导出请求的 P95，单位秒。相邻窗口会重叠，前后比时留意请求量。",
+      "label": "查询导出接口的 P95 延迟"
+    }
+  ],
+  "related": [
+    "cri-sandbox",
+    "shim-task",
+    "kubelet-sync",
+    "pull-fail"
+  ],
+  "required": [
+    "events",
+    "containerd-log",
+    "crictl"
+  ],
+  "revision": 1,
+  "scene": "runtime",
+  "source": {
+    "factDate": "2020-08-18（issue 创建）至 2021-02-14（issue 关闭）",
+    "kind": "公开复盘",
+    "links": [
+      {
+        "title": "kubernetes/kubernetes#94085",
+        "url": "https://github.com/kubernetes/kubernetes/issues/94085"
+      },
+      {
+        "title": "containerd CRI：container_create.go（名字保留）",
+        "url": "https://github.com/containerd/containerd/blob/99cb62f23302c06e993fbacb4c707803d2ca784f/pkg/cri/server/container_create.go#L50"
+      },
+      {
+        "title": "Kubernetes v1.17.8：kuberuntime_container.go（attempt 计算）",
+        "url": "https://github.com/kubernetes/kubernetes/blob/v1.17.8/pkg/kubelet/kuberuntime/kuberuntime_container.go#L113-L116"
+      },
+      {
+        "title": "Kubernetes 文档：kubelet 命令行参考（--runtime-request-timeout）",
+        "url": "https://kubernetes.io/docs/reference/command-line-tools-reference/kubelet/"
+      },
+      {
+        "title": "kubernetes/kubernetes#94085：维护者的分析总结（2021-02-14）",
+        "url": "https://github.com/kubernetes/kubernetes/issues/94085#issuecomment-778738166"
+      }
+    ],
+    "note": "来源事实：kubernetes/kubernetes#94085 报告了 CreateContainer 先返回 DeadlineExceeded、随后出现 failed to reserve container name 的现象。维护者的分析是：重试时上一次操作的状态还不可见，kubelet 沿用 attempt 0 而冲突，上一次操作完成后，下一次重试使用 attempt 1，在时限内即可成功。维护者在 dockershim 与 containerd 中加入人为延迟复现了冲突，认为这不是缺陷，同时表示无法解释报告中 Pod 长时间卡住的情况。报告者提到 containerd 的延迟问题另行处理，慢调用的根因没有在 issue 中披露。\n\n教学模拟：本案的服务、节点、时间线、容器 ID、日志与指标，都是按上述时序构造的演练输出，不是实测样本，也不是原始报告的现场数据。R1、R2、R3 是本案对三次 CreateContainer 的编号，日志对应关系按给定时序组织。2 分钟只用于本案的 CreateContainer，不代表所有 CRI 操作。节点累计指标用于练习读桶与比较增量，不能单独证明具体哪次请求出错或变慢。Pod、sandbox、容器与 task 之间对应关系的只读实测，见课程仓库 labs/kubernetes/lab.py（观察项 k8s-cri-task-cgroup），它不涉及超时与同名冲突。\n\n实验命令未经课程作者在主机或集群上执行，属于未实测步骤，预期结果按官方文档与机制推演，实际输出以读者环境为准。",
+    "testedEnvironment": "Kubernetes 1.17.8、AWS、Ubuntu 18.04.5、内核 4.15.0-1079-aws、containerd（版本未披露）；演练输出为教学时序模拟"
+  },
+  "summary": "node-d 上新建的 report-api 副本 10:04:11 报创建超时，过了 12 秒又报容器名已被保留。",
+  "symptom": "10:01 node-c 维护，report-api 的一个副本被重建到 node-d。10:04:11 新副本报 context deadline exceeded，10:04:23 又报 failed to reserve container name，状态是 CreateContainerError。node-d 上其他 Pod 运行正常。10:05 值班接到告警，有人提议重启运行时，或者干脆删掉那个容器。",
+  "tags": [
+    "CreateContainerError",
+    "CRI",
+    "DeadlineExceeded",
+    "context deadline exceeded",
+    "failed to reserve container name",
+    "attempt",
+    "runtime-request-timeout",
+    "containerd"
+  ],
+  "title": "刚报完创建超时，容器名又说被占了",
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "control",
+        "label": "按观察到的状态计算 attempt",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "control",
+        "label": "CreateContainer（R1 attempt 0）",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "control",
+        "label": "保留名字 …_0",
+        "to": 3
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "2 分钟到期：DeadlineExceeded",
+        "to": 0
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "R1 在超时后继续完成：容器 3f7a 已创建",
+        "to": 4
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "R2 attempt 0：名字已被 3f7a 保留",
+        "to": 2
+      }
+    ],
+    "zones": [
+      {
+        "label": "kubelet",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "containerd",
+        "nodes": [
+          2,
+          3,
+          4
+        ]
+      }
+    ]
+  },
+  "verify": [
+    "pod",
+    "latency",
+    "business"
+  ],
+  "wrap": "第一次 CreateContainer 在 kubelet 这边 2 分钟就超时了，可 containerd 没停，10:04:48 才把容器 3f7a… 建出来，前后 2 分 37 秒。这期间 kubelet 还看不到这个容器，10:04:23 的重试照旧用 attempt 0，名字早被 3f7a… 占着，于是报 failed to reserve container name。等它可见了，第三次请求改用 attempt 1，1.2 秒建好，Pod 自己恢复，P95 回到 0.9 秒左右。第一次为什么那么慢，现有的日志和磁盘样本都答不上来，这一条还挂着。"
+}

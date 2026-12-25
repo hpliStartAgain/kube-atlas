@@ -1,0 +1,215 @@
+{
+  "deep": [
+    {
+      "body": "Linux v5.14 里，veth_xmit 拿到对端的 net_device，把报文交给它的接收路径。对端不存在或者不可用，报文就可能被丢掉。\n\nifindex 只在所属的 netns 里有意义，接口挪了空间，名字和编号都可能变。读 ip -d link 里的 peer 提示、iflink 或者 ethtool 的 peer_ifindex 时，都要带上它在哪个空间，别拿一个编号在整台机器上找唯一的接口。veth 的配对查清了，路由、邻居解析和应用监听还是要分别看。",
+      "title": "发送端怎么交给另一头"
+    },
+    {
+      "body": "TX 是这个接口发出去的，RX 是这个接口收进来的，请求和回包要分别顺着方向看。一端 TX 涨了、目标没响应，可能卡在对端接收、网桥转发、目标协议栈，或者回程。\n\n第一次请求可能带出 ARP，后台流量和 offload 也会影响统计。本次四个端点的 2/2 只是这个采样窗口里的合计，不是 veth 固定的收发倍率。再结合状态、桥成员、路由，和「只改一个变量再恢复」的对照，才能验证你对故障范围的判断。",
+      "title": "发送有增量，回复怎么没来"
+    }
+  ],
+  "group": "runtime",
+  "id": "veth-pair",
+  "lab": {
+    "cleanup": "由固定脚本停掉子进程、退出自己的 netns。结束后看 hostLinksEqual=true、hostOwnedMounts=0、cgroupAbsent=true、workAbsent=true。检查不过就留着回执，按本次的随机身份查残留，不删宿主接口。",
+    "commands": [
+      "python3 linux-lab.py",
+      "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o lab-init lab-init.go",
+      "sudo python3 linux-lab.py --run --consent disposable-linux --binary ./lab-init"
+    ],
+    "expect": "脚本用同一条单次限时 ping，依次查正常、关掉 host-b、恢复 host-b 三种状态，样本结果是成功、失败、成功。正常样本里四个端点都有 RX/TX 增量，每次包数和用时不要求一样。",
+    "requires": "在可以丢的 Linux 上，用 root 跑公开的 Linux 实验包。先读固定脚本，看 iproute2、ping、unshare/nsenter 和 cgroup v2 都可用。接口只由脚本在外层私有 netns 和子空间里建，课里的变量只是回放的记号。别在宿主默认 netns 里手工建桥或执行 down。身份、权限或依赖不对就停。"
+  },
+  "minutes": 25,
+  "nodes": [
+    "peer-a",
+    "host-a",
+    "br-lab",
+    "host-b",
+    "peer-b"
+  ],
+  "order": 6,
+  "question": "peer-a 发出的帧，第一个收到它的是哪个接口？把接口设成 UP，又只能说明到哪一步？",
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "桥成员、端口状态和二层过滤",
+      "左端掩码、路由和默认网关",
+      "右端地址、邻居和返回路由",
+      "目标监听、权限和应用日志"
+    ],
+    "prompt": "peer-a 的发送量和 host-a 的接收量都涨了，host-b 却没有发送增量。接着查哪儿最直接？",
+    "reason": "左边那对 veth 已经交付成功了，右侧桥端口却没往外发，问题就在两者之间的桥转发上。\n\nhost-a 已经收到帧，说明左端路由那一侧走通了。右端和回程要等 host-b 发出去了还没回复时再查。应用监听得结合请求用的具体协议去判断，现在还轮不到。"
+  },
+  "related": [
+    "bridge-fdb",
+    "cni-ipam",
+    "route-nat"
+  ],
+  "revision": 1,
+  "scene": "network",
+  "source": {
+    "factDate": "2026-12-15",
+    "kind": "现场实测",
+    "links": [
+      {
+        "title": "torvalds/linux v5.14: drivers/net/veth.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/drivers/net/veth.c"
+      },
+      {
+        "title": "torvalds/linux v5.14: net/bridge/br_input.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/net/bridge/br_input.c"
+      },
+      {
+        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-route.8.in",
+        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
+      }
+    ],
+    "note": "拓扑、路由、四端点计数差值及端口故障恢复采自 2026-12-15 的公开 Linux 实测，使用 Linux 5.14、iproute2 6.11.0，其余环境版本见下方记录。脚本在外层私有 netns 中运行，192.0.2.0/24 仅用于隔离实验。peer 交付按 Linux v5.14 源码解释，没有逐包抓包，也没有覆盖跨节点通信或 CNI。",
+    "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
+  },
+  "steps": [
+    {
+      "command": "# 回放固定脚本：以下命令在外层私有 netns\nip link add host-a type veth peer name peer-a\nip link set peer-a netns \"$LEFT_PID\"\nip link set host-a master br-lab",
+      "evidence": "Linux 实测的接口与桥成员关系，链路均建在外层私有 netns 及其子空间。",
+      "explain": "peer-a 挪进左边的 netns 以后，和它配对的 host-a 还留在外层。veth 总是成对出现，挪走一头，另一头不会跟着走。br-lab 把 host-a 和 host-b 接在一起，两对 veth 就连成了一条更长的路，peer-a、host-a、br-lab、host-b、peer-b。\n\n名字里的 host 不是说它在宿主默认网络里。本实验的 host-a、host-b 都在外层的私有 netns 中。",
+      "focus": 0,
+      "output": "实测拓扑节选：peer-a（左）→ host-a（外层）→ br-lab → host-b（外层）→ peer-b（右）。",
+      "title": "接口各在哪个空间",
+      "why": "先弄清每个接口在哪个 netns、接在哪个桥上，再按实际归属去读这串名字。"
+    },
+    {
+      "command": "nsenter --target \"$LEFT_PID\" --net -- ip -j route get 192.0.2.2\n# 同时检查两端地址和链路状态",
+      "evidence": "Linux 实测的 route get 投影，保留出接口、网关字段与桥成员。",
+      "explain": "出接口是 peer-a，没有 gateway。左端 192.0.2.1/24 和右端 192.0.2.2/24 在同一个前缀里，所以左端会直接去解析目标的邻居，不经过网关。\n\n地址配上了还不够，链路得打开，对端、桥端口和桥本身的状态，都会影响能不能通。",
+      "focus": 1,
+      "output": "实测投影：dev=peer-a；gateway absent；bridgePorts=[host-a,host-b]。",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "看 peer-b 的 RX",
+          "看 host-b 的 RX",
+          "看 br-lab 的本地 RX",
+          "看 host-a 的 RX"
+        ],
+        "prompt": "左端 peer-a 的 TX 涨了。在和它配对的那条 veth 上，先看哪个接口的 RX？",
+        "reason": "peer-a 的另一头是 host-a，帧先进 host-a 的接收路径。\n\n直接看 peer-b，是把中间的桥跳过去了，帧能不能从桥走到 host-b、再到 peer-b，还得看后面的转发条件。br-lab 的本地 RX 也是个陷阱，转发过去的帧不一定都进了本机协议栈，它代表不了。"
+      },
+      "title": "从左端查这次请求的路由",
+      "why": "拿目标地址查一次，看出接口和网关字段，就知道请求先交给谁。"
+    },
+    {
+      "command": "nsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2\n# 各 netns 读取 ip -j -s link show，比较前后差值",
+      "evidence": "Linux 实测的同窗口四端点计数差值，未进行逐包抓包。",
+      "explain": "1 发 1 收，四个端点 peer-a、host-a、host-b、peer-b 都是 ΔRX=2、ΔTX=2。请求从 peer-a 到 host-a，再从 host-b 到 peer-b，应答原路返回。\n\n每个都是 2，是因为里面还有 ARP 这类流量，不是每个 ICMP 包被算了两遍，也不能拿它去还原逐包的先后。计数要和接口配对、路由一起读。",
+      "focus": 4,
+      "note": "这次没有逐包抓包。",
+      "output": "实测节选：1 发 1 收；peer-a、host-a、host-b、peer-b 的 ΔRX=2、ΔTX=2。",
+      "title": "请求前后的计数，并排看",
+      "why": "在同一个请求窗口里比差值，看哪些接口真有收发。"
+    },
+    {
+      "command": "# 仅在固定脚本的外层私有 netns\nip link set host-b down\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
+      "evidence": "Linux 实测的端口状态读回与单次限时 ping，关闭的仅为自有 host-b。",
+      "explain": "host-b 关掉以后，同样的请求变成 1 发 0 收，端口状态读回来是 faultPortUp=false。\n\n一次 ping 丢了，本来定位不了原因。这里能下判断，是因为端口状态也读回来了，后面又只恢复这一个变量再测了一次。右侧端口可用，是这条路的必要条件之一。",
+      "focus": 3,
+      "output": "实测节选：faultPortUp=false；ping rc=1，1 发 0 收。",
+      "title": "只关掉右侧的桥端口",
+      "why": "地址和请求都不动，只改 host-b 的状态，看这条路会怎样。"
+    },
+    {
+      "command": "ip link set host-b up\nnsenter --target \"$LEFT_PID\" --net -- ping -n -c 1 -W 1 192.0.2.2",
+      "evidence": "Linux 实测的原端口恢复、同一请求复验与宿主链路清理核对。",
+      "explain": "ping 回到 1 发 1 收，实验退出后宿主的链路也和开始时一样。端口 UP 只是配置状态，这次 ping 成功才是能通的证据。\n\n要是打开了还不通，接着查桥成员、转发状态、邻居和过滤，反复执行 up 没用。CNI 经常会建类似的 veth 附件，但本实验没有验证任何具体的 CNI 插件或集群。",
+      "focus": 3,
+      "output": "实测节选：ping rc=0，1 发 1 收；退出实验后 hostLinksEqual=true。",
+      "title": "打开原端口，再发同样的请求",
+      "why": "端口恢复以后，还是用原来那个通信动作去验，配置读数代替不了请求结果。"
+    }
+  ],
+  "summary": "两端 netns 之间隔着一个网桥，发一次请求，对着接口归属、路由和四个端点的计数一段段看。",
+  "tags": [
+    "veth",
+    "netns",
+    "RX",
+    "TX",
+    "路由",
+    "link state"
+  ],
+  "title": "左边发出去了，右边没收到，帧卡在了哪一段？",
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "veth 发送",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "入桥",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "出桥",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "forward",
+        "label": "peer 接收",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "回包发送",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "回包入桥",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "return",
+        "label": "回包出桥",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "回包接收",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "左 netns",
+        "nodes": [
+          0
+        ]
+      },
+      {
+        "label": "外层 netns",
+        "nodes": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "label": "右 netns",
+        "nodes": [
+          4
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,297 @@
+{
+  "contrast": {
+    "axes": [
+      {
+        "choices": [
+          "IPv4",
+          "IPv6"
+        ],
+        "label": "外层地址族"
+      },
+      {
+        "choices": [
+          "1500",
+          "1400"
+        ],
+        "label": "路径 IP MTU"
+      }
+    ],
+    "cells": [
+      {
+        "check": "地址族、路径瓶颈和封装头一项项对，再分清内层 IP 包长和应用负载。",
+        "signal": "内层 IP 能用 1450 字节",
+        "why": "从 1500 里扣掉外层 IPv4 头 20、UDP 头 8、VXLAN 头 8 和内层以太网头 14，剩 1450。底层 IP MTU 本来就不算外层以太网头。"
+      },
+      {
+        "check": "比较到同一个 VTEP 的路径 IP MTU 和本地接口上限，再看尺寸边界的证据。",
+        "signal": "内层 IP 能用 1350 字节",
+        "why": "IPv4 封装还是占 50 字节，可这回路径瓶颈降到了 1400。起点接口就算设成 1500，中间的限制也消不掉。"
+      },
+      {
+        "check": "读实际的外层 IPv6 头，看有没有扩展头，别拿内层地址族去猜外层。",
+        "signal": "内层 IP 能用 1430 字节",
+        "why": "IPv6 基本头占 40 字节，比这个模型里的 IPv4 多 20，总开销 70，从 1500 里扣完剩 1430。"
+      },
+      {
+        "check": "路径 MTU 和外层头部一起看，主机上的大 skb 单独证明不了线上的包长。",
+        "signal": "内层 IP 能用 1330 字节",
+        "why": "外层是 IPv6，路径 IP MTU 又是 1400，扣掉 70 剩 1330。再多加封装，还得接着减。"
+      }
+    ],
+    "cues": [
+      "应用这次发了多少负载",
+      "外层实际用的哪种地址族",
+      "封装加了哪些头",
+      "哪一段路径卡住了包长",
+      "抓到的尺寸受没受卸载影响",
+      "解封装后剩多大的包"
+    ],
+    "fixed": "用标准 VXLAN，外层 IP 没有选项或扩展头，内层没有 VLAN 和额外封装。路径 IP MTU 已经核实。这里只算预算，不据此判断请求能不能成功。",
+    "plot": {
+      "scale": 1500,
+      "series": [
+        {
+          "label": "路径 MTU",
+          "values": [
+            1500,
+            1400,
+            1500,
+            1400
+          ]
+        },
+        {
+          "label": "内层 IP 上限",
+          "values": [
+            1450,
+            1350,
+            1430,
+            1330
+          ]
+        }
+      ],
+      "unit": "字节"
+    },
+    "question": "外层地址族或者路径 MTU 变了，包长预算怎么变？"
+  },
+  "deep": [
+    {
+      "body": "VNI 用来区分不同的 VXLAN 覆盖网络。内层 MAC 对应哪个远端 VTEP，可以靠学习，也可以靠静态或控制器配置。外层目的指向远端节点，内层目的还是指向工作负载，所以两层的路由、邻居和过滤要分开看。\n\nLinux v5.14 的 vxlan 驱动按外层地址族算 headroom，在发送路径上处理 PMTU 和 DF。图里从封装到解封装画的是正向的数据路径，回包还需要一条独立的反向映射和可用的底层路径。",
+      "title": "内层和外层，各自怎么找到对端"
+    },
+    {
+      "body": "接口 MTU 是本机的上限，PMTU 是到目标这一路上最窄的地方。按起点接口算好了包长，更小的中间链路照样可能装不下；底层路由一变，瓶颈也可能换地方。本课是在指定了外层 IPv4、DF 和过滤条件之后才得到这组超时结果的，别把所有「小包通、大包不通」都归到同一个根因上。\n\nTCP MSS 只能约束一部分 TCP 分段，管不了 UDP 这些流量。关 offload、改 MTU、放开 ICMP，影响范围都得先想清楚，先用只读观察定位，再安排实验或配置变更。",
+      "title": "接口 MTU 和路径瓶颈，分开查"
+    }
+  ],
+  "group": "runtime",
+  "id": "vxlan-mtu",
+  "lab": {
+    "cleanup": "离线计算和只读查询不建资源。另外搭隧道实验时，由独占资源的创建脚本回收自己的接口和命名空间，不清理已有的 CNI 隧道，也不改全局网络参数。",
+    "commands": [
+      "python3 - <<'PY'\nfor path,ip_header in [(1500,20),(1500,40),(1400,20)]:\n inner=path-ip_header-8-8-14\n print('path',path,'outer IP header',ip_header,'inner IP',inner,'IPv4 ping payload',inner-28)\nPY",
+      "# 在自有隔离环境只读对照：ip -d link show vxlan0；ip route get \"$REMOTE_VTEP\"。"
+    ],
+    "expect": "离线程序依次算出内层 IP 1450、1430、1350。对照应用负载、内层 IP、外层 IP 三种大小，说清各自包含哪些头。真能不能通，还要另外拿路径证据。",
+    "requires": "本课只做尺寸计算和路径推演，离线算就能完成对照。已有的实验没建 VXLAN，也没测 PMTU。网络命令只用在另外获准的隔离双节点或虚拟拓扑里，执行前看清内外地址族、DF、端口和路径。别改实际节点的 MTU 或 offload。"
+  },
+  "minutes": 29,
+  "nodes": [
+    "Pod A",
+    "VTEP A",
+    "入口",
+    "出口",
+    "VTEP B",
+    "Pod B"
+  ],
+  "order": 10,
+  "question": "ping 一切正常，接口的 MTU 也按封装开销调过了，大一点的响应还是会卡住。这 50 字节该从哪个数里扣？",
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "内层 IP=1322，外层 IP=1372",
+      "内层 IP=1350，外层 IP=1400",
+      "内层 IP=1364，外层 IP=1414",
+      "内层 IP=1350，外层 IP=1386"
+    ],
+    "prompt": "路径 IP MTU 已经确认是 1400，只有标准的 IPv4 VXLAN 封装。内层 IPv4 ping 用 1322 字节负载，下面哪组包长算对了？",
+    "reason": "ping -s 给的是负载，要加 ICMP 头 8 字节和内层 IPv4 头 20 字节，内层 IP 是 1350；再加 50 字节封装，外层 IP 是 1400。\n\n三个错项各错在一处。1322/1372 把 -s 当成了内层包长，漏了内层头。1364/1414 把内层以太网头算进了内层 IP。1350/1386 内层对了，封装里却漏了内层以太网头那 14 字节。"
+  },
+  "related": [
+    "veth-pair",
+    "route-nat",
+    "network-policy",
+    "service-path"
+  ],
+  "revision": 1,
+  "scene": "network",
+  "source": {
+    "kind": "教学推演",
+    "links": [
+      {
+        "title": "torvalds/linux v5.14: Documentation/networking/vxlan.rst",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/Documentation/networking/vxlan.rst"
+      },
+      {
+        "title": "torvalds/linux v5.14: drivers/net/vxlan.c",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/drivers/net/vxlan.c"
+      },
+      {
+        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-route.8.in",
+        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
+      }
+    ],
+    "note": "地址、VNI、MTU、DF、过滤条件及包长结果均是教学设定，机制依据 Linux v5.14 的 VXLAN 文档和驱动解释。已有同节点 veth/bridge 实测没有覆盖跨节点通信或 VXLAN。"
+  },
+  "steps": [
+    {
+      "command": "ip -d link show vxlan0\nip route get 198.51.100.20\nbridge fdb show dev vxlan0",
+      "explain": "VNI=42，dstport=4789，vxlan0 的 MTU 是 1450，本地底层接口是 1500，远端 VTEP 是 198.51.100.20。内层流量是 192.0.2.10 到 192.0.2.20。\n\nVTEP 就是隧道两头的端点。发送端把内层以太帧装进 UDP，外层 IP 在底层网络里选路，到了远端再拆开。内层目的对应哪个远端 VTEP，可以由 FDB 或者控制器提供。",
+      "focus": 1,
+      "note": "输出是教学推演。Linux 历史上的默认端口可能不一样，实际端口读当前配置，别因为叫 VXLAN 就写死。",
+      "output": "教学推演：VNI=42，dstport=4789，vxlan0 MTU=1450；本地底层接口 MTU=1500；远端 VTEP=198.51.100.20。内层流量为 192.0.2.10→192.0.2.20。",
+      "title": "先认出内层目的和远端 VTEP",
+      "why": "先把工作负载地址、隧道端点、底层出路径分开记，后面每次算包长才能对准同一层。"
+    },
+    {
+      "command": "python3 - <<'PY'\nunderlay=1500\nouter_ipv4=20; udp=8; vxlan=8; inner_eth=14\nprint(underlay-(outer_ipv4+udp+vxlan+inner_eth))\nPY",
+      "explain": "底层 IP MTU 本来就不含外层以太网头。从 1500 里扣掉外层 IP、UDP、VXLAN 和内层以太网头，一共 50 字节，内层 IP 还剩 1450。\n\n外层换成 IPv6 基本头，还要多占 20 字节；加了 VLAN、加密或者再套一层隧道，预算也会变。这个数别直接当成所有 CNI 的固定 MTU。",
+      "focus": 2,
+      "note": "计算假设外层 IPv4 没有选项、内层没有 VLAN、也没有额外隧道。",
+      "output": "教学计算：inner IP MTU=1450。假设外层 IPv4 无选项、无内层 VLAN、无额外隧道。",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "1450 字节",
+          "1470 字节",
+          "1430 字节"
+        ],
+        "prompt": "底层 IP MTU 还是 1500，只把外层 IPv4 换成不带扩展头的 IPv6，别的不变。内层 IP 还能用多少字节？",
+        "reason": "IPv6 基本头比 IPv4 头多 20 字节，预算从 1450 降到 1430。\n\n选 1450 是忘了扣新增的头，选 1470 是把多出来的开销加回了预算，方向弄反了。还有扩展头或者别的封装的话，继续往下扣。"
+      },
+      "title": "头部一项项扣",
+      "why": "先列清底层 IP MTU 里包括哪些字节，再算这套封装还能装下多大的内层 IP 包。"
+    },
+    {
+      "command": "ping -n -c 2 -W 1 -M do -s 56 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1422 192.0.2.20",
+      "explain": "小包成功，1422 字节的负载超时了。1422 加上 ICMP 头 8 字节、内层 IPv4 头 20 字节，内层是 1450，再加 50 字节封装，外层正好 1500。\n\n起点接口装得下，沿途链路不一定装得下。本题设定中途有一段 IP MTU 只有 1400，外层置了 DF，该回来的 ICMP 反馈又被过滤掉了，发送端既不能分片，也收不到「太大了」的通知，包就无声无息地没了。",
+      "focus": 3,
+      "note": "外层 DF、分片策略和 PMTU 反馈都会改变失败的样子。允许正常分片、或者能收到反馈时，不一定是这种超时。",
+      "output": "教学推演：小包成功，1422 字节负载超时。设定：中途链路 IP MTU=1400、外层 DF 置位、必要 ICMP 反馈被过滤。",
+      "title": "大包为什么会超时，先把前提写清楚",
+      "why": "把沿途链路、DF 和 ICMP 反馈这几个条件列出来，再判断这次超时像不像 MTU 的问题。"
+    },
+    {
+      "command": "ping -n -c 2 -W 1 -M do -s 1322 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1323 192.0.2.20\n# 在隔离实验中结合底层路径 MTU、ICMP 与双向捕获核对",
+      "explain": "1322 通过，1323 失败。1322+28+50=1400，正好卡在中间那段链路的边界上，和本题的 MTU 预算对得上。\n\n可还要排除别的解释，比如按长度过滤、随机丢包、应用自己的行为。抓包位置的 GSO、GRO 这类 offload 会影响看到的包长，比接口 MTU 大的 skb 不一定是线上真出现的违规帧。一次 ping 或者一张 tcpdump 截图，定不了路径瓶颈。",
+      "focus": 2,
+      "output": "教学推演：1322 通过，1323 在给定故障条件下失败。1322+28+50=1400。",
+      "title": "把尺寸挪到边界两边试",
+      "why": "用限次数、限时的请求反复试，结合路径观察，看通过和失败是不是正好落在算出来的尺寸两侧。"
+    },
+    {
+      "command": "# 教学模型：将内层预算设为 1350（底层路径 1400−50）\n# 重做边界样本，并比较应用大响应是否完成",
+      "explain": "内层预算设成 1350（底层路径 1400 减 50），封装后外层是 1400。边界样本和原来的大响应都成功了。\n\n1350 是这组路径和封装条件算出来的，不是一个通用的修复值。真动手之前，还要弄清路径设计、隧道配置、PMTU 反馈，以及工作负载的接口是不是都一致。只改新建 Pod 的模板，已有的接口可能不变。复验要覆盖原业务的大小、方向和重传情况。",
+      "focus": 5,
+      "output": "教学推演：在相同路径假设下，内层 1350 可封装为外层 1400；边界样本和原大响应成功。",
+      "title": "同一个方向，把原来的大请求再跑一遍",
+      "why": "在对照模型里按实际路径预算来，再看边界样本和原来那个应用响应能不能走完。"
+    }
+  ],
+  "summary": "顺着 VXLAN 的内外两层路径算包长，再用尺寸边界、PMTU 反馈和请求结果去验证 MTU 这个猜测。",
+  "tags": [
+    "VXLAN",
+    "MTU",
+    "PMTU",
+    "DF",
+    "VTEP",
+    "offload"
+  ],
+  "title": "小包能通，大请求怎么就卡住了？",
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "内层以太帧",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "封装 UDP",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "外层 IP 路由",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "forward",
+        "label": "接收 UDP",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "forward",
+        "label": "解封装",
+        "to": 5
+      },
+      {
+        "from": 5,
+        "kind": "return",
+        "label": "内层回包",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "反向封装",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "反向外层路由",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "return",
+        "label": "接收回包",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "反向解封装",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "节点 A",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "底层网络",
+        "nodes": [
+          2,
+          3
+        ]
+      },
+      {
+        "label": "节点 B",
+        "nodes": [
+          4,
+          5
+        ]
+      }
+    ]
+  }
+}
