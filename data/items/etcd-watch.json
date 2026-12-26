@@ -1,173 +1,807 @@
 {
-  "deep": [
-    {
-      "body": "完整的 LIST/WATCH 从集合开始。先 LIST 拿到对象集合和响应里的 resourceVersion X，再从 X 开 WATCH，后续事件逐条应用到本地缓存。X 是这次集合读取的续接位置，既不是对象数，也不是某个对象的修改次数或时间。客户端原样传回就好，别自己算一个「更新一点」的值。\n\n普通断线和 410 走的是两条路。断线时，手里最后的版本只要服务端还认，就用它重连。回了 410 Gone，说明那个位置已经接不上了，标准做法是清缓存、重新 LIST、取新的集合版本、重新 WATCH。重列之后拿回的是当前状态，中间丢掉的历史不会回来，所以也别承诺每个事件恰好处理一次。\n\n大多数 WATCH 其实由 API Server 的 watch 缓存服务。它留着近期事件，替 etcd 挡掉不少压力。历史已经被 etcd 压缩，或者缓存盖不住所需区间，都可能回 410。kube-apiserver 默认每 5 分钟发起压缩（--etcd-compaction-interval），etcd 自己也可以配置自动压缩。压缩去掉的是旧历史，最新数据还在，看到 410 别以为最新对象丢了。\n\n大量客户端同时收到 410、同时全量重列，就是 api-storm 演练里的列举风暴。410 要处理对，重连要有退避。watch bookmark 帮客户端把已知版本往前推，分页 LIST（limit/continue）控制单次响应的大小，但这两样都找不回已经压缩的历史。反复请求同一个旧版本、把 410 当成 RBAC 问题、跨资源比版本推因果，都回答不了「历史还能不能接上」。",
-      "note": "版本比较的约定随 Kubernetes 版本变。v1.34 要求把 resourceVersion 当作不透明字符串，只做相等比较，不依赖数字或排序。v1.35 起，Certified Kubernetes 合规要求同 API 组、同资源类型的版本可按单调递增整数排序，跨命名空间可比；Pod 和 EndpointSlice 这类不同类型之间仍然不能比，版本也始终不是时间戳。配套实验环境是 v1.34.10，读这组记录时按不透明字符串处理。",
-      "title": "从哪个版本续接，什么时候只能重新 LIST"
-    },
-    {
-      "body": "etcd 给每次写入分配一个全局递增的修订号，WATCH 和历史读取都靠这些修订。压缩删掉不再保留的历史版本，相应的空间可以回收，但数据库文件在物理上的整理是另一件事。默认配额 2 GiB（--quota-backend-bytes），常规环境建议不超过 8 GiB。超了可能触发 NOSPACE，写入受限，管理员要结合空间、告警和维护方案来处理。defrag 会让成员短暂卡住，别一看数据库大就直接跑。\n\nRaft 提交写入要多数派，也就是超过 n/2 的成员。3 个成员能容忍坏 1 个，多数派一丢，写入就提交不了。读还能不能成功、能不能接受陈旧数据，要看用的是哪种读法，没法一概说读都没事。\n\nsnapshot save 存的是某个时间点的快照，restore 用快照重建成员的数据目录。WAL 和快照覆盖到哪、能恢复到哪个位置，都看手上实际留着的材料。材料和恢复方法支持到哪个状态，恢复目标就只能定在那儿。正式恢复要停成员、逐个处理、再校验集群健康，这是集群级变更。\n\n本课排查只读 endpoint status、alarm list、member list 这些信息。已绑定的 Pod 还可能被 kubelet 按本地期望跑着，节点租约和 NodeReady 过了 grace period 才会变，见 node-pressure 课。控制面能不能读写、业务请求成不成功，分开记。",
-      "title": "版本、配额、备份，分别管什么"
-    }
+  "cases": [
+    "api-storm"
   ],
-  "group": "cluster",
+  "evidence": "2026-12-26 实测。Kubernetes v1.34.10 与 etcd v3.6.5，独立控制面，节点和 Pod 由 kwok 模拟，两个 API Server。全部命令取自一段会话，次序与课文相同。源码引自 Kubernetes v1.34.10。",
+  "group": "course",
   "id": "etcd-watch",
-  "lab": {
-    "cleanup": "atlas-watch 只给本课用的话，执行 kubectl delete namespace atlas-watch --wait=true，再用 kubectl get namespace atlas-watch --ignore-not-found 看一眼，没有输出就清干净了。只删本课的 Namespace，etcd 的数据目录和成员配置都不碰。",
-    "commands": [
-      "kubectl create namespace atlas-watch",
-      "kubectl -n atlas-watch create configmap demo --from-literal=k=v",
-      "kubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'",
-      "kubectl get --raw '/api/v1/namespaces/atlas-watch/pods?resourceVersion=1&watch=true' --request-timeout=5s",
-      "RV=$(kubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}')",
-      "kubectl get --raw \"/api/v1/namespaces/atlas-watch/configmaps?resourceVersion=$RV&watch=true\" --request-timeout=8s & kubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v3\"}}' ; wait",
-      "kubectl get --raw '/readyz?verbose'"
-    ],
-    "expect": "patch 之后再读，同一个 ConfigMap 的 resourceVersion 会变；v1.34 客户端只看它变没变，不拿它算差值。请求的版本要是真过期了，WATCH 回 410 Gone，至于版本 1 过没过期，看集群实际留了多少历史。用有效版本 WATCH 能收到 MODIFIED，readyz 通过。实验只建本课的 ConfigMap，不做压缩、defrag、告警解除或恢复。",
-    "requires": "在可以随便丢的测试集群里做，kubectl 要有权限建临时 Namespace atlas-watch 和 ConfigMap。动手前先看看这个 Namespace 是不是已经有人在用。etcd 节点那几条是可选的，要单独授权，全程只读，默认实验不碰 etcd 进程。碰到这几种情况就先停下：同名 Namespace 不归本课，raw 请求回了意料之外的状态，或者 8 秒内没等到事件。弄清归属以后再清理。"
-  },
-  "minutes": 25,
-  "nodes": [
-    "控制器 informer",
-    "API Server",
-    "watch 缓存",
-    "etcd",
-    "备份与恢复"
-  ],
-  "order": 3,
-  "question": "控制器重连时报 410 Gone，接着一窝蜂重新 LIST，API Server 负载跟着上来。这个版本号到底是什么，什么时候会失效？",
-  "quiz": {
-    "answer": 0,
-    "choices": [
-      "查请求的过期版本和历史压缩频率",
-      "重启 etcd 成员，释放内存和连接",
-      "删掉控制器 Pod，重新选主再全量列举",
-      "加大 etcd 配额，再解除 NOSPACE 告警"
-    ],
-    "prompt": "控制器日志里 410 Gone 和全量重新列举一起变多，API Server 负载也上来了。先查哪一项，最能分清是什么触发的？",
-    "reason": "先弄清请求带的是哪个 resourceVersion、为什么没及时接上，再看客户端怎么处理 410、重连有没有退避、--etcd-compaction-interval 设的多少。收到 410 后重新 LIST 本来就是正常恢复，重列多了不等于客户端写错了，还得看断线、消费延迟和历史保留窗口。\n\n重启 etcd 是很多人的第一反应，可已经压缩的历史不会因此回来，客户端的重试逻辑也不会变。删控制器 Pod 多半会再触发一轮全量列举，除非有证据表明控制器卡住了。加配额对付的是 NOSPACE 和写入受限，得先在 alarm list 里看到告警才有理由动，也解释不了所有的 410。成员异常、配额处理和恢复，各走各的维护流程。"
-  },
-  "related": [
-    "api-storm",
-    "controllers",
-    "pod-journey",
-    "cluster-ops",
-    "api-admission"
-  ],
-  "revision": 1,
-  "scene": "control",
-  "source": {
-    "kind": "教学推演",
-    "links": [
-      {
-        "title": "Kubernetes v1.34 文档：API 概念（resourceVersion 不透明语义）",
-        "url": "https://v1-34.docs.kubernetes.io/docs/reference/using-api/api-concepts/"
-      },
-      {
-        "title": "Kubernetes 文档：API 概念（resourceVersion 与 410 Gone，含 1.35+ 排序要求）",
-        "url": "https://kubernetes.io/docs/reference/using-api/api-concepts/"
-      },
-      {
-        "title": "Kubernetes 文档：Kubernetes API",
-        "url": "https://kubernetes.io/docs/concepts/overview/kubernetes-api/"
-      },
-      {
-        "title": "etcd v3.5 文档：API 与 WATCH（压缩修订）",
-        "url": "https://etcd.io/docs/v3.5/learning/api/"
-      },
-      {
-        "title": "etcd v3.5 文档：系统限制（存储配额）",
-        "url": "https://etcd.io/docs/v3.5/dev-guide/limit/"
-      },
-      {
-        "title": "etcd v3.5 文档：FAQ（法定多数）",
-        "url": "https://etcd.io/docs/v3.5/faq/"
-      },
-      {
-        "title": "etcd v3.5 文档：灾难恢复",
-        "url": "https://etcd.io/docs/v3.5/op-guide/recovery/"
-      },
-      {
-        "title": "Kubernetes 文档：为 Kubernetes 配置 etcd",
-        "url": "https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/"
-      },
-      {
-        "title": "Kubernetes 参数参考：kube-apiserver（etcd-compaction-interval）",
-        "url": "https://kubernetes.io/docs/reference/command-line-tools-reference/kube-apiserver/"
-      }
-    ],
-    "note": "修订号、WATCH 事件和 etcd 状态输出均为教学推演，未在真实集群执行。410、压缩间隔默认值、配额默认值与建议上限、法定多数的依据见所列官方文档与参数参考。\n\n客户端语义以配套实测环境 v1.34.10 对应的 v1.34 文档为基线：resourceVersion 是不透明串，只比较相等。v1.35+ 的同组同资源排序合规要求另行说明，跨类型比较与时间解释均不允许。配套现场实验没有覆盖 etcd 层，本课 lab 也未验证备份恢复与 defrag。恢复仅说明操作边界，不提供执行命令，更不能由快照与 WAL 的名称推断任意时间点恢复能力。"
-  },
-  "steps": [
+  "intro": [
     {
-      "command": "kubectl create namespace atlas-watch\nkubectl -n atlas-watch create configmap demo --from-literal=k=v\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v2\"}}'\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'",
-      "explain": "两次读到 12345 和 12389，中间只做了一次 patch。差了 44，不代表这个对象被改了 44 次，也说明不了两次写入隔了多久，它只告诉你对象变了。\n\n客户端怎么用它，以 v1.34 为准，配套实测环境是 v1.34.10。把它当成一个看不懂的字符串，原样传回去，只比相不相等，别转数字，也别排序。",
-      "focus": 3,
-      "note": "这组数值是教学推演。v1.35 起，合规要求允许同 API 组、同资源类型的 resourceVersion 按单调递增整数排序，跨命名空间也能比。Pod 和 EndpointSlice 这种不同类型之间仍然不能比，它也从来不是时间戳。底层存储怎么实现修订号，和客户端在某个版本下能依赖什么，是两码事。",
-      "output": "12345\n12389\n（教学推演样例，数值为示意；客户端应把 resourceVersion 当作不透明串）",
-      "title": "改一次 ConfigMap，前后各读一次版本",
-      "why": "建一个 ConfigMap，patch 一下，前后各读一次 resourceVersion，看它怎么变。"
+      "text": [
+        "上一课留了一个问题。Pod 被派到某台节点上，那台节点的 kubelet 是怎么知道的？"
+      ],
+      "type": "text"
     },
     {
-      "command": "kubectl get --raw '/api/v1/namespaces/atlas-watch/pods?resourceVersion=1&watch=true' --request-timeout=5s",
-      "explain": "服务端回了 410 Gone，too old resource version。意思是从这个版本往后的历史它已经给不出来了，通常是被压缩掉了，或者 watch 缓存覆盖不到那么早。这跟权限、跟对象被删都没关系。\n\n收到 410，客户端该做的是扔掉接不上的本地状态，重新 LIST，拿集合的新 resourceVersion，再从那儿 WATCH。给旧版本加一、借别的资源的版本、拿同一个旧值一直重试，都接不上。重新 LIST 能把当前状态拿全，中间已经丢掉的事件补不回来。",
-      "focus": 2,
-      "note": "错误响应是教学推演，HTTP 状态 410。新建的集群里，版本 1 未必已经过期，别光凭这个数字猜结果。",
-      "output": "Error from server (Gone): too old resource version: 1 (current revision is much newer)\n（教学推演样例，HTTP 状态为 410）",
-      "predict": {
-        "answer": 2,
-        "choices": [
-          "返回当前全部对象，相当于一次全量 LIST",
-          "连接一直挂着，等下一条新事件",
-          "返回 410 Gone，需要重新 LIST",
-          "返回 403，不让访问这个旧版本"
-        ],
-        "prompt": "这个 resourceVersion 早就被压缩掉了，服务端给不出那段历史。拿它发起 WATCH，会怎样？",
-        "reason": "历史没了，API Server 就回 410 Gone，它不会自作主张替你换成全量 LIST。客户端清掉接不上的本地状态，重新 LIST 取集合的新版本，再开 WATCH。\n\n挂着等的情况确实存在。只是断了线、手里的版本还有效，而之后恰好没有新事件，连接就会一直等，所以容易和这里混起来。403 是授权拒绝，看 forbidden 文本就分得清。收到 410 还拿原版本重试，只会一直失败；大量客户端同时重列又不退避，会加重控制面负载，见 api-storm 演练。"
-      },
-      "title": "拿一个很早的版本去 WATCH",
-      "why": "把起点换成 resourceVersion=1 试试。它在你的集群里过没过期，看服务端怎么回。"
-    },
-    {
-      "command": "RV=$(kubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}')\nkubectl get --raw \"/api/v1/namespaces/atlas-watch/configmaps?resourceVersion=$RV&watch=true\" --request-timeout=8s &\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v3\"}}'\nwait",
-      "explain": "收到一条 MODIFIED，data.k 已经是 v3，对象带着新的 resourceVersion。命令先读版本，再开 WATCH 和 patch。读取点之后的变化都能从有效历史里接上，所以 patch 赶在连接建立之前也不要紧。\n\ninformer 靠的就是这个。它把 ADDED、MODIFIED、DELETED 这些增量应用到本地缓存，控制器读缓存做调谐，不用一遍遍全量 LIST。",
-      "focus": 1,
-      "note": "输出是教学推演。要把一整个集合建成缓存，用 LIST 响应里集合的 resourceVersion，别拿某个对象的版本顶替。",
-      "output": "{\"type\":\"MODIFIED\",\"object\":{\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"demo\",\"resourceVersion\":\"12420\"},\"data\":{\"k\":\"v3\"}}}\n（教学推演样例）",
-      "title": "从刚读到的版本接着看，一改就有事件",
-      "why": "条件不变，先读当前版本，拿它开 WATCH，再 patch 同一个 ConfigMap，和上一步的过期请求比一比。"
-    },
-    {
-      "command": "kubectl get --raw '/readyz?verbose'\n# 仅在获准登录 etcd 节点时执行（只读）：\n# etcdctl endpoint status --write-out=table\n# etcdctl alarm list",
-      "explain": "readyz 通过，只说明这次就绪检查过了。DB SIZE、RAFT TERM 和 alarm 是在 etcd 节点上另外查的，readyz 不会返回这些。\n\nkube-apiserver 的 --etcd-compaction-interval 默认 5m0s，每 5 分钟发起一次压缩，丢掉旧修订，留下最新数据。压缩完，磁盘上的数据库文件不会马上变小。\n\n另一头是配额。etcd 的 --quota-backend-bytes 默认 2 GiB，官方建议常规环境不超过 8 GiB。用满了会触发 NOSPACE，写入受限，得有人去维护。它和历史过期是两回事。",
-      "focus": 3,
-      "note": "节点侧输出是教学推演，数值以实际集群为准，而且要获准登录 etcd 节点才能查。本课只读，不做压缩、defrag，也不解除告警。",
-      "output": "readyz check passed\n（教学推演样例）\netcd endpoint: DB SIZE 约数十 MiB，RAFT TERM 一致，无 alarm\n（教学推演样例，数值以实际集群为准）",
-      "title": "410 和写不进去，查的不是一个地方",
-      "why": "410 说的是历史接不上，写入被拒还可能是存储配额满了。用只读的状态和告警把两件事分开。"
-    },
-    {
-      "command": "# 只读核对成员与健康（获授权时）：\n# etcdctl member list --write-out=table\n# etcdctl endpoint health\nkubectl get --raw '/readyz?verbose'",
-      "explain": "readyz 只代表你访问的那台 API Server。members: 3, healthy: 3 得用 etcd 的成员和健康查询单独看，从 readyz 看不出所有成员的状态。\n\n写入要超过 n/2 的成员同意。3 个成员能坏 1 个，5 个能坏 2 个，同样的容错，奇数个更省。多数派没了，API 写不进去，可已经绑定到节点上的 Pod 还可能被 kubelet 按本地期望继续跑，业务受没受影响要另外看。\n\n备份能恢复到哪儿，取决于快照（snapshot）、预写日志（WAL）和恢复方法，要看实际存了什么、是什么时候的。API 就绪和成员健康，都替代不了一次真正的恢复验证。",
-      "focus": 4,
-      "note": "成员样例是教学推演。恢复要停成员、重建数据目录、做健康校验，得在获授权的维护窗口里做。本实验没有执行恢复。",
-      "output": "members: 3, healthy: 3（教学推演样例）",
-      "title": "API 就绪、成员健康、备份，各是各的事",
-      "why": "readyz 管的是你连上的那台 API Server。etcd 成员健不健康要另查，备份能恢复到哪儿又是第三个问题。"
+      "text": [
+        "它不能等人来通知，因为第五部分说过，各个组件之间不直接通话，都只和 API Server 打交道。那就只能是它自己去 API Server 那里打听。问题在于，怎么打听才既及时，又不把对方累垮，还一次都不漏。"
+      ],
+      "type": "text"
     }
   ],
-  "summary": "改一次 ConfigMap 看版本怎么变，再分别拿过期的和刚读到的版本去 WATCH。最后把历史压缩、存储配额和多数派分开看，各管哪一段。",
-  "tags": [
-    "etcd",
-    "resourceVersion",
-    "LIST",
-    "WATCH",
-    "410 Gone",
-    "压缩",
-    "informer",
-    "配额",
-    "法定多数",
-    "备份"
+  "lead": [
+    "几千个 kubelet 都想第一时间知道有没有派给自己的 Pod。每秒来问一遍，谁也受不了；改成有变化就通知，断线时漏掉的那几个又怎么补？这一课用 curl 直接去听 API Server 的通知，断开它，再接上，看它凭什么敢说一个都没漏，又在什么时候只能承认自己忘了。"
   ],
-  "title": "断线回来，拿旧的 resourceVersion 还接得上吗？"
+  "minutes": 21,
+  "order": 54,
+  "part": 8,
+  "predictions": [
+    {
+      "answer": 1,
+      "choices": [
+        [
+          "什么都看不到，因为这个 Pod 现在已经不存在了"
+        ],
+        [
+          "先看到 ADDED，再看到 DELETED，和没有断开过一样"
+        ],
+        [
+          "只看到 DELETED"
+        ]
+      ],
+      "prompt": [
+        "一个程序正在 Watch 所有的 Pod，连接断了两秒。这两秒里，有一个 Pod 被创建，又被删除了。它从断开前的序号接着听，会看到什么？"
+      ],
+      "reason": [
+        "接着听的时候，补发的是中间发生过的每一件事，不是现在的样子，所以创建和删除都会补给它。如果改成重新 List，就只能看到现在有哪些，这个 Pod 来过又走了，完全不会知道。这个差别马上就会变得重要。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      [
+        "把间隔从一分钟改成五分钟"
+      ],
+      [
+        "改成先 List 一次再 Watch，并且只要自己节点上的 Pod"
+      ],
+      [
+        "给 API Server 多加几台，把压力分开"
+      ]
+    ],
+    "prompt": [
+      "一个自己写的程序，每隔一分钟就把全集群的 Pod 完整 List 一遍，在小集群里一直没有问题。现在要把它作为 DaemonSet 放到 1000 台节点上，最该先改什么？"
+    ],
+    "reason": [
+      "每台节点每分钟要一次全部 Pod，总量随节点数和 Pod 数一起往上涨，两者相乘。改成 Watch 以后，平时只传有变化的那几个，再加上只听自己节点的，每台节点收到的就很少了。拉长间隔和加机器只是推迟出事的时间。"
+    ]
+  },
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "最直接的办法是过一会儿就去问一遍，现在有哪些 Pod？这叫轮询。先算算它的开销。我把 notes 扩到 300 份，看问一次要传多少字节："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ kubectl get deploy notes\nNAME    READY     UP-TO-DATE   AVAILABLE   AGE\nnotes   300/300   300          300         29s\n[lab]$ kubectl proxy --port=8001 > /dev/null &\n[lab]$ curl -s 'localhost:8001/api/v1/namespaces/demo/pods' | wc -c\n2412062",
+          "type": "code"
+        },
+        {
+          "text": [
+            "中间那条命令在 lab 上开了一个代理，监听 8001 端口，它拿着我那份 kubeconfig 里的管理员证书去和 API Server 说话。这样后面就可以直接用 curl，省去了认证。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "300 个 Pod，2.4 MB。五千个 Pod 就是几十 MB，几千个 kubelet 每秒都来要一遍，网卡和 CPU 先受不了。就算每个 kubelet 只要自己节点上的，API Server 也得为每个人、每一秒去挑一遍。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而且绝大部分是白做的。这一秒和上一秒相比，多半什么都没有变。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "隔得久一点再问呢？隔 30 秒，压力小了，可是 Pod 派下来，平均要多等 15 秒才有人动手。快和省，轮询只能选一样。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "换一个思路，有变化的时候再告诉我，没有就别说话。我先开始听，然后给其中一个 Pod 加了一个标签："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ curl -sN -m 5 'localhost:8001/api/v1/namespaces/demo/pods?watch=1&resourceVersion=1586' > one.txt &\n[lab]$ kubectl label pod/notes-6d66f5b587-299bz x=1\npod/notes-6d66f5b587-299bz labeled\n[lab]$ jq -r .type one.txt; wc -c < one.txt\nMODIFIED\n4229",
+          "type": "code"
+        },
+        {
+          "text": [
+            "地址后面的 ",
+            {
+              "code": "watch=1"
+            },
+            " 表示要听，1586 是我刚才那一刻的序号，表示从那里听起，这个数字后面会细讲。",
+            {
+              "code": "-N"
+            },
+            " 让 curl 收到一点就给出一点，不要攒着，",
+            {
+              "code": "-m 5"
+            },
+            " 是听五秒就停，听到的都存在 ",
+            {
+              "code": "one.txt"
+            },
+            " 里。这一回只传了 4 KB，就是那一个 Pod 现在的样子，而且是立刻送到的。这种做法叫 Watch。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "听上去很好，但它带来了轮询没有的麻烦。轮询哪怕漏问一次，下一次照样能看到全部。通知要是漏掉一个，就永远漏掉了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "网络总会断，程序总会重启，所以真正难的是最后这一条：怎样保证不漏。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "每秒问一遍，要付多少"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "先看最底下的 etcd。上一课说，它把每次修改都留着，并且排好了序号，所以能回答「从某个序号以后都发生了什么」。现在就来问一次。我在 lab 那三台 etcd 上，把同一个键改三遍，然后才开始听："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ for c in blue red green; do cp-lab etcdctl put color $c; done; cp-lab etcdctl get color -w json | jq -c \".kvs[0] | {create_revision, mod_revision}\"\nOK\nOK\nOK\n{\"create_revision\":1594,\"mod_revision\":1596}\n[lab]$ timeout 2 cp-lab etcdctl watch color --rev=1594\nPUT\ncolor\nblue\nPUT\ncolor\nred\nPUT\ncolor\ngreen",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "timeout 2"
+            },
+            " 是听两秒就停。请注意，开始听的时候，三次修改都已经过去了，可是我说了从 1594 讲起，它就把三次按次序补给了我，一次不少。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "所以不漏的办法，是听的人自己记住听到了哪个序号，断了以后，就从这个序号接着听。"
+              ]
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "通知的一方不需要记住有谁在听、谁听到了哪里，它只要留着历史就行。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "不过上一课也说了，历史会被压缩。这时最新的序号是 1602，我把它以前的历史都清掉，再问同一句话："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ cp-lab etcdctl compact 1602\ncompacted revision 1602\n[lab]$ timeout 2 cp-lab etcdctl watch color --rev=1594\nwatch was canceled (etcdserver: mvcc: required revision has been compacted)\nError: watch is canceled by the server",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这正是上一课见过的那个错误，需要的版本已经被压缩掉了。这个情形后面还会遇到，先记着。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "etcd 能从过去的某一刻讲起"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "既然 etcd 有这个本事，让几千个 kubelet 都直接去听它行不行？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "不行。前几课的三道门都在 API Server 上，谁也不能绕过去。那么 API Server 替每个人都去 etcd 开一份监听呢？几千个人听同样的东西，etcd 就要把同一件事讲几千遍，它本来就是整个集群里最怕累的那个。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "API Server 的做法是，每一种资源，自己只向 etcd 听一份，听到的都放在内存里，再由它分发给所有想听的人。放在内存里的这一份叫 watch cache。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "来验证一下。这套环境里的 API Server 其实有两台，分别在 6443 和 6444 端口上，前面开的代理连着 6443 那一台；三台 etcd 又各自在 2381、2481、2581 上公布自己的运行指标。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "count.sh"
+            },
+            " 是我写的，数两个数字，一个是三台 etcd 上总共有多少个监听，另一个是两个 API Server 上有多少人正在听 Pod："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ cat count.sh; bash count.sh\n# etcd 上的 watch 总数，和两个 API Server 上正在进行的 Pod watch 数\nfor p in 2381 2481 2581; do curl -s 127.0.0.1:$p/metrics; done | awk '/^etcd_debugging_mvcc_watcher_total/{s+=$2} END{print \"etcd watchers:\", s}'\nfor p in 6443 6444; do kubectl --server=https://192.0.2.14:$p get --raw /metrics; done | awk '/^apiserver_longrunning_requests.*resource=\"pods\".*verb=\"WATCH\"/{s+=$2} END{print \"apiserver pod watches:\", s}'\netcd watchers: 112\napiserver pod watches: 6\n[lab]$ for i in $(seq 200); do curl -sN -m 20 'localhost:8001/api/v1/namespaces/demo/pods?watch=1&resourceVersion=1603' > /dev/null & done\n[lab]$ bash count.sh\netcd watchers: 112\napiserver pod watches: 206",
+          "type": "code"
+        },
+        {
+          "text": [
+            "原来已经有 6 个在听 Pod，它们是调度器、控制器这些组件。我又开了 200 个，都从当时的序号 1603 听起，API Server 这边从 6 变成 206，而 etcd 那边始终是 112，一个都没有多。那 112 个是两个 API Server 为各种资源开的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "分发的时候也很省。一个 Pod 变了，要送给 200 个人，内容完全一样，所以只需要打包成 JSON 一次，后面的人直接用现成的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "要是其中一个人收得特别慢呢？总不能让其他人陪着它等。API Server 会给它很短的一点时间，还是送不进去，就直接断开它的连接。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这听起来有点无情，但是没有关系，因为断开的人可以从自己记下的序号接着听。能放心地断开，正是因为有办法补上。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "几百个人听，etcd 只讲一遍"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "现在到 API Server 这一层，完整地走一遍。听之前先要知道现在是什么样，所以第一步是把 Deployment 列出来。我先把份数改回 3，免得输出太长："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ curl -s 'localhost:8001/apis/apps/v1/namespaces/demo/deployments' | jq -c '{resourceVersion: .metadata.resourceVersion, items: [.items[] | {name: .metadata.name, resourceVersion: .metadata.resourceVersion, replicas: .spec.replicas}]}'\n{\"resourceVersion\":\"2577\",\"items\":[{\"name\":\"notes\",\"resourceVersion\":\"2561\",\"replicas\":3}]}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这里有两个 ",
+            {
+              "code": "resourceVersion"
+            },
+            "，含义不同。里面那个 2561，是 notes 这个对象最后一次被改的序号。外面那个 2577 属于整份列表，意思是这份列表是序号 2577 那一刻的样子。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它们都来自 etcd 的那个全局序号，前面第五部分用它防止两个人互相覆盖，现在它有了第二个用处：标记读到了哪里。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "接下来就从 2577 开始听。返回的每个事件都是一个完整的对象，很长，我用 ",
+            {
+              "code": "short.sh"
+            },
+            " 挑出几样，然后给 notes 扩容到 4 份："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ cat short.sh\n# 每个事件只留：类型、名字、resourceVersion、要几份、就绪几份\njq --unbuffered -c '[.type, (.object | .metadata.name, .metadata.resourceVersion, .spec.replicas, .status.readyReplicas)]'\n[lab]$ curl -sN -m 18 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2577' | bash short.sh > events.txt &\n[lab]$ kubectl scale deploy/notes --replicas=4\ndeployment.apps/notes scaled\n[lab]$ cat events.txt\n[\"MODIFIED\",\"notes\",\"2579\",4,3]\n[\"MODIFIED\",\"notes\",\"2582\",4,3]\n[\"MODIFIED\",\"notes\",\"2586\",4,3]\n[\"MODIFIED\",\"notes\",\"2590\",4,3]\n[\"MODIFIED\",\"notes\",\"2592\",4,4]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "一次扩容，来了五个事件。第一个是我改的，要 4 份，就绪 3 份。后面四个是控制器在写状态，一直到最后，要 4 份，就绪 4 份。序号不连续，因为中间那些号给了别的对象，比如新建的 Pod。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "从列出到开始听，中间哪怕隔了几秒，也不会漏。在 API Server 这里，",
+            {
+              "code": "resourceVersion=2577"
+            },
+            " 的意思是 2577 之后，不像前面 etcd 的 ",
+            {
+              "code": "--rev"
+            },
+            "，写明的那一个也包括在内。列表是 2577 那一刻的样子，监听从它之后讲起，两段正好接上。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "先 List，得到当时的全部和一个序号；再从这个序号开始 Watch。"
+              ]
+            },
+            " Kubernetes 里每一个组件，都是这样开始工作的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这条连接在 HTTP 上长什么样呢？我把份数又缩回 3，等到 ",
+            {
+              "code": "-m 18"
+            },
+            " 规定的 18 秒过去，刚才那条连接就断了，它收到的最后一个事件，序号是 2617。从这个序号再开一条，只看回答的头部："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ curl -sN -m 1 -i 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2617' | head -9 | cut -c1-230\nHTTP/1.1 200 OK\nAudit-Id: 8057cebb-2cfa-4d7e-a431-1f46d2bf9e8e\nCache-Control: no-cache, private\nContent-Type: application/json\nDate: Fri, 25 Dec 2026 17:58:17 GMT\nX-Kubernetes-Pf-Flowschema-Uid: 80b77ead-2774-49b7-9a80-0ebe15ec4fbc\nX-Kubernetes-Pf-Prioritylevel-Uid: 996911c0-348c-4a08-af73-65ca53357ca6\nTransfer-Encoding: chunked",
+          "type": "code"
+        },
+        {
+          "text": [
+            "就是一个普通的 GET 请求，只是回答迟迟不结束。",
+            {
+              "code": "Date"
+            },
+            " 是格林尼治时间，比北京时间晚 8 小时。",
+            {
+              "code": "chunked"
+            },
+            " 的意思是，总长度我先不说，写一块算一块。每发生一件事，API Server 就往里写一行 JSON。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它也不会一直开着。如果听的人没有说自己要听多久，到了三十分钟到一小时之间的某个时刻，API Server 会主动把它结束掉，让大家重新连一次，免得连接总是集中在某一台上。所以对 Watch 来说，断开是每天都会发生很多次的平常事。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那断开的时候漏掉了怎么办？现在就没有人在听，手里最后的序号是 2617。趁这个时候，我改三次标签，然后从 2617 接上："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ kubectl label deploy notes team=a; kubectl label deploy notes team=b --overwrite; kubectl label deploy notes team-\ndeployment.apps/notes labeled\ndeployment.apps/notes labeled\ndeployment.apps/notes unlabeled\n[lab]$ curl -sN -m 3 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2617' | bash short.sh\n[\"MODIFIED\",\"notes\",\"2635\",3,3]\n[\"MODIFIED\",\"notes\",\"2636\",3,3]\n[\"MODIFIED\",\"notes\",\"2637\",3,3]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "三次修改，三个事件，一个没漏，次序也没乱。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而且续上的时候，不必连到原来那台 API Server。序号是 etcd 给的，每一台 API Server 用的都是同一套，换一台照样认得。一台 API Server 坏了，连在它上面的人转到另一台，报上手里的序号就能继续。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "使用序号的时候有一条规矩，拿到什么就原样交回去，不要自己去加一减一。它的含义由服务器来解释，你只管保存。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        }
+      ],
+      "title": [
+        "用 curl 听一次扩容"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "API Server 的内存当然不能把历史永远留着。它为每种资源留最近的一批事件，起初最多 100 个，变化频繁的话会自动加大，满了就丢掉最早的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "要是断开太久，手里的序号比它留着的还早，就接不上了。代码里是这样写的："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go:915-917"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\tif resourceVersion < oldest-1 {\n\t\treturn nil, errors.NewResourceExpired(fmt.Sprintf(\"too old resource version: %d (%d)\", resourceVersion, oldest-1))\n\t}",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "oldest"
+            },
+            " 是它最早能给出的那个事件。为什么要减一？因为你报的序号意思是「这之后」，手里是 ",
+            {
+              "code": "oldest-1"
+            },
+            "，正好从 ",
+            {
+              "code": "oldest"
+            },
+            " 接上。比它还小，中间就可能缺了几个，它不敢说没有漏。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "亲眼看一次。刚才听到的最后一个序号是 2637，连接已经断开。我把 notes 的标签 ",
+            {
+              "code": "n"
+            },
+            " 从 1 改到 5，再查出 etcd 最新的序号，把它以前的历史全部压缩掉，然后从 2637 接着听："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ for i in 1 2 3 4 5; do kubectl label deploy notes n=$i --overwrite; done\ndeployment.apps/notes labeled\ndeployment.apps/notes labeled\ndeployment.apps/notes labeled\ndeployment.apps/notes labeled\ndeployment.apps/notes labeled\n[lab]$ cp-lab etcdctl compact $(cp-lab etcdctl endpoint status -w json | jq \".[0].Status.header.revision\")\ncompacted revision 2646\n[lab]$ curl -sN -m 2 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2637' | jq -c '[.type, .object.metadata.resourceVersion, .object.metadata.labels.n]'\n[\"MODIFIED\",\"2642\",\"1\"]\n[\"MODIFIED\",\"2643\",\"2\"]\n[\"MODIFIED\",\"2644\",\"3\"]\n[\"MODIFIED\",\"2645\",\"4\"]\n[\"MODIFIED\",\"2646\",\"5\"]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "有意思，etcd 那边的历史已经没有了，五个事件还是都补上了。因为补发靠的是 API Server 自己内存里的那一份，根本没有去问 etcd。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那就让它也忘掉。",
+            {
+              "code": "kac-apiserver-1"
+            },
+            " 就是代理连着的那一台 API Server，重启它："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ systemctl restart kac-apiserver-1       # 重启后，它的内存缓存从头攒起\n[lab]$ curl -sN -m 2 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2637'\n{\"type\":\"ERROR\",\"object\":{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Failure\",\"message\":\"too old resource version: 2637 (2720)\",\"reason\":\"Expired\",\"code\":410}}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "内容是一个 ERROR 事件，代码 410，Gone，原因 Expired。你要听 2637 之后的，而我最早只能从 2720 之后讲起。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这时候怎么办？再试多少次都一样，忘了就是忘了。只有一个办法，从头再来，重新 List 一遍，拿到新的序号，再从那里开始听。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "重新 List 能让你知道现在是什么样，但中间经过了什么，不得而知。尤其是被删掉的对象，它们不会出现在新的列表里，也不会有谁来通知你。你得自己拿新旧两份对比，少了谁，谁就是被删了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这件事一个人做，不要紧。要是 API Server 重启，几千个人同时接不上，又同时来要全部的 Pod 呢？一份几 MB，乘以几千，刚刚启动的 API Server 可能又被压垮，大家再一次断开，再一次重来。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "认证那一课提到的限流，就是为了挡住这种场面。即使如此，最好还是让大家尽量不要走到 410 这一步。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "它忘了，回答 410"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "什么样的人最容易遇到 410 呢？一般会猜是断得最久的。其实还有一种，是听得最安静的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "想想 node-1 上的 kubelet，它只听自己节点上的 Pod。这台节点很平静，半天没有变化，它手里的序号就一直停在半天以前。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "可是集群里别的 Pod 一直在变，API Server 内存里的那批事件换了一轮又一轮。这时候网络闪断一下，它报上半天前的序号，得到的是 410。它什么都没有错过，却被要求从头再来。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "解决的办法是，就算没有它关心的变化，也隔一阵子告诉它一声，你已经看到这里了。这种事件叫 bookmark，书签，听的时候说一声要，就会有。我重新 List 拿到序号 2767，从那里听两分多钟，每收到一行就在前面标上时间。最后再问一次 notes 自己的序号："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ date +%T; curl -sN -m 130 'localhost:8001/apis/apps/v1/namespaces/demo/deployments?watch=1&resourceVersion=2767&allowWatchBookmarks=true' | while read -r l; do echo \"$(date +%T) $l\"; done\n01:59:52\n02:00:52 {\"type\":\"BOOKMARK\",\"object\":{\"kind\":\"Deployment\",\"apiVersion\":\"apps/v1\",\"metadata\":{\"resourceVersion\":\"2850\"},\"spec\":{\"replicas\":0,\"selector\":null,\"template\":{\"metadata\":{},\"spec\":{\"containers\":null}},\"strategy\":{}},\"status\":{}}}\n02:01:52 {\"type\":\"BOOKMARK\",\"object\":{\"kind\":\"Deployment\",\"apiVersion\":\"apps/v1\",\"metadata\":{\"resourceVersion\":\"2873\"},\"spec\":{\"replicas\":0,\"selector\":null,\"template\":{\"metadata\":{},\"spec\":{\"containers\":null}},\"strategy\":{}},\"status\":{}}}\n[lab]$ curl -s 'localhost:8001/apis/apps/v1/namespaces/demo/deployments' | jq -r '.items[0].metadata.resourceVersion'\n2646",
+          "type": "code"
+        },
+        {
+          "text": [
+            "整整一分钟来一次。里面的对象是空的，唯一有用的是 ",
+            {
+              "code": "resourceVersion"
+            },
+            "，第一次是 2850，第二次是 2873。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而 notes 自己的序号还停在 2646，这两分钟里它没有变过，所以一个普通事件都没有来。没有书签，我手里的序号就一直是开始听时的 2767；有了书签，我可以放心地记下 2873，下次从那里接着听。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "在图里试一试。先不要书签，把别处的 Pod 改上七次，断开再连上；然后打开书签，重做一遍："
+          ],
+          "type": "text"
+        },
+        {
+          "id": "etcd-watch",
+          "type": "figure"
+        }
+      ],
+      "title": [
+        "没有消息，也报一声进度"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "最后回到 List。它是一切的起点，也是最贵的一步，所以还有几个细节值得知道。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第一个，几千个对象不必一次拿完，可以分页，每次只要 100 个。我把 notes 又扩到 300 份来试："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ curl -s 'localhost:8001/api/v1/namespaces/demo/pods?limit=100' | jq -c '{n: (.items|length), resourceVersion: .metadata.resourceVersion, remaining: .metadata.remainingItemCount, continue: .metadata.continue}' | tee page1\n{\"n\":100,\"resourceVersion\":\"4239\",\"remaining\":200,\"continue\":\"eyJ2IjoibWV0YS5rOHMuaW8vdjEiLCJydiI6NDIzOSwic3RhcnQiOiIvbm90ZXMtNmQ2NmY1YjU4Ny1ibTRqaFx1MDAwMCJ9\"}\n[lab]$ jq -r .continue page1 | tr '_-' '/+' | base64 -d 2>/dev/null; echo\n{\"v\":\"meta.k8s.io/v1\",\"rv\":4239,\"start\":\"/notes-6d66f5b587-bm4jh\\u0000\"}\n[lab]$ kubectl delete $(kubectl get pods -o name | tail -1)\npod \"notes-6d66f5b587-zq6nr\" deleted from demo namespace\n[lab]$ curl -s \"localhost:8001/api/v1/namespaces/demo/pods?limit=100&continue=$(jq -r .continue page1)\" | jq -c '{n: (.items|length), resourceVersion: .metadata.resourceVersion, remaining: .metadata.remainingItemCount}'\n{\"n\":100,\"resourceVersion\":\"4239\",\"remaining\":100}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "第一页拿到 100 个，还剩 200 个，并且附上一个 ",
+            {
+              "code": "continue"
+            },
+            "，下次带着它来拿下一页。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "解开看看，里面写着两件事，下一页从哪个名字开始，以及序号 4239。拿第二页之前，我特意删掉了一个 Pod，第二页的序号仍然是 4239，剩下的数目也对得上，不受刚才的删除影响。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以分几次拿到的，拼起来仍是同一个时刻的样子。这又是多版本的功劳。当然，要是翻页翻得太慢，超过了 5 分钟，那个时刻的历史被压缩了，得到的也是 410。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第二个，List 的时候可以说明要多新的："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "resourceVersion 怎么写"
+            ],
+            [
+              "你会得到"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "不写"
+              ],
+              [
+                "最新的，不早于你发出请求的那一刻"
+              ]
+            ],
+            [
+              [
+                "写 0"
+              ],
+              [
+                "API Server 内存里现成的，最省力，但有可能旧一点"
+              ]
+            ],
+            [
+              [
+                "写某个序号"
+              ],
+              [
+                "不早于那个序号的"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "不写的那一种，从前每次都要到 etcd 去读。从 1.31 起，API Server 默认换了一个省力的办法，先问一声 etcd 现在的序号是多少，等自己的内存追到这个序号，再从内存里回答。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "是不是有点眼熟？Raft 那一课里，跟随者回答读请求，也是先去问提交到了哪里，等自己追上了再答。同一个办法，在上面一层又用了一次。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "写 0 的那一种，适合只想大致了解情况的程序。它有一个容易忽略的后果：两个 API Server 的内存进度不会完全一样，从这一台换到另一台，有可能读到比刚才更旧的样子。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "列表太长，分几次拿"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "Watch 能做到不漏，靠的是听的人自己记着序号。先 List 得到全部和一个序号，再从这个序号开始听；断开了，就从手里最后的序号接上，中间的一次不少。API Server 替大家向 etcd 只听一份，放在内存里分发。历史太久会被忘掉，这时回答 410，只能重新 List；书签让安静的听众也能跟上进度，少走这条回头路。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "到这里，API Server 这一侧的事情就讲完了。请求怎样进来，怎样存下，存下以后又怎样通知出去，你都亲眼看过了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "可是听的那一侧，活也不少。要保存序号，要断线重连，要处理 410，重新 List 以后还要自己对比出少了谁。控制器、调度器、kubelet 每一个都要这样听，难道每一个都自己写一遍？还有，五个事件接连到来，真的要做五次吗？下一课，我们来看它们共用的那双耳朵，Informer。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "List 与 Watch、410、bookmark、分页、resourceVersion 的含义",
+      "title": "Kubernetes API Concepts",
+      "url": "https://v1-34.docs.kubernetes.io/docs/reference/using-api/api-concepts/"
+    },
+    {
+      "note": "etcd 的 Watch 与历史补发",
+      "title": "etcd API",
+      "url": "https://etcd.io/docs/v3.6/learning/api/"
+    },
+    {
+      "note": "限流怎样对待 List 与 Watch",
+      "title": "API Priority and Fairness",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/cluster-administration/flow-control/"
+    },
+    {
+      "note": "从哪个事件续起，以及 410 的来处",
+      "title": "Kubernetes v1.34.10 cacher/watch_cache.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go#L875-L930"
+    },
+    {
+      "note": "分发事件、只打包一次、断开过慢的监听者",
+      "title": "Kubernetes v1.34.10 cacher/cacher.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go#L932-L1000"
+    },
+    {
+      "note": "监听连接的随机时长",
+      "title": "Kubernetes v1.34.10 handlers/get.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/get.go#L259-L261"
+    },
+    {
+      "note": "ConsistentListFromCache 从哪个版本起默认开启",
+      "title": "Feature Gates",
+      "url": "https://v1-34.docs.kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/"
+    }
+  ],
+  "summary": "几千个 kubelet 都想第一时间知道有没有派给自己的 Pod。每秒来问一遍，谁也受不了；改成有变化就通知，断线时漏掉的那几个又怎么补？这一课用 curl 直接去听 API Server 的通知，断开它，再接上，看它凭什么敢说一个都没漏，又在什么时候只能承认自己忘了。",
+  "tags": [
+    "Watch",
+    "List",
+    "resourceVersion",
+    "410 Gone",
+    "bookmark",
+    "watch cache",
+    "分页",
+    "API Server"
+  ],
+  "terms": [
+    "Watch",
+    "List",
+    "watch cache",
+    "事件",
+    "断线续传",
+    "410 Gone",
+    "bookmark",
+    "分页",
+    "一致性读"
+  ],
+  "title": "Watch：怎样不漏掉任何一次变化"
 }

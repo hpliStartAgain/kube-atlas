@@ -1,57 +1,46 @@
-// shim-task：业务进程的父进程是 shim，不是 containerd。容器记录和 Task 是两本账，一本空了另一本还在。
+// shim-task：containerd、shim、notes 三者的父子与通话关系。杀 containerd 不影响容器，杀 shim 会让容器被清理。
 import { frame, css, txt } from './_kit.js';
 
-export const init = () => ({ cd: 812, app: 'running', task: true, record: true, flash: null });
-// containerd 重启：shim 和业务进程都不受影响
-export function restartContainerd(s) { s.cd += 37; s.flash = 'cd'; return s.app; }
-export function appExit(s) { if (s.app !== 'running') return false; s.app = 'stopped'; s.flash = 'app'; return true; }
-export function taskDelete(s) { if (!s.task || s.app === 'running') return false; s.task = false; s.app = 'gone'; s.flash = 'task'; return true; }
-export function containerRm(s) { if (s.task) return false; s.record = false; s.flash = 'rec'; return true; }
-export const lists = (s) => ({ containers: s.record ? ['lab'] : [], tasks: s.task ? [['lab', s.app === 'running' ? 'RUNNING' : 'STOPPED']] : [] });
+export const init = () => ({ cd: 1, shim: 0, app: 0, task: '无', rec: 0 });
+// 每个动作返回新状态和说明；条件不满足时返回 null。
+export const ACTS = {
+  run: (s) => s.cd && !s.shim && { s: { ...s, shim: 1, app: 1, task: 'RUNNING', rec: 1 }, t: 'containerd 请来一个 shim，shim 调用 runc 起了 notes。runc 干完就走，notes 过继给 shim。' },
+  killcd: (s) => s.cd && { s: { ...s, cd: 0 }, t: s.app ? 'containerd 没了，shim 和 notes 都还在，请求照常有回应。只是暂时没人能新建和管理容器。' : 'containerd 没了，暂时没人能新建和管理容器。' },
+  upcd: (s) => !s.cd && { s: { ...s, cd: 1 }, t: s.shim ? '新的 containerd 按 address 文件找到 shim，重新接上，问清楚 notes 的情况。' : '新的 containerd 起来了，手里只有档案，没有任务。' },
+  exit: (s) => s.app && s.cd && { s: { ...s, app: 0, task: 'STOPPED' }, t: 'notes 退出，shim 收下退出码，自己还留着，等人来问结果。' },
+  take: (s) => s.shim && !s.app && s.cd && { s: { ...s, shim: 0, task: '无' }, t: '结果取走了，shim 也退出。档案还在，随时可以照着它再起一次。' },
+  killshim: (s) => s.app && s.cd && { s: { ...s, shim: 0, app: 0, task: '无' }, t: 'shim 断了联系，containerd 立刻知道了。notes 没人守着，被一起清理掉，只剩档案。' },
+};
+const NAMES = { run: '起 notes', killcd: '杀 containerd', upcd: '重启 containerd', exit: '让 notes 退出', take: '取走结果', killshim: '杀 shim' };
 
 export default function mount(host, ctx = {}) {
   css('shim-task', '');
   let s = init();
-  const f = frame(host, 'shim-task', { label: '进程树与 containers、tasks 两本账', render: draw, onSay: ctx.onSay });
-  f.btn('重启 containerd', () => { restartContainerd(s); f.say('containerd 换了个 PID，shim 和业务进程原地不动。它们的父进程本来就不是 containerd，重启后它再连回 shim 就行。'); draw(); });
-  f.btn('业务进程退出', () => { f.say(appExit(s) ? '进程退出了，Task 变成 STOPPED。shim 还在，替你收着退出状态。' : '业务进程已经不在跑了。'); draw(); });
-  f.btn('ctr task delete', () => { f.say(taskDelete(s) ? 'Task 删掉了，tasks ls 里查不到 lab。可 containers 那本账里它还在：Spec、Runtime、SnapshotKey 一样不少。' : s.app === 'running' ? 'Task 还在跑，先让它退出。' : 'Task 已经没了。'); draw(); });
-  f.btn('ctr containers rm', () => { f.say(containerRm(s) ? '这次连容器记录也删了，两本账都空了。' : '还有 Task 挂着，先删 Task。'); draw(); });
-  f.btn('重来', () => { s = init(); f.say('containerd 管着一个容器 lab，它的进程由 shim 带着。'); draw(); });
-
+  const START = '现在只有 containerd 在运行。先起一个 notes，再试着杀掉不同的进程。';
+  const f = frame(host, 'shim-task', { label: 'containerd、shim 与容器的关系', render: draw, onSay: ctx.onSay });
+  const bs = Object.keys(ACTS).map((k) => [k, f.btn(NAMES[k], () => { const r = ACTS[k](s); if (!r) return; s = r.s; f.say(r.t); draw(); })]);
+  function box(x, y, w, h, t, d, on, main) {
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="${on ? (main ? 'var(--route-wash)' : 'var(--sea)') : 'none'}" stroke="var(--${on ? (main ? 'route' : 'ink-2') : 'ink-3'})" stroke-width="${on ? 1.8 : 1.1}"${on ? '' : ' stroke-dasharray="5 4"'}/>` +
+      txt(x + w / 2, y + 25, t, 'm', { a: 'middle', w: 600, z: f.wide ? 15 : 13, f: on ? 'var(--ink)' : 'var(--ink-3)' }) + txt(x + w / 2, y + 45, d, 't', { a: 'middle', z: f.wide ? 13 : 12 });
+  }
   function draw() {
-    const N = !f.wide, W = f.W, top = 26, rh = N ? 46 : 52, tw = N ? W : W * 0.52;
-    let o = txt(0, 16, 'ps --forest（PID 为示意）', 'h');
-    const L = lists(s);
-    const node = (lvl, y, name, sub, st) => {
-      const x = lvl * (N ? 22 : 34), w = tw - x - 4, dead = st === 'gone', hot = s.flash && st === s.flash;
-      return (lvl ? `<path d="M${x - (N ? 14 : 22)} ${y - rh + 30}V${y + 18}H${x}" fill="none" stroke="var(--ink-3)"/>` : '') +
-        `<rect x="${x}" y="${y}" width="${w}" height="${rh - 12}" rx="2" fill="${dead ? 'none' : 'var(--sea)'}" stroke="${hot ? 'var(--route)' : dead ? 'var(--ink-3)' : 'var(--ink-3)'}"${dead ? ' stroke-dasharray="4 4"' : ''} stroke-width="${hot ? 2 : 1}"/>` +
-        txt(x + 10, y + (rh - 12) / 2 + 5, name, 'm', { z: N ? 12 : 13, f: dead ? 'var(--ink-3)' : 'var(--ink)' }) + (sub ? txt(x + w - 10, y + (rh - 12) / 2 + 5, sub, 's', { a: 'end', f: hot ? 'var(--route)' : undefined }) : '');
-    };
-    const y0 = top + 12;
-    o += node(0, y0, '1 systemd', '', '');
-    o += node(1, y0 + rh, `${s.cd} containerd`, s.flash === 'cd' ? '刚重启' : '', 'cd');
-    o += node(1, y0 + 2 * rh, N ? '2301 shim-runc-v2' : '2301 containerd-shim-runc-v2 -id sb-1', '', '');
-    o += node(2, y0 + 3 * rh, '2320 pause', N ? '' : 'sandbox', '');
-    o += node(2, y0 + 4 * rh, s.app === 'gone' ? 'lab-worker（已回收）' : s.app === 'stopped' ? 'lab-worker <defunct>' : '2344 lab-worker', s.app === 'running' ? (N ? '' : 'Task 的 PID') : s.app === 'stopped' ? '等 shim 收' : '', s.app === 'gone' ? 'gone' : 'app');
-    const treeH = y0 + 5 * rh;
-    // 两本账
-    const bx = N ? 0 : tw + 40, by = N ? treeH + 30 : top + 12, bw = N ? (W - 16) / 2 : (W - bx - 16) / 2;
-    [['containers', 'ctr containers ls', L.containers.map((c) => [c, 'Spec · SnapshotKey']), 'rec'], ['tasks', 'ctr tasks ls', L.tasks.map(([c, st]) => [c, st]), 'task']].forEach(([k, cmd, rows, fl], i) => {
-      const x = bx + i * (bw + 16), hot = s.flash === fl;
-      o += `<rect x="${x}" y="${by}" width="${bw}" height="${N ? 118 : 150}" fill="${k === 'containers' ? 'var(--land)' : 'var(--shoal-2)'}" stroke="${hot ? 'var(--route)' : 'var(--rule)'}" stroke-width="${hot ? 2 : 1}"/>`;
-      o += txt(x + 10, by + 22, cmd, 's', { f: 'var(--ink)', z: N ? 11.5 : 12 });
-      o += txt(x + 10, by + 40, k === 'containers' ? '元数据，存在库里' : '正在跑的进程', 't', { z: N ? 11.5 : 13 });
-      if (!rows.length) o += txt(x + 10, by + 74, '（空）', 'm', { f: 'var(--ink-3)' });
-      rows.forEach(([a, b]) => { o += txt(x + 10, by + 74, a, 'm', { w: 500 }) + txt(x + 10, by + 94, b, 's', { f: b === 'RUNNING' ? 'var(--ok)' : b === 'STOPPED' ? 'var(--warn)' : undefined }); });
-    });
-    const fy = Math.max(treeH, by + (N ? 118 : 150)) + 22;
-    o += txt(0, fy, N ? 'shim 参数指向 sandbox ID 为实测' : '实测：Task PID 与容器 PID 一致，shim 的 -id 参数是 sandbox ID，不是业务容器 ID', 's', { f: 'var(--ink-3)', z: N ? 11.5 : 12 });
-    f.draw(o, fy + 8);
-    s.flash = null;
+    const N = !f.wide, W = f.W, h = 58, bw = N ? 122 : 210, xL = 0, xR = N ? W - bw : W - bw - 130, y1 = 34 + h + 34, y2 = y1 + h + 34;
+    let o = txt(xR + bw / 2, 0 + 34 + 16, '1 号', 'm', { a: 'middle', z: 13 }) + `<path d="M${xR + bw / 2} 58V${y1 - 3}" stroke="var(--${s.shim ? 'ink-2' : 'rule'})" stroke-width="1.5" marker-end="${f.arrow('ink-3')}"/>`;
+    o += txt(xL, 18, '管理的', 'h') + txt(xR, 18, '守门的一家', 'h');
+    o += box(xL, y1, bw, h, 'containerd', s.cd ? '管镜像、快照、档案' : '不在了', s.cd);
+    if (N) o = o.replace('管镜像、快照、档案', '管镜像和档案');
+    o += box(xR, y1, bw, h, 'shim', s.shim ? (s.app ? '收退出码，接日志' : '保管着退出码') : '没有', s.shim, 1);
+    o += box(xR, y2, bw, h, 'notes', s.app ? '正在提供服务' : '没有', s.app, 1);
+    o += `<path d="M${xR + bw / 2} ${y1 + h}V${y2 - 3}" stroke="var(--${s.app ? 'route' : 'rule'})" stroke-width="1.8" marker-end="${f.arrow(s.app ? 'route' : 'ink-3')}"/>` + txt(xR + bw / 2 + 10, y1 + h + 22, '父子', 't');
+    const live = s.cd && s.shim;
+    o += `<path d="M${xL + bw + 6} ${y1 + h / 2}H${xR - 6}" stroke="var(--${live ? 'ok' : 'ink-3'})" stroke-width="1.8" stroke-dasharray="6 5"/>` + txt((xL + bw + xR) / 2, y1 + h / 2 - 9, live ? '套接字' : '断开', 't', { a: 'middle', z: N ? 12 : 13 });
+    const kx = N ? 0 : 0, ky = y2 + 20;
+    o += txt(kx, ky, 'container 档案', 't') + txt(kx + 100, ky, s.rec ? '有' : '无', 'm', { w: 500 });
+    o += txt(kx, ky + 24, 'task 状态', 't') + txt(kx + 100, ky + 24, s.cd ? s.task : '问不到', 'm', { w: 500, f: s.cd ? 'var(--ink)' : 'var(--bad)' });
+    f.draw(o, y2 + h + 6);
+    bs.forEach(([k, b]) => { const ok = !!ACTS[k](s); b.set({ disabled: !ok }); b.el.hidden = (k === 'upcd' && s.cd) || (k === 'killcd' && !s.cd) || (k === 'take' && (s.app || !s.shim)) || (k === 'exit' && !s.app && !!s.shim); });
   }
   draw();
-  f.say('containerd 管着一个容器 lab，它的进程由 shim 带着。先重启 containerd 看看。');
+  f.say(START);
   return { update() {}, destroy: () => f.destroy() };
 }

@@ -1,0 +1,73 @@
+{
+  "contrast": true,
+  "id": "memory-oom",
+  "nodes": [
+    "匿名页申请",
+    "memcg 记账",
+    "回收尝试",
+    "OOM 决策",
+    "退出证据"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "叶组 memory.max 到顶，触发了 memcg OOM",
+      "祖先组内存硬上限到顶，触发了 memcg OOM",
+      "超时控制器向这个任务发了终止信号"
+    ]
+  },
+  "revision": 1,
+  "scene": "memory",
+  "steps": [
+    {
+      "command": "# 仅从已确认归属的组目录读取；V1/V2 不混用\ncat \"$CG/memory.limit_in_bytes\"\n# v2 对照：cat \"$CG/memory.max\" \"$CG/memory.swap.max\"",
+      "focus": 1,
+      "output": "旧普通容器：memory.limit_in_bytes=9223372036854771712\n旧独立实验组：memory.limit_in_bytes=52428800\n首批 v2 包保护父组：memory.max=268435456，memory.swap.max=0\n资源来源补测父组：memory.max=134217728，memory.swap.max=0",
+      "title": "先看这次到底是哪组内存限制"
+    },
+    {
+      "command": "allocation = mmap.mmap(-1, 8 * 1024 * 1024, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, prot=mmap.PROT_READ | mmap.PROT_WRITE)\nfor offset in range(0, 8 * 1024 * 1024, mmap.PAGESIZE):\n    allocation[offset] = 1\n# 握手后由组外采样",
+      "focus": 0,
+      "output": "基线：anon=6680576，file=0，shmem=0，memory.current=8007680\n8 MiB 私有匿名映射逐页轻触后：\nanon=16080896，file=0，shmem=0，memory.current=16396288\nΔanon=9400320，Δfile=0，Δshmem=0",
+      "title": "小块匿名内存，记在哪个账上"
+    },
+    {
+      "command": "allocation.close()\n# 组外在固定有限窗口内读取 memory.stat",
+      "focus": 2,
+      "output": "阶段=关闭匿名映射\nanon=7692288\nfile=0\nshmem=0\nmemory.current=8003584",
+      "title": "把映射关掉，账会退回去吗"
+    },
+    {
+      "command": "# 原笔记分配动作回放，不在现用机器执行\n# 独立 50 MiB memory 组，禁 swap；每次追加 10 MiB，最多 9 块\n# 每次申请后打印累计量",
+      "focus": 0,
+      "output": "allocated 10 MB\nallocated 20 MB\nallocated 30 MB\nallocated 40 MB\nKilled\nexit_code=137",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "memory.current 的单次用量",
+          "wait 原始终态里的退出字段和信号字段",
+          "oom_kill 从启动以来的累计次数"
+        ]
+      },
+      "title": "一直分配不释放，打印到哪儿停了"
+    },
+    {
+      "command": "# LOG 是有权读取的历史实验日志摘录\ngrep -E 'Memory cgroup|Killed process' \"$LOG\"",
+      "focus": 3,
+      "output": "Memory cgroup stats for /atlas-mem: cache:0KB rss:51100KB ... swap:0KB ...\nMemory cgroup out of memory: Kill process <victim-pid> (python3) ...\nKilled process <victim-pid> (python3) ... anon-rss:53940kB ...",
+      "title": "把内核日志和这个组对上"
+    },
+    {
+      "command": "# 旧组只读历史摘录\ncat \"$CG/memory.failcnt\" \"$CG/memory.oom_control\"\n# v2 在受控采样中比较 memory.events 与 memory.events.local 前后差",
+      "focus": 4,
+      "output": "旧：failcnt=0\noom_kill_disable 0\nunder_oom 0\n教学 v2 对照：oom=1 oom_kill=1；需要与基线比较增量",
+      "title": "事件计数和瞬时字段，读法不一样"
+    },
+    {
+      "command": "# 比较 pid-proc 的 fork 失败回放与本课日志\npython3 -c \"print(137-128)\"",
+      "focus": 4,
+      "output": "9\n对照 A：子空间 PID 1 已退出，后续 fork 返回 ENOMEM\n对照 B：memcg OOM 日志 + 受害进程 + 退出状态",
+      "title": "fork 报 ENOMEM 和被杀退出，查法不同"
+    }
+  ]
+}

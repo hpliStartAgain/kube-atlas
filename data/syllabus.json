@@ -1,0 +1,307 @@
+[
+  {
+    "cases": [],
+    "lessons": [
+      {
+        "id": "process-birth"
+      },
+      {
+        "id": "syscall"
+      },
+      {
+        "id": "files-mounts"
+      },
+      {
+        "id": "socket-path"
+      }
+    ],
+    "question": "按下回车以后，内核做了什么？",
+    "title": "一个程序怎样跑起来"
+  },
+  {
+    "cases": [
+      "cpu-latency",
+      "oom-restart"
+    ],
+    "lessons": [
+      {
+        "id": "container-idea"
+      },
+      {
+        "id": "ns-handles"
+      },
+      {
+        "id": "pid-proc"
+      },
+      {
+        "id": "signals"
+      },
+      {
+        "id": "mount-propagation"
+      },
+      {
+        "id": "root-switch"
+      },
+      {
+        "id": "overlay-copy"
+      },
+      {
+        "id": "cgroup-tree"
+      },
+      {
+        "id": "cpu-quota"
+      },
+      {
+        "id": "memory-oom"
+      },
+      {
+        "id": "page-cache"
+      },
+      {
+        "id": "pids-limit"
+      },
+      {
+        "id": "capabilities"
+      },
+      {
+        "id": "user-ns"
+      },
+      {
+        "id": "handmade-container"
+      }
+    ],
+    "question": "怎样让一个进程以为自己独占机器？",
+    "title": "容器的本质"
+  },
+  {
+    "cases": [
+      "pull-fail"
+    ],
+    "lessons": [
+      {
+        "id": "image-snapshot"
+      },
+      {
+        "id": "oci-bundle"
+      },
+      {
+        "id": "runc-life"
+      },
+      {
+        "id": "shim-task"
+      }
+    ],
+    "question": "手工拼的容器，怎样变成人人可用的工具？",
+    "title": "从手工到标准"
+  },
+  {
+    "cases": [
+      "missing-rule"
+    ],
+    "lessons": [
+      {
+        "id": "veth-pair"
+      },
+      {
+        "id": "bridge-fdb"
+      },
+      {
+        "id": "netfilter-conntrack"
+      },
+      {
+        "id": "route-nat"
+      }
+    ],
+    "question": "关进独立网络的进程，怎样重新和外界通信？",
+    "title": "容器网络"
+  },
+  {
+    "cases": [
+      "cri-timeout"
+    ],
+    "lessons": [
+      {
+        "id": "why-orchestrate"
+      },
+      {
+        "id": "cri-sandbox"
+      },
+      {
+        "id": "workload-basics"
+      },
+      {
+        "id": "declarative-api"
+      },
+      {
+        "id": "pod-journey"
+      }
+    ],
+    "question": "谁来决定程序在哪跑，坏了谁来补？",
+    "title": "从一台机器到一个集群"
+  },
+  {
+    "cases": [
+      "service-selector",
+      "cni-fail",
+      "probe-loop",
+      "dns-delay",
+      "policy-deny"
+    ],
+    "lessons": [
+      {
+        "id": "cni-ipam"
+      },
+      {
+        "id": "vxlan-mtu"
+      },
+      {
+        "id": "cni-routing"
+      },
+      {
+        "id": "probes"
+      },
+      {
+        "id": "service-path"
+      },
+      {
+        "id": "service-dataplane"
+      },
+      {
+        "id": "dns-path"
+      },
+      {
+        "id": "ingress-tls"
+      },
+      {
+        "id": "network-policy"
+      }
+    ],
+    "question": "实例一直在变，怎样稳定访问？",
+    "title": "让应用互相找得到"
+  },
+  {
+    "cases": [
+      "pvc-pending",
+      "mount-fail",
+      "rollout-stuck"
+    ],
+    "lessons": [
+      {
+        "id": "config-secret"
+      },
+      {
+        "id": "volume-mount"
+      },
+      {
+        "id": "pvc-csi"
+      },
+      {
+        "id": "stateful-identity"
+      },
+      {
+        "id": "daemon-job"
+      },
+      {
+        "id": "rollout"
+      },
+      {
+        "id": "hpa-pdb"
+      }
+    ],
+    "question": "怎样升级，数据怎样留下？",
+    "title": "配置、数据与变更"
+  },
+  {
+    "cases": [
+      "pending-fit",
+      "api-storm",
+      "priority-chain"
+    ],
+    "lessons": [
+      {
+        "id": "api-authn"
+      },
+      {
+        "id": "api-rbac"
+      },
+      {
+        "id": "api-admission"
+      },
+      {
+        "id": "raft"
+      },
+      {
+        "id": "etcd-storage"
+      },
+      {
+        "id": "etcd-watch"
+      },
+      {
+        "id": "informer"
+      },
+      {
+        "id": "controllers"
+      },
+      {
+        "id": "scheduler"
+      },
+      {
+        "id": "scheduling-policy"
+      },
+      {
+        "id": "kubelet-sync"
+      },
+      {
+        "id": "pod-qos"
+      },
+      {
+        "id": "control-plane-ha"
+      }
+    ],
+    "question": "一次 apply 背后，每个组件怎样工作？",
+    "title": "控制面与节点深潜"
+  },
+  {
+    "cases": [],
+    "lessons": [
+      {
+        "id": "crd"
+      },
+      {
+        "id": "operator"
+      },
+      {
+        "id": "mesh-dataplane"
+      },
+      {
+        "id": "mesh-control"
+      },
+      {
+        "id": "secure-runtime"
+      }
+    ],
+    "question": "内置能力不够用时，怎样长出新能力？",
+    "title": "扩展 Kubernetes"
+  },
+  {
+    "cases": [
+      "disk-pressure"
+    ],
+    "lessons": [
+      {
+        "id": "node-pressure"
+      },
+      {
+        "id": "observe-slo"
+      },
+      {
+        "id": "cluster-ops"
+      },
+      {
+        "id": "management-plane"
+      }
+    ],
+    "question": "机器和集群本身出了问题，怎么办？",
+    "title": "让集群长期运转"
+  }
+]

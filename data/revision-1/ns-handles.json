@@ -1,0 +1,61 @@
+{
+  "contrast": true,
+  "id": "ns-handles",
+  "nodes": [
+    "普通进程",
+    "Namespace 句柄",
+    "容器进程",
+    "UID 映射",
+    "资源层级"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "容器的 hosts 内容和监听端口",
+      "容器的数字身份和网络统计",
+      "Pod 的进程共享配置和容器到任务的映射"
+    ]
+  },
+  "revision": 1,
+  "scene": "pid",
+  "steps": [
+    {
+      "command": "uname -r\nls -l /proc/$$/ns/",
+      "focus": 1,
+      "output": "历史 4.9 样本：cgroup、ipc、mnt、net、pid、user、uts 共 7 类\n各链接形如 pid:[<namespace-inode>]",
+      "title": "这台内核有哪几类句柄"
+    },
+    {
+      "command": "# P 为自己创建且有权读取的实验进程 PID\nfor n in cgroup ipc mnt net pid user uts; do readlink \"/proc/$$/ns/$n\"; readlink \"/proc/$P/ns/$n\"; done",
+      "focus": 2,
+      "output": "历史对照（伪名化）\nipc/mnt/net/pid/uts: different\nuser/cgroup: same",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "两个进程共用同一套 UID 映射",
+          "两个进程的有效 UID 相同",
+          "两个进程的资源组和内存上限相同"
+        ]
+      },
+      "title": "两个进程，一类一类比"
+    },
+    {
+      "command": "grep -E '^(Name|Uid|Gid|Pid|PPid|NSpid):' \"/proc/$P/status\"",
+      "focus": 3,
+      "output": "Name: lab-worker\nPid: <outer-pid>\nPPid: <shim-pid>\nUid: 999 999 999 999\nGid: 999 999 999 999\nNSpid: <outer-pid> 1",
+      "title": "把里外两层的 PID 对上"
+    },
+    {
+      "command": "# 历史回放；实际练习使用 lab 中的无主机名写入探针\nunshare --uts /bin/bash -c 'hostname atlas-uts; hostname; readlink /proc/$$/ns/uts'\nhostname",
+      "focus": 1,
+      "output": "inside=atlas-uts\noutside=<unchanged-hostname>\nUTS changed；PID/Mount unchanged",
+      "title": "只换 UTS，别的都不动"
+    },
+    {
+      "command": "cat /proc/self/uid_map\ncat /proc/self/gid_map\ncat /proc/self/cgroup",
+      "focus": 4,
+      "output": "教学示例：UID 映射可为 0 100000 65536\nv1 行形如 2:cpu,cpuacct:/atlas-demo\nv2 行形如 0::/atlas-demo",
+      "title": "同样是 UID 0，再看映射和资源路径"
+    }
+  ]
+}

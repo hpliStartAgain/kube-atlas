@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "kubelet-sync",
+  "nodes": [
+    "API Server",
+    "kubelet",
+    "PLEG",
+    "CRI（containerd）",
+    "shim 与容器进程",
+    "cgroup"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "先查节点是否有 MemoryPressure 等压力条件",
+      "查 Service 端点是否已移除这个 Pod",
+      "查镜像仓库是否限流，造成拉取失败或超时",
+      "查容器 lastState 和 kubelet 事件"
+    ]
+  },
+  "revision": 1,
+  "scene": "runtime",
+  "steps": [
+    {
+      "command": "kubectl -n atlas-lab get pod web-a -o json\n# 以下节点侧命令仅在获准登录实验节点时执行（只读）：\ncrictl --timeout 5s inspect <own-container-id>\ncrictl --timeout 5s inspectp <own-sandbox-id>",
+      "focus": 3,
+      "output": "{\n  \"containerState\": \"CONTAINER_RUNNING\",\n  \"sandboxState\": \"SANDBOX_READY\",\n  \"podUIDMatchesContainerLabel\": true,\n  \"podUIDMatchesSandboxMetadata\": true,\n  \"containerIDEqualsSandboxID\": false\n}",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "两者是不同对象，业务容器加入先创建的 sandbox",
+          "两者 ID 相同，一个 sandbox 对象就表示整个 Pod",
+          "sandbox ID 与 Pod UID 相同，只是名称不同",
+          "业务容器 ID 就是节点上 pause 进程的 PID"
+        ]
+      },
+      "title": "用 Pod UID 去对容器和 sandbox"
+    },
+    {
+      "command": "# 节点侧只读，仅在获授权时执行：\nctr -n k8s.io tasks ls\n# 仅投影本次容器对应的行，读取 /proc/<own-pid>/status 与父进程 cmdline",
+      "focus": 4,
+      "output": "{\n  \"taskStatus\": \"RUNNING\",\n  \"taskPIDEqualsContainerPID\": true,\n  \"shimBinary\": \"containerd-shim-runc-v2\",\n  \"shimArgumentMatchesSandboxID\": true,\n  \"shimArgumentMatchesContainerID\": false,\n  \"podContainerIDEqualsMatchedTaskID\": true\n}",
+      "title": "从容器 ID 找到 task PID 和它的父进程"
+    },
+    {
+      "command": "# 节点侧只读，仅在获授权时执行：\n# 读取本次容器 /proc/<own-pid>/cgroup 与对应 cgroup v2 文件",
+      "focus": 5,
+      "output": "{\n  \"hierarchy\": \"cgroup v2 / kubepods.slice / burstable Pod slice / container scope\",\n  \"cpu.max\": \"10000 100000\",\n  \"memory.max\": \"33554432\",\n  \"pids.max\": \"1644765\",\n  \"pids.current\": \"7\"\n}",
+      "title": "把 API 的 limits 对到 cgroup 文件上"
+    },
+    {
+      "command": "kubectl -n atlas-lab describe pod web-a\nkubectl -n atlas-lab get pod web-a -o jsonpath='{.status.conditions}'\nkubectl -n atlas-lab get events --field-selector involvedObject.name=web-a",
+      "focus": 1,
+      "output": "Conditions: PodScheduled=True, Initialized=True, Ready=True, ContainersReady=True\nEvents: Scheduled（调度器）→ Pulled/Created/Started（kubelet）\n（教学推演样例）",
+      "title": "节点上的状态，怎么变成 kubectl 看到的 status"
+    },
+    {
+      "command": "# 实验脚本清理后，节点侧只读复核：\n# ctr tasks ls 中本次 task、/sys/fs/cgroup 中本次路径、crictl 中本次 sandbox/container",
+      "focus": 3,
+      "output": "{\n  \"ownTaskRemaining\": 0,\n  \"ownCgroupRemaining\": false,\n  \"allAttemptSandboxesRemaining\": 0,\n  \"allAttemptContainerMetadataRemaining\": 0\n}",
+      "title": "清理以后，进程和元数据各走到哪一步"
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+{
+  "id": "probes",
+  "nodes": [
+    "kubelet",
+    "探针执行器",
+    "容器进程",
+    "Pod 状态",
+    "EndpointSlice 控制器",
+    "Service 数据面"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "增加 startupProbe，覆盖 120 秒的初始化窗口",
+      "把 liveness 的 timeoutSeconds 改为 120，等待初始化",
+      "删除 readiness，减少探针干扰",
+      "把 restartPolicy 改成 Never，停止反复重启"
+    ]
+  },
+  "revision": 1,
+  "scene": "runtime",
+  "steps": [
+    {
+      "command": "kubectl -n atlas-lab get pods -o wide\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 3,
+      "output": "web-a 1/1 Running, restarts 0；web-b 1/1 Running, restarts 0\nendpointslice: web-a(ready=true), web-b(ready=true), ports 8080/TCP\n\natlas-web-b",
+      "title": "先把就绪、端点和请求记下来"
+    },
+    {
+      "command": "kubectl -n atlas-lab exec web-a -- rm /work/ready\nkubectl -n atlas-lab get pods -o wide\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-a-pod-ip>:8080/",
+      "focus": 4,
+      "output": "web-a 0/1 Running, ready=false, restarts 0；web-b 1/1 Running\nendpointslice: web-a(ready=false), web-b(ready=true)\n\natlas-web-b（经 Service）\natlas-web-a（直连 web-a 的 8080 仍成功）",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "kubelet 重启容器，restartCount 增长后端点恢复",
+          "Pod 被删除，再由控制器创建一个新对象",
+          "容器不重启，Pod NotReady，端点 ready=false",
+          "liveness 也失败，容器进入 CrashLoopBackOff"
+        ]
+      },
+      "title": "拿掉 web-a 的就绪标记"
+    },
+    {
+      "command": "kubectl -n atlas-lab exec web-b -- rm /work/ready\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/ ; echo rc=$?\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-a-pod-ip>:8080/\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-b-pod-ip>:8080/",
+      "focus": 5,
+      "output": "endpointslice: web-a(ready=false), web-b(ready=false)\n经 Service：rc=1（失败）\n直连 web-a:8080：atlas-web-a\n直连 web-b:8080：atlas-web-b\n两个 Pod restarts 仍为 0",
+      "title": "再拿掉 web-b 的标记"
+    },
+    {
+      "command": "kubectl -n atlas-lab exec web-a -- touch /work/ready\nkubectl -n atlas-lab exec web-b -- touch /work/ready\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 4,
+      "output": "endpointslice: web-a(ready=true), web-b(ready=true)\n\natlas-web-b",
+      "title": "把文件放回去，再读端点和请求"
+    },
+    {
+      "command": "kubectl -n atlas-probes run crash-demo --image=busybox:1.36.1 --restart=Always --command -- /bin/sh -ec 'sleep 5; exit 1'\nkubectl -n atlas-probes get pod crash-demo -o jsonpath='{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].state}'\nkubectl -n atlas-probes describe pod crash-demo",
+      "focus": 2,
+      "output": "restartCount 随时间递增；state 在 running 与 waiting(CrashLoopBackOff) 间交替\nEvents: BackOff  Back-off restarting failed container\n（教学推演样例，退避间隔约 10s、20s、40s……上限 300s）",
+      "title": "用一个反复退出的容器看重启退避"
+    }
+  ]
+}

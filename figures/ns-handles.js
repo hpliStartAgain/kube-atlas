@@ -1,72 +1,73 @@
-// ns-handles：七类 Namespace 各自独立。user、cgroup 共用，不代表其他几类也没分开。
+// ns-handles：登记表 → nsproxy → Namespace。每按一次，走 unshare、改名、fork、setns 中的一步。
 import { frame, css, txt } from './_kit.js';
 
-export const TYPES = ['cgroup', 'ipc', 'mnt', 'net', 'pid', 'user', 'uts'];
-// 历史对照：ipc/mnt/net/pid/uts 不同，user/cgroup 相同
-export const init = () => ({ shared: { cgroup: true, user: true, ipc: false, mnt: false, net: false, pid: false, uts: false }, hostname: null, pick: null });
-// 宿主初始空间的 inode（示意，常见取值）
-const INO = { cgroup: 4026531835, ipc: 4026531839, mnt: 4026531840, net: 4026531992, pid: 4026531836, user: 4026531837, uts: 4026531838 };
-export const inode = (s, t, side) => (s.shared[t] || side === 'L' ? INO[t] : 4026532200 + TYPES.indexOf(t));
-const MEAN = {
-  cgroup: ['/proc/self/cgroup 显示宿主视角的完整路径。限额照样能设，那是 cgroup 控制器本身的事。', '/proc/self/cgroup 只显示自己子树里的路径。'],
-  ipc: ['System V 共享内存和消息队列跟宿主是同一套。', '共享内存、消息队列各用各的。'],
-  mnt: ['挂载和卸载会直接改到宿主的挂载表。', '挂载表各自一份。'],
-  net: ['看见的是宿主的网卡、路由和端口。', '有自己的网卡、路由和端口。'],
-  pid: ['ps 能看见宿主上的全部进程。', '进程编号从 1 重新数。'],
-  user: ['容器里的 UID 999 就是宿主上的 UID 999，没有映射。', 'UID 可以映射，比如容器里的 0 对应宿主上的 100000。'],
-  uts: ['改主机名会改到宿主。', '主机名各是各的。'],
-};
-export function toggle(s, t) { s.shared[t] = !s.shared[t]; s.pick = t; s.hostname = null; return s.shared[t]; }
-// 在容器里 sethostname：共用 uts 时宿主也变
-export function setHost(s) { s.hostname = { inside: 'atlas-uts', outside: s.shared.uts ? 'atlas-uts' : '原主机名' }; return s.hostname; }
-export const meaning = (t, shared) => MEAN[t][shared ? 0 : 1];
+export const HOST_UTS = 4026537047, NEW_UTS = 4026537127;
+// 每一步之后的状态。procs：进程名与它指向的 nsproxy；px：nsproxy 的 uts 指针（0 旧 1 新）；name：两份主机名
+export const STEPS = [
+  { btn: '', procs: [['bash', '宿主机的终端', 0], ['bash', '另一个终端', 0]], px: [0], name: ['node-1', null],
+    say: '两个 bash 的登记表指向同一个 nsproxy，也就指向同一份主机名。谁改，两边都变。' },
+  { btn: '在第二个 bash 里 unshare --uts', procs: [['bash', '宿主机的终端', 0], ['bash', '4174168', 1]], px: [0, 1], name: ['node-1', 'node-1'],
+    say: '内核新建一个 nsproxy，只有 uts 指向新的一份，其余几项仍指向原来的。新的一份是照抄的，所以名字暂时相同。' },
+  { btn: '执行 hostname notes-a', procs: [['bash', '宿主机的终端', 0], ['bash', '4174168', 1]], px: [0, 1], name: ['node-1', 'notes-a'],
+    say: '改名改的是自己指着的那一份。宿主机的终端指着另一份，还是 node-1。' },
+  { btn: '生一个孩子 sleep', procs: [['bash', '宿主机的终端', 0], ['bash', '4174168', 1], ['sleep', '4174274', 1]], px: [0, 1], name: ['node-1', 'notes-a'],
+    say: 'fork 照原样复制登记表，孩子和父亲指向同一个 nsproxy。容器里的后代就是这样自动留在里面的。' },
+  { btn: '从宿主机 nsenter --uts', procs: [['bash', '宿主机的终端', 0], ['bash', '4174168', 1], ['sleep', '4174274', 1], ['hostname', '从外面进来', 2]], px: [0, 1, 1], name: ['node-1', 'notes-a'],
+    say: 'setns 不新建空间，只把自己的 uts 指针换到已有的那一份。它是从宿主机来的，于是也答 notes-a。' },
+];
+export const answer = (k, i) => { const s = STEPS[k]; return s.name[s.px[s.procs[i][2]]]; };
 
 export default function mount(host, ctx = {}) {
   css('ns-handles', '');
-  let s = init();
-  const f = frame(host, 'ns-handles', { label: '两个进程的七类 Namespace 句柄', tap, render: draw, onSay: ctx.onSay });
-  function tap(t) {
-    const sh = toggle(s, t);
-    f.say(`${t} ${sh ? '改成共用' : '改成分开'}：${meaning(t, sh)}其他六类一根线都没动。`);
-    draw();
-  }
-  f.btn('在容器里改主机名', () => {
-    const h = setHost(s);
-    f.say(s.shared.uts ? 'uts 是共用的，宿主的主机名也跟着变了。' : `容器里变成 ${h.inside}，宿主还是原来的名字。只有 uts 这一类管主机名。`);
-    draw();
-  });
-  f.btn('回到历史对照', () => { s = init(); f.say('历史对照：ipc、mnt、net、pid、uts 不同，user、cgroup 相同。点任意一行改改看。'); draw(); });
+  let k = 0;
+  const f = frame(host, 'ns-handles', { label: '进程登记表经过 nsproxy 指向各个 Namespace', render: draw, onSay: ctx.onSay });
+  const next = f.btn('', () => { if (k < STEPS.length - 1) k++; f.say(STEPS[k].say); draw(true); });
+  const again = f.btn('重来', () => { k = 0; f.say(STEPS[0].say); draw(); });
 
-  function draw() {
-    const N = !f.wide, W = f.W, top = N ? 64 : 62, rh = N ? 36 : 42;
-    const lx = N ? 62 : 230, rx = W - (N ? 68 : 230), mid = (lx + rx) / 2;
-    let o = '';
-    // 两个进程
-    const proc = (x, name, sub, hn, a) => txt(x, 18, name, 'h', { a }) + txt(x, 38, sub, 't', { a }) + (hn ? txt(x, top + 7 * rh + 18, `hostname: ${hn}`, 's', { a, f: hn === 'atlas-uts' ? 'var(--route)' : undefined }) : '');
-    o += proc(N ? 0 : lx, '宿主上的 shell', N ? '' : '/proc/self/ns/*', s.hostname?.outside, N ? 'start' : 'end');
-    o += proc(N ? W : rx, 'lab-worker', N ? '' : '/proc/<pid>/ns/*', s.hostname?.inside, N ? 'end' : 'start');
-    TYPES.forEach((t, i) => {
-      const y = top + i * rh + rh / 2, sh = s.shared[t], sel = s.pick === t;
-      const c = sel ? 'var(--route)' : 'var(--ink-3)', sw = sel ? 2 : 1.3;
-      let g = `<rect class="fk-f" x="${N ? 0 : lx - 80}" y="${y - rh / 2 + 3}" width="${N ? W : rx - lx + 160}" height="${rh - 6}" rx="2" fill="${sel ? 'var(--route-wash)' : 'transparent'}" stroke="${sel ? 'var(--route)' : 'transparent'}"/>`;
-      if (sh) {
-        g += `<path d="M${lx} ${y}H${mid - 14}M${mid + 14} ${y}H${rx}" stroke="${c}" stroke-width="${sw}"/><circle cx="${mid}" cy="${y}" r="12" fill="var(--land)" stroke="var(--land-line)"/>`;
-      } else {
-        const a = lx + (mid - lx) * 0.55, b = rx - (rx - mid) * 0.55;
-        g += `<path d="M${lx} ${y}H${a - 10}M${b + 10} ${y}H${rx}" stroke="${c}" stroke-width="${sw}"/><circle cx="${a}" cy="${y}" r="9" fill="var(--sea)" stroke="var(--ink-2)"/><circle cx="${b}" cy="${y}" r="9" fill="var(--sea)" stroke="var(--ink-2)"/>`;
-      }
-      g += txt(lx - 12, y + 5, t, 'm', { w: 500, a: 'end' });
-      if (!N) g += txt(lx + 8, y - 7, String(inode(s, t, 'L')), 's', { z: 11.5 }) + txt(rx - 8, y - 7, String(inode(s, t, 'R')), 's', { a: 'end', z: 11.5, f: sh ? undefined : 'var(--ink)' });
-      g += txt(rx + 12, y + 5, sh ? '同一个' : '各自一个', 't', { f: sh ? 'var(--ink)' : undefined });
-      o += f.hit(t, `${t}：${sh ? '共用' : '分开'}，按下切换`, g, sh);
+  function draw(hot) {
+    const N = !f.wide, W = f.W, s = STEPS[k];
+    const pw = N ? 104 : 210, nw = N ? 74 : 170, uw = N ? 112 : 260, px = 0, nx = N ? pw + 22 : (W - uw - pw - nw) / 2 + pw, ux = W - uw;
+    const rh = N ? 62 : 68, top = 34, H = top + 4 * rh + 12;
+    let o = txt(px, 16, N ? '进程' : '进程的登记表', 't') + txt(nx, 16, 'nsproxy', 's') + txt(ux, 16, 'Namespace', 's');
+    const py = (i) => top + i * rh, ny = (i) => top + i * (N ? 84 : 92), uy = [top, top + (N ? 84 : 92)];
+    const oy = top + (N ? 178 : 194);
+    const nh = N ? 64 : 66;
+    // 线先画
+    s.procs.forEach((p, i) => {
+      const y1 = py(i) + 23, y2 = ny(p[2]) + nh / 2, a = hot && i === s.procs.length - 1 && k !== 2;
+      o += `<path d="M${px + pw} ${y1}C${px + pw + (nx - px - pw) / 2} ${y1} ${nx - (nx - px - pw) / 2} ${y2} ${nx - 2} ${y2}" fill="none" stroke="${p[2] ? 'var(--route)' : 'var(--ink-3)'}" stroke-width="1.6" marker-end="${f.arrow(p[2] ? 'route' : 'ink-3')}"${a ? ' data-new' : ''}/>`;
     });
-    // 端点竖线
-    o += `<line x1="${lx}" x2="${lx}" y1="${top}" y2="${top + 7 * rh}" stroke="var(--ink-2)" stroke-width="2"/><line x1="${rx}" x2="${rx}" y1="${top}" y2="${top + 7 * rh}" stroke="var(--ink-2)" stroke-width="2"/>`;
-    const fy = top + 7 * rh + (s.hostname ? 44 : 22);
-    o += txt(0, fy, N ? '实心圆是共用的同一个对象。inode 为示意。' : '实心圆是两边共用的同一个 Namespace 对象，空心圆是各自的。inode 数值为示意。', 's', { f: 'var(--ink-3)' });
-    f.draw(o, fy + 10);
+    s.px.forEach((u, i) => {
+      const y1 = ny(i) + 17, y2 = uy[u] + 24 + (i === 2 ? 14 : 0), m = (ux - nx - nw) / 2;
+      o += `<path d="M${nx + nw} ${y1}C${nx + nw + m} ${y1} ${ux - m} ${y2} ${ux - 2} ${y2}" fill="none" stroke="${u ? 'var(--route)' : 'var(--ink-3)'}" stroke-width="1.8" marker-end="${f.arrow(u ? 'route' : 'ink-3')}"/>`;
+      const y3 = ny(i) + nh - 14, y4 = oy + 14 + i * 8;
+      o += `<path d="M${nx + nw} ${y3}C${nx + nw + m} ${y3} ${ux - m} ${y4} ${ux - 2} ${y4}" fill="none" stroke="var(--ink-3)" stroke-width="1" stroke-dasharray="4 4"/>`;
+    });
+    s.procs.forEach((p, i) => {
+      const y = py(i), inn = s.px[p[2]] === 1;
+      o += `<rect x="${px}" y="${y}" width="${pw}" height="46" fill="var(--sea)" stroke="${inn ? 'var(--route)' : 'var(--ink-3)'}"/>`;
+      o += txt(px + 10, y + 19, p[0], 'm', { w: 500 }) + txt(px + 10, y + 37, p[1], 't', { z: N ? 12 : 13 });
+      if (!N) o += txt(px + pw - 10, y + 19, `答 ${answer(k, i)}`, 't', { a: 'end', f: inn ? 'var(--route)' : undefined });
+    });
+    s.px.forEach((u, i) => {
+      const y = ny(i);
+      o += `<rect x="${nx}" y="${y}" width="${nw}" height="${nh}" fill="var(--land)" stroke="${u ? 'var(--route)' : 'var(--ink-3)'}"/><line x1="${nx}" x2="${nx + nw}" y1="${y + nh / 2 + 2}" y2="${y + nh / 2 + 2}" stroke="var(--rule)"/>`;
+      o += txt(nx + 10, y + 22, N ? 'uts' : 'uts_ns', 's', { f: 'var(--ink)' }) + txt(nx + 10, y + nh - 10, N ? '其余' : '其余几个指针', 't');
+    });
+    s.name.forEach((n, i) => {
+      if (n == null) return;
+      const y = uy[i];
+      o += `<g${hot && ((k === 1 && i) || (k === 2 && i)) ? ' data-new' : ''}><rect x="${ux}" y="${y}" width="${uw}" height="56" fill="${i ? 'var(--route-wash)' : 'var(--sea)'}" stroke="${i ? 'var(--route)' : 'var(--ink-3)'}"/>`;
+      o += txt(ux + 10, y + 23, N ? n : `主机名 ${n}`, N ? 'm' : 'm', { w: 600 }) + txt(ux + 10, y + 43, `${N ? '' : 'uts:'}[${i ? NEW_UTS : HOST_UTS}]`, 's') + '</g>';
+    });
+    o += `<rect x="${ux}" y="${oy}" width="${uw}" height="${N ? 62 : 52}" fill="var(--sea)" stroke="var(--rule)"/>` + (N ? txt(ux + 10, oy + 26, '挂载、网络、', 't') + txt(ux + 10, oy + 46, '编号等，仍共用', 't') : txt(ux + 12, oy + 31, '挂载、网络、进程编号等，仍然共用', 't'));
+    f.draw(o, H);
+    if (hot) f.svg.querySelectorAll('[data-new]').forEach((e) => f.anim(e, [{ opacity: 0 }, { opacity: 1 }], { duration: 600 }));
+    const last = k === STEPS.length - 1;
+    next.set({ text: last ? '到这里为止' : STEPS[k + 1].btn, disabled: last });
+    again.set({ disabled: k === 0 });
   }
   draw();
-  f.say('历史对照：ipc、mnt、net、pid、uts 不同，user、cgroup 相同。点任意一行改改看。');
+  f.say(STEPS[0].say);
   return { update() {}, destroy: () => f.destroy() };
 }

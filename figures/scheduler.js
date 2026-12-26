@@ -1,112 +1,62 @@
-// scheduler：一批节点先按污点、标签、requests 账本筛掉，剩下的再打分，最后写回 nodeName。
-import { frame, T, R, L } from './_kit-cluster.js';
+// scheduler：一个 Pod 先过滤、再打分、记到自己账上、再写回去。数字按 CPU 申请量计算，只算剩余多少这一项。
+import { frame, css, txt } from './_kit.js';
 
-export const NODES = [
-  { name: 'node-1', zone: 'a', alloc: 1900, used: 1500 },
-  { name: 'node-2', zone: 'a', alloc: 1900, used: 600 },
-  { name: 'node-3', zone: 'b', alloc: 1900, used: 1100 },
-  { name: 'node-4', zone: 'b', alloc: 3800, used: 400, taint: 'gpu' },
-  { name: 'node-5', zone: 'c', alloc: 1900, used: 1700 },
-  { name: 'node-6', zone: 'c', alloc: 1900, used: 300 },
-];
-const MSG = {
-  taint: 'node(s) had untolerated taint {gpu: true}',
-  label: "node(s) didn't match Pod's node affinity/selector",
-  cpu: 'Insufficient cpu',
-};
-// 过滤顺序照默认插件：TaintToleration → NodeAffinity → NodeResourcesFit。打分为示意的剩余比例。
-export function schedule(pod, nodes = NODES) {
-  const res = nodes.map((nd) => {
-    let reason = null;
-    if (nd.taint && !pod.tolerate) reason = 'taint';
-    else if (pod.zone && pod.zone !== nd.zone) reason = 'label';
-    else if (nd.used + pod.cpu > nd.alloc) reason = 'cpu';
-    const score = reason ? null : Math.round((100 * (nd.alloc - nd.used - pod.cpu)) / nd.alloc);
-    return { ...nd, reason, score };
-  });
-  let win = null;
-  res.forEach((r) => { if (r.score != null && (!win || r.score > win.score)) win = r; });
-  const cnt = {};
-  res.forEach((r) => r.reason && (cnt[r.reason] = (cnt[r.reason] || 0) + 1));
-  const parts = Object.keys(cnt).map((k) => `${cnt[k]} ${MSG[k]}`).sort();
-  const message = win ? null : `0/${nodes.length} nodes are available: ${parts.join(', ')}.`;
-  return { nodes: res, win: win && win.name, message, cnt };
+export const CPU = 4;
+export const NODES = () => [{ n: 'fake-1', use: [2] }, { n: 'fake-2', use: [0.5] }, { n: 'fake-3', use: [] }, { n: 'fake-4', use: [], off: true }];
+export const sum = (a) => a.reduce((x, y) => x + y, 0);
+export const why = (nd, want) => (nd.off ? '不再接收' : sum(nd.use) + want > CPU ? 'CPU 不够' : '');
+export const score = (nd, want) => Math.floor(((CPU - sum(nd.use) - want) / CPU) * 100);
+export function pick(nodes, want) {
+  let best = null;
+  for (const nd of nodes) if (!why(nd, want) && (!best || score(nd, want) > score(best, want))) best = nd;
+  return best;
 }
-
-const ZONES = [['', '不限'], ['a', 'zone=a'], ['c', 'zone=c'], ['x', 'zone=nonexistent']];
-const SHORT = { taint: '污点', label: '标签', cpu: 'CPU 不够' };
-const CSS = `.fig-scheduler-msg{font-family:var(--mono);font-size:13px;color:var(--bad);margin:10px 0 0;line-height:1.6;word-break:break-word}.fig-scheduler-msg:empty{display:none}`;
+const STEP = ['过滤', '打分', '选定', '写回去'];
 
 export default function mount(host, ctx = {}) {
-  const pod = { zone: '', cpu: 500, tolerate: false };
-  let phase = 3;
-  const k = frame(host, 'scheduler', CSS, draw, ctx);
-  const msg = document.createElement('p');
-  msg.className = 'fig-scheduler-msg';
-  k.svg.after(msg);
-  const sz = k.seg('nodeSelector', ZONES, '', (v) => { pod.zone = v === 'x' ? 'nonexistent' : v; sz.set(v); run(); });
-  const rg = k.range('requests.cpu', { min: 100, max: 2000, step: 100, value: 500 }, (v) => { pod.cpu = v; run(true); });
-  const st = k.seg('容忍 gpu 污点', [['0', '不容忍'], ['1', '容忍']], '0', (v) => { pod.tolerate = v === '1'; st.set(v); run(); });
-  k.btn('重新调度一次', () => run());
+  css('scheduler', '');
+  let want = 1, nodes = NODES(), step = 0, hit = null, no = 1;
+  const HELLO = () => `Pod ${no} 要 ${want} 核，还没有去处。`;
+  const f = frame(host, 'scheduler', { label: '一个 Pod 经过过滤、打分、选定、写回去', render: () => draw(), onSay: ctx.onSay });
+  const fresh = () => { step = 0; hit = null; f.say(HELLO()); };
+  const sg = f.seg('要几核', [['1', '1'], ['2', '2'], ['4', '4']], '1', (v) => { if (step === 4) no++; want = +v; fresh(); draw(); });
+  const bN = f.btn(STEP[0], () => {
+    if (step === 4 || (step === 1 && !nodes.some((x) => !why(x, want)))) { if (step === 4) no++; fresh(); draw(); return; }
+    step++;
+    if (step === 1) { const ok = nodes.filter((x) => !why(x, want)).length; f.say(ok ? `划掉 ${nodes.length - ok} 台，剩 ${ok} 台可以放。` : `0/${nodes.length}，一台都不行。Pod ${no} 留在一旁等。`); }
+    if (step === 2) { const b = pick(nodes, want); f.say(`放上它以后，剩得越多分越高。${b.n} 最高，${score(b, want)} 分。`); }
+    if (step === 3) { hit = pick(nodes, want); f.say(`在自己账上先占住 ${hit.n} 的 ${want} 核。这时 API Server 还不知道。`); }
+    if (step === 4) { hit.use.push(want); hit.last = no; f.say(`写成功了，Pod ${no} 的 nodeName 是 ${hit.n}。`); }
+    draw(step);
+  });
+  const b0 = f.btn('重来', () => { nodes = NODES(); no = 1; fresh(); draw(); });
 
-  function explain(r) {
-    if (!r.win) {
-      return `一个都没剩，Pod 停在 Pending，PodScheduled=False。` + (r.cnt.label
-        ? '缺的是标签，抢占别的 Pod 也变不出来。'
-        : r.cnt.cpu ? '算的是 requests 账本，节点实时有多闲不算数。' : '');
-    }
-    const out = r.nodes.filter((x) => x.reason).length;
-    return `${r.nodes.length} 个节点先过筛，挡掉 ${out} 个。剩下的再打分，${r.win} 余量最大，调度器把它写进 spec.nodeName。之后才轮到那台节点的 kubelet。`;
-  }
-  function run(quick) {
-    const r = schedule(pod);
-    if (quick) {
-      phase = 3;
-      k.stop();
-      k.say(explain(r));
-      return draw();
-    }
-    k.seq([0, 1, 2, 3].map((p) => () => { phase = p; draw(); }), 520, () => k.say(explain(r)));
-  }
-
-  function draw() {
-    const W = k.W(), n = W < 600, r = schedule(pod), N = r.nodes.length;
-    const x0 = n ? 0 : 120, cw = (W - x0) / N, bw = n ? 22 : 34, top = n ? 76 : 58, bh = n ? 150 : 170, base = top + bh, H = base + (n ? 76 : 72);
-    const sc = bh / 3800;
+  function draw(hot) {
+    const N = !f.wide, W = f.W, top = 62, rh = N ? 54 : 50, x0 = N ? 62 : 80, xr = N ? 86 : 130, bw = W - x0 - xr, u = bw / CPU;
+    const none = step === 1 && !nodes.some((x) => !why(x, want));
     let o = '';
-    if (!n) {
-      o += T(0, top - 30, '节点', 'h') + T(0, top - 10, '数字为示意', 't3');
-      o += T(0, top + 30, 'CPU 账本', 'b') + T(0, top + 50, '已占 requests', 't3') + T(0, top + 68, '加这个 Pod', 't3');
-      o += T(0, base + 30, phase < 2 ? '过滤' : '过滤与打分', 'b');
-    } else o += T(0, 14, '节点（数字为示意）', 't2');
-    r.nodes.forEach((nd, i) => {
-      const cx = x0 + i * cw + cw / 2, out = phase >= 1 && nd.reason, win = phase >= 3 && r.win === nd.name;
-      const op = out ? 'opacity=".45"' : '';
-      o += `<g ${op}>`;
-      o += T(cx, top - (n ? 34 : 30), nd.name, 'c m' + (win ? ' r' : ''));
-      o += n ? T(cx, top - 18, `区 ${nd.zone}`, 'c t2') + (nd.taint ? T(cx, top - 2, '有污点', 'c warn') : '') : T(cx, top - 12, `zone=${nd.zone}${nd.taint ? ' · 有污点' : ''}`, 'c t2');
-      const bx = cx - bw / 2, ah = nd.alloc * sc, uh = nd.used * sc, ph = pod.cpu * sc;
-      o += R(bx, base - ah, bw, ah, 'var(--sea)', win ? 'var(--route)' : 'var(--ink-3)', `rx="2"${win ? ' stroke-width="2"' : ''}`);
-      o += R(bx, base - uh, bw, uh, 'var(--land)', 'var(--land-line)', 'rx="2"');
-      if (phase >= 1 && nd.reason !== 'taint' && nd.reason !== 'label') {
-        const over = nd.used + pod.cpu > nd.alloc, yb = base - uh - ph;
-        o += R(bx, yb, bw, ph, over ? 'none' : 'var(--route-wash)', over ? 'var(--bad)' : 'var(--route)', `rx="2"${over ? ' stroke-dasharray="3 2"' : ''}`);
-      }
-      o += '</g>';
-      const ty = base + (n ? 22 : 30);
-      if (phase >= 1 && nd.reason) o += T(cx, ty, SHORT[nd.reason], 'c bad');
-      else if (phase >= 2) o += T(cx, ty, nd.score, `c m b${win ? ' r' : ''}`);
-      if (win) o += T(cx, ty + 22, n ? '绑定' : '绑定到这里', 'c r');
+    // 等着的 Pod
+    const home = step < 3;
+    o += home ? `<g data-pod><rect x="${x0}" y="8" width="${want * u}" height="28" fill="var(--route-wash)" stroke="var(--route)" stroke-width="1.6"/>` + txt(x0 + (want * u) / 2, 27, `Pod ${no}`, 't', { a: 'middle', f: 'var(--ink)', w: 600 }) + '</g>' : '';
+    o += txt(1, 27, home ? '等着' : '', 't', { f: 'var(--ink-2)' });
+    o += txt(W - 1, 27, `每台 ${CPU} 核`, 't', { a: 'end', f: 'var(--ink-2)' });
+    const best = step >= 2 && !none ? (hit || pick(nodes, want)) : null;
+    nodes.forEach((nd, i) => {
+      const y = top + i * rh, bad = step >= 1 && step < 4 ? why(nd, want) : '', h = 32, dim = bad && nd !== hit;
+      o += txt(1, y + 21, nd.n, 't', { f: dim ? 'var(--ink-3)' : 'var(--ink)', w: 600, z: N ? 13 : 14 });
+      o += `<rect x="${x0}" y="${y}" width="${bw}" height="${h}" fill="${dim ? 'transparent' : 'var(--sea)'}" stroke="${nd === best ? 'var(--ok)' : 'var(--ink-3)'}" stroke-width="${nd === best ? 1.8 : 1}"${dim ? ' stroke-dasharray="4 4"' : ''}/>`;
+      let x = x0;
+      nd.use.forEach((c, k) => { const mine = nd.last === no && step === 4 && k === nd.use.length - 1; o += `<rect${mine ? ' data-in' : ''} x="${x + 1}" y="${y + 1}" width="${c * u - 2}" height="${h - 2}" fill="${mine ? 'var(--route)' : 'var(--shoal-2)'}" opacity="${dim ? 0.45 : 1}"/>`; x += c * u; });
+      if (step === 3 && nd === hit) o += `<g data-in><rect x="${x + 1}" y="${y + 1}" width="${want * u - 2}" height="${h - 2}" fill="var(--route-wash)" stroke="var(--route)" stroke-dasharray="5 4" stroke-width="1.6"/>` + txt(x + (want * u) / 2, y + 21, N ? '先占' : '先占住', 't', { a: 'middle', f: 'var(--ink)', z: N ? 12 : 13 }) + '</g>';
+      const rt = bad && nd !== hit ? [bad, 'var(--bad)'] : (step === 2 || step === 3) && !why(nd, want) ? [`${score(nd, want)} 分`, nd === best ? 'var(--ok)' : 'var(--ink)'] : step === 4 && nd === hit ? ['已写回', 'var(--ok)'] : [`已申请 ${sum(nd.use)}`, 'var(--ink-2)'];
+      o += txt(W - 1, y + 21, rt[0], 't', { a: 'end', f: rt[1], w: 600, z: N ? 13 : 14 });
     });
-    o += L(x0, base + 0.5, W, base + 0.5, 'var(--rule)');
-    const ly = H - 6;
-    if (!n) o += R(0, ly - 10, 12, 12, 'var(--land)', 'var(--land-line)', 'rx="2"') + T(18, ly, '已占 requests', 't2') + R(130, ly - 10, 12, 12, 'var(--route-wash)', 'var(--route)', 'rx="2"') + T(148, ly, `这个 Pod 要 ${pod.cpu}m`, 't2') + T(330, ly, '打分为示意的剩余比例', 't3');
-    else o += T(0, ly, `这个 Pod 要 ${pod.cpu}m，打分为示意`, 't2');
-    k.paint(W, H, o, `调度：${r.win ? '绑定到 ' + r.win : '没有可用节点'}`);
-    msg.textContent = phase >= 3 && r.message ? r.message + '（示意）' : '';
-    rg.out(`${pod.cpu}m`);
+    f.draw(o, top + nodes.length * rh + 2);
+    if (hot === 3) { const e = f.svg.querySelector('[data-in]'), i = nodes.indexOf(hit); if (e) f.anim(e, [{ transform: `translate(${-sum(hit.use) * u}px,${8 - top - i * rh}px)`, opacity: 0.6 }, { transform: 'none', opacity: 1 }], { duration: 650 }); }
+    if (hot === 4) { const e = f.svg.querySelector('[data-in]'); if (e) f.anim(e, [{ opacity: 0.3 }, { opacity: 1 }], { duration: 450 }); }
+    bN.set({ text: none ? '先放着' : step === 4 ? '再来一个 Pod' : STEP[step] });
+    b0.set({ disabled: !step && no === 1 });
   }
-  k.say('Pod 要 500m CPU，不挑区，不容忍污点。6 个节点里挡掉 3 个，node-6 余量最大，被选中。改一下条件，看哪些节点被筛掉。', false);
-  draw();
-  return { update() {}, destroy: k.destroy };
+  void sg; draw(); f.say(HELLO());
+  return { update() {}, destroy: () => f.destroy() };
 }

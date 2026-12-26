@@ -1,746 +1,1636 @@
 [
   {
-    "group": "kernel",
-    "id": "ns-handles",
-    "minutes": 25,
+    "cases": [
+      "oom-restart",
+      "probe-loop"
+    ],
+    "group": "course",
+    "id": "process-birth",
+    "minutes": 19,
     "order": 1,
+    "part": 1,
+    "quizAnswer": 0,
     "revision": 1,
-    "summary": "把容器进程和宿主进程的 Namespace 句柄一类一类比过去。NSpid、UID 映射、cgroup 路径各回答一个问题，合起来才看得出隔离到了哪一步。",
+    "sectionCount": 7,
+    "summary": "你在终端里敲下一行命令，程序就跑起来了。这一课把中间那一瞬间拆开，看内核到底做了什么。",
+    "tags": [
+      "进程",
+      "fork",
+      "exec",
+      "写时复制",
+      "僵尸进程",
+      "退出码"
+    ],
+    "title": "程序与进程：按下回车以后发生了什么"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "syscall",
+    "minutes": 32,
+    "order": 2,
+    "part": 1,
+    "quizAnswer": 3,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "上一课里，进程每做一件事都在「请内核帮忙」。这一课把进程与内核之间的那道边界拆开，看程序为什么不能自己动手、怎样敲开内核的门，以及敲一次门要付出什么代价。",
+    "tags": [
+      "系统调用",
+      "特权级",
+      "用户态",
+      "内核态",
+      "strace",
+      "vDSO",
+      "上下文切换",
+      "硬件中断"
+    ],
+    "title": "系统调用：程序怎样请内核办事"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "files-mounts",
+    "minutes": 28,
+    "order": 3,
+    "part": 1,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 7,
+    "summary": "上一课里，notes 敲门最多的是打开、读、写、关闭文件。这一课从磁盘上的原始字节出发，看名字怎样对应到内容、删掉正在用的文件为什么不腾空间，以及 Linux 怎样用挂载把不同文件系统拼成一棵树。",
+    "tags": [
+      "文件系统",
+      "inode",
+      "文件描述符",
+      "VFS",
+      "挂载",
+      "bind mount",
+      "硬链接",
+      "页缓存"
+    ],
+    "title": "文件、目录树与挂载：名字怎样变成磁盘上的字节"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "socket-path",
+    "minutes": 24,
+    "order": 4,
+    "part": 1,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 7,
+    "summary": "敲下 curl 回车以后，那一串 buy milk 怎样从另一台机器出发，穿过路由、ARP、网卡中断与内核协议栈，最后出现在 notes 的 read 返回值里？这一课把收包的全程逐步拆开。",
+    "tags": [
+      "网络协议栈",
+      "Socket",
+      "TCP三次握手",
+      "ARP",
+      "路由表",
+      "NAPI",
+      "软中断",
+      "回环接口"
+    ],
+    "title": "一个请求怎样到达进程：从网线、协议栈到 read"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "container-idea",
+    "minutes": 21,
+    "order": 5,
+    "part": 2,
+    "quizAnswer": 2,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "容器常被说成「轻量的虚拟机」，这个说法会让你在后面处处碰壁。这一课我们把几种老办法挨个试一遍，再真的起一个容器，到宿主机上把它找出来看看。",
+    "tags": [
+      "容器",
+      "虚拟机",
+      "Namespace",
+      "Cgroups",
+      "rootfs",
+      "runc",
+      "隔离",
+      "打包"
+    ],
+    "title": "容器到底是什么：一个被改了视野、限了用量、换了根目录的进程"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "ns-handles",
+    "minutes": 23,
+    "order": 6,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "同一台机器、同一个内核、同一条 hostname 命令，两个终端里答案却不一样。顺着这个小现象往里走，能看清容器隔离最核心的那个数据结构。",
     "tags": [
       "Namespace",
-      "NSpid",
-      "inode",
-      "UID",
-      "UTS",
-      "Time"
+      "nsproxy",
+      "clone",
+      "unshare",
+      "setns",
+      "nsenter",
+      "docker exec",
+      "UTS"
     ],
-    "title": "容器和宿主的 user 句柄一样，算没隔离吗？"
+    "title": "Namespace：同一个问题，内核为什么给出不同的答案"
   },
   {
-    "group": "kernel",
+    "cases": [],
+    "group": "course",
     "id": "pid-proc",
-    "minutes": 35,
-    "order": 2,
-    "revision": 1,
-    "summary": "子进程进了新的 PID Namespace，/proc 还是外层那份挂载。两次采样对照着看，编号从哪儿来，列表又从哪儿来。",
+    "minutes": 18,
+    "order": 7,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "换一套进程编号，听起来只是改个数字。真正动手时会遇到三个意外，把它们逐一弄明白，PID Namespace 就算学会了。",
     "tags": [
-      "PID 1",
+      "PID Namespace",
+      "1 号进程",
       "procfs",
       "unshare",
-      "fork",
-      "ENOMEM",
-      "strace"
-    ],
-    "title": "自己是 PID 1，ps 却列出了一屏宿主进程"
-  },
-  {
-    "group": "kernel",
-    "id": "signals",
-    "minutes": 30,
-    "order": 3,
-    "revision": 1,
-    "summary": "应用由一个包装 shell 拉起，停止信号可能先落到包装进程身上。顺着进程身份、信号位图和 Pod 配置看，业务到底收到了什么，退出的子进程又由谁来 wait。",
-    "tags": [
-      "exec",
-      "nsenter",
-      "SIGTERM",
-      "PID 1",
-      "zombie",
-      "pause"
-    ],
-    "title": "TERM 发出去了，进程怎么还在？"
-  },
-  {
-    "group": "kernel",
-    "id": "mount-propagation",
-    "minutes": 30,
-    "order": 4,
-    "revision": 1,
-    "summary": "在私有子空间里重读 /proc 的挂载记录，看传播标记怎么变。再拿一个 bind 的小文件，把「改文件内容」和「挂载事件」分开。",
-    "tags": [
-      "mountinfo",
-      "private",
-      "shared",
-      "slave",
-      "bind mount"
-    ],
-    "title": "挂载表分开了，新挂载还会传过去吗？"
-  },
-  {
-    "group": "kernel",
-    "id": "cpu-quota",
-    "minutes": 35,
-    "order": 5,
-    "revision": 1,
-    "summary": "同一段计算先在 1 核下跑，再压到 0.2 核，最后放回来。每次都看 CPU 时间和节流增量怎么变，顺便分清 v1、v2 的单位。",
-    "tags": [
-      "cpu.max",
-      "cpu.stat",
-      "CFS",
-      "quota",
-      "shares",
-      "weight"
-    ],
-    "title": "机器明明有空闲 CPU，任务却在等配额"
-  },
-  {
-    "group": "kernel",
-    "id": "memory-oom",
-    "minutes": 35,
-    "order": 6,
-    "revision": 1,
-    "summary": "一个小的匿名映射实验，一个一直分配到被杀的旧实验，限制各不相同。把记账、事件和退出状态一样样摆出来，看一次终止该从哪儿查起。",
-    "tags": [
-      "OOM",
-      "137",
-      "SIGKILL",
-      "memcg",
-      "memory.events",
-      "ENOMEM"
-    ],
-    "title": "进程以 137 退出，谁杀的？"
-  },
-  {
-    "group": "kernel",
-    "id": "page-cache",
-    "minutes": 30,
-    "order": 7,
-    "revision": 1,
-    "summary": "文件累计写了多长、此刻有多少页留在内存、working set 估出来多少，三样分开读。再用一个 ext4 小样本，看 fsync、unlink 和进程退出各一步之后记账怎么变。",
-    "tags": [
-      "page cache",
-      "inactive_file",
-      "working set",
-      "memsw",
-      "writeback",
-      "PSI"
-    ],
-    "title": "内存只给 50 MiB，怎么写完了 80 MiB 的文件？"
-  },
-  {
-    "group": "kernel",
-    "id": "pids-limit",
-    "minutes": 30,
-    "order": 8,
-    "revision": 1,
-    "summary": "组里原有的 shell、业务线程，连同观察命令自己，都会占任务名额。用组外快照看创建和退出，再顺着祖先链看还剩多少额度。",
-    "tags": [
-      "pids.max",
-      "EAGAIN",
-      "线程",
       "task_struct",
-      "pids.events"
+      "进程编号"
     ],
-    "title": "pids.max=5，为什么起不了五个子进程？"
+    "title": "PID Namespace：让一个进程以为自己是 1 号"
   },
   {
-    "group": "kernel",
-    "id": "overlay-copy",
-    "minutes": 35,
-    "order": 9,
-    "revision": 1,
-    "summary": "自己搭一套 OverlayFS，两层 lower 里放同名文件，upper 一开始是空的。追加、删除、再重建，每做一步就去 lower、upper、merged 各看一眼。",
+    "cases": [
+      "probe-loop",
+      "rollout-stuck"
+    ],
+    "group": "course",
+    "id": "signals",
+    "minutes": 26,
+    "order": 8,
+    "part": 2,
+    "quizAnswer": 2,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "停止容器时卡上整整十秒，最后还是被强杀，这几乎是每个用过容器的人都见过的事。原因藏在内核给 1 号进程的一项特殊待遇里，而解决它，要从启动脚本和程序两头动手。",
     "tags": [
-      "OverlayFS",
-      "copy-up",
-      "whiteout",
-      "lowerdir",
-      "upperdir",
-      "metacopy"
+      "信号",
+      "SIGTERM",
+      "SIGKILL",
+      "1 号进程",
+      "优雅退出",
+      "僵尸进程",
+      "exec",
+      "docker stop"
     ],
-    "title": "从 merged 改文件，upper 里留下了什么？"
+    "title": "1 号进程与信号：为什么停一个容器总要等十秒"
   },
   {
-    "group": "kernel",
+    "cases": [
+      "mount-fail"
+    ],
+    "group": "course",
+    "id": "mount-propagation",
+    "minutes": 22,
+    "order": 9,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "给进程一份自己的挂载表，它在里面挂载的东西却出现在了宿主机上。这不是缺陷，内核特意留了这条通道，还给它设计了四种开法。弄懂它，才看得懂容器启动时最先做的那个动作。",
+    "tags": [
+      "Mount Namespace",
+      "挂载传播",
+      "shared",
+      "private",
+      "slave",
+      "mountinfo",
+      "mountPropagation",
+      "CSI"
+    ],
+    "title": "Mount Namespace：挂载表复制了一份，为什么还会漏到外面"
+  },
+  {
+    "cases": [],
+    "group": "course",
     "id": "root-switch",
-    "minutes": 30,
+    "minutes": 22,
     "order": 10,
-    "revision": 1,
-    "summary": "在私有挂载空间里准备一个可信 rootfs，分别读用户态文件、内核版本和路径视图。程序加载时依赖什么、切根之后手里还攥着什么，分两头看。",
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "让进程把另一个目录当成 /，一个用了四十多年的系统调用就能办到。可是只要十来行代码，里面的程序就能走回来。真正的容器是怎样把退路堵上的？",
     "tags": [
       "rootfs",
-      "pivot_root",
       "chroot",
-      "uname",
-      "runc",
-      "动态链接器"
+      "pivot_root",
+      "动态链接",
+      "ENOENT",
+      "逃逸",
+      "/dev",
+      "根目录"
     ],
-    "title": "文件就在新根里，execve 为什么报 ENOENT？"
+    "title": "换一个根目录：从 chroot 到 pivot_root"
   },
   {
-    "group": "kernel",
-    "id": "capabilities",
-    "minutes": 35,
+    "cases": [
+      "disk-pressure"
+    ],
+    "group": "course",
+    "id": "overlay-copy",
+    "minutes": 21,
     "order": 11,
-    "revision": 1,
-    "summary": "UID、有效能力、NoNewPrivs、Seccomp 一项项从 /proc 里读出来。收紧其中一项，看另外几项跟不跟着变，最后再看挂载。",
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "十个容器用同一个 200 MB 的根目录，磁盘上要占 2 GB 吗？答案是不用，靠的是把几个目录叠在一起看。这个巧妙的办法也带来了几个反直觉的后果，比如删掉文件不会变小，改一个字节却要复制一整份。",
     "tags": [
-      "Capabilities",
-      "no_new_privs",
-      "Seccomp",
-      "User Namespace",
-      "最小权限"
+      "OverlayFS",
+      "联合挂载",
+      "写时复制",
+      "copy-up",
+      "whiteout",
+      "镜像层",
+      "可写层",
+      "inode"
     ],
-    "title": "drop ALL 写进去了，线程身上真的没能力了吗？"
+    "title": "OverlayFS：很多容器怎样共用同一份文件"
   },
   {
-    "group": "runtime",
-    "id": "oci-bundle",
-    "minutes": 28,
-    "order": 1,
+    "cases": [],
+    "group": "course",
+    "id": "cgroup-tree",
+    "minutes": 22,
+    "order": 12,
+    "part": 2,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "不做镜像。把一个静态程序放进 rootfs，再把入口、挂载、命名空间和资源上限一项项写进 config.json。",
+    "sectionCount": 8,
+    "summary": "notes 看不见邻居，却照样能把整台机器的 CPU 吃光。这一课认识管用量的工具，它出人意料地朴素，就是一棵用目录表示的树，建组靠 mkdir，加人靠 echo。",
+    "tags": [
+      "Cgroups",
+      "cgroup v2",
+      "cgroup.procs",
+      "subtree_control",
+      "控制器",
+      "资源限制",
+      "systemd",
+      "kubepods"
+    ],
+    "title": "Cgroups：给一组进程记账和设限"
+  },
+  {
+    "cases": [
+      "cpu-latency"
+    ],
+    "group": "course",
+    "id": "cpu-quota",
+    "minutes": 25,
+    "order": 13,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "给 notes 限半个 CPU，它的平均用量只有八分之一个，请求却照样被卡住几十毫秒。这一课从内核怎样分配 CPU 讲起，看清限额是按 100 毫秒一格一格发放的，线程越多，这一格的额度花得越快。",
+    "tags": [
+      "CPU",
+      "CFS",
+      "vruntime",
+      "cpu.weight",
+      "cpu.max",
+      "节流",
+      "GOMAXPROCS",
+      "延迟"
+    ],
+    "title": "CPU 限额：为什么机器很闲，容器却很慢"
+  },
+  {
+    "cases": [
+      "oom-restart"
+    ],
+    "group": "course",
+    "id": "memory-oom",
+    "minutes": 26,
+    "order": 14,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "进程正跑着突然没了，没有报错，没有日志，只留下一个 137。这一课给一个组设 50 MB 的上限，亲眼看着一个程序撞上去，再学会从三个地方查清楚到底是谁动的手。",
+    "tags": [
+      "内存",
+      "memory.max",
+      "memory.high",
+      "OOM",
+      "退出码 137",
+      "缺页",
+      "oom_score_adj",
+      "memory.events"
+    ],
+    "title": "内存上限与 OOM：退出码 137 是谁留下的"
+  },
+  {
+    "cases": [
+      "oom-restart",
+      "disk-pressure"
+    ],
+    "group": "course",
+    "id": "page-cache",
+    "minutes": 23,
+    "order": 15,
+    "part": 2,
+    "quizAnswer": 0,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "上限 50 MB 的组，顺顺当当写完了一个 80 MB 的文件，没有报错，没有谁被杀。这一课弄清楚写出去的文件先去了哪里，为什么有的内存说丢就丢，以及监控上那个贴着上限的数字该怎么读。",
+    "tags": [
+      "页缓存",
+      "脏页",
+      "回写",
+      "fsync",
+      "tmpfs",
+      "inactive_file",
+      "working set",
+      "直接 I/O"
+    ],
+    "title": "页缓存：不算占用的占用"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "pids-limit",
+    "minutes": 20,
+    "order": 16,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "上限写了 5，却只生得出 4 个孩子；notes 明明只是一个进程，账上却是 5。这一课数一数内核眼里的「任务」，再在一个有上限的组里，亲手放一颗 fork 炸弹。",
+    "tags": [
+      "pids",
+      "pids.max",
+      "fork 炸弹",
+      "线程",
+      "EAGAIN",
+      "僵尸进程",
+      "ulimit",
+      "podPidsLimit"
+    ],
+    "title": "进程数上限：一行脚本怎样拖垮整台机器"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "capabilities",
+    "minutes": 21,
+    "order": 17,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "容器里 id 显示的是 0，改时间、改主机名、挂载却统统被拒绝。同一个 root，怎么就不灵了？这一课看内核怎样把 root 的特权拆成四十多份，容器又只拿到了其中哪几份。",
+    "tags": [
+      "capability",
+      "root",
+      "CapEff",
+      "no_new_privs",
+      "setuid",
+      "seccomp",
+      "privileged",
+      "安全"
+    ],
+    "title": "把 root 拆开：容器里的 root 为什么改不了时间"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "user-ns",
+    "minutes": 20,
+    "order": 18,
+    "part": 2,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "一个没有任何特权的普通用户，敲一条命令就成了 0 号，41 份能力一份不缺；可他回头去碰宿主机的文件，仍然处处被拒。这一课讲清楚，用户编号也可以有里外两套，能力也分是谁家的能力。",
+    "tags": [
+      "User Namespace",
+      "uid_map",
+      "rootless",
+      "用户映射",
+      "idmapped mount",
+      "hostUsers",
+      "容器逃逸"
+    ],
+    "title": "User Namespace：里面是 root，外面谁也不是"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "handmade-container",
+    "minutes": 26,
+    "order": 19,
+    "part": 2,
+    "quizAnswer": 2,
+    "revision": 1,
+    "sectionCount": 7,
+    "summary": "不用 Docker，也不用 runc，只用前面学过的系统调用，写一个 100 行的程序，让 notes 在自己的主机名、进程编号、根目录和用量上限里跑起来。难的不是哪一步，是它们的次序。",
+    "tags": [
+      "容器",
+      "clone",
+      "pivot_root",
+      "OverlayFS",
+      "cgroup",
+      "capability",
+      "容器运行时",
+      "C"
+    ],
+    "title": "亲手拼一个容器：一百行的 box"
+  },
+  {
+    "cases": [
+      "pull-fail"
+    ],
+    "group": "course",
+    "id": "image-snapshot",
+    "minutes": 28,
+    "order": 20,
+    "part": 3,
+    "quizAnswer": 0,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "上一课的容器只有你会用。这一课把根目录、启动命令一起打成一份镜像，再把它一层一层拆开，看它凭什么能一个字节都不差地搬到别的机器，又凭什么改一行代码只传两兆多。",
+    "tags": [
+      "镜像",
+      "Dockerfile",
+      "镜像层",
+      "digest",
+      "tag",
+      "镜像仓库",
+      "多架构",
+      "snapshot"
+    ],
+    "title": "镜像：把整个根目录变成别人能用的一份文件"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "oci-bundle",
+    "minutes": 20,
+    "order": 21,
+    "part": 3,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "手工写的 box 把要求写死在代码里，换一个容器就得重新编译。这一课把这些要求搬进一份公开格式的文件，从最小的一份写起，一项一项加回去，看它怎样描述出一个完整的容器。",
     "tags": [
       "OCI",
       "runc",
-      "rootfs",
-      "namespace",
-      "cgroup",
-      "config.json"
+      "crun",
+      "config.json",
+      "bundle",
+      "运行时规范",
+      "hooks",
+      "containerd"
     ],
-    "title": "没有镜像，只有一个程序，能让 runc 跑起来吗？"
+    "title": "运行标准：一个目录加一份 config.json，谁来跑都一样"
   },
   {
-    "group": "runtime",
+    "cases": [],
+    "group": "course",
     "id": "runc-life",
-    "minutes": 23,
-    "order": 2,
-    "revision": 1,
-    "summary": "created、running、stopped、删除，一个状态一个状态地查，看 runc 命令和业务进程各自在什么时候结束。",
+    "minutes": 22,
+    "order": 22,
+    "part": 3,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "runc create 执行完，容器的进程已经在了，notes 却一个字也没打印。它在等什么？这一课顺着这个停顿，把 runc 从头到尾做的事拆开：三次接力，一根管道，一个读走就放行的字节。",
     "tags": [
       "runc",
-      "OCI lifecycle",
-      "created",
-      "stopped",
-      "退出码"
+      "runc init",
+      "create",
+      "start",
+      "exec.fifo",
+      "nsexec",
+      "容器状态",
+      "生命周期"
     ],
-    "title": "create 之后，程序启动了吗？"
+    "title": "runc 的一生：创建和启动，为什么是两件事"
   },
   {
-    "group": "runtime",
+    "cases": [
+      "cri-timeout"
+    ],
+    "group": "course",
     "id": "shim-task",
-    "minutes": 25,
-    "order": 3,
-    "revision": 1,
-    "summary": "从 Pod 的容器 ID 找到 Task，再看宿主 PID 和它的父进程，弄清 containerd 里的配置记录和正在跑的进程怎么对上。",
+    "minutes": 17,
+    "order": 23,
+    "part": 3,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "runc 干完就走，那么容器崩溃了谁收退出码，日志谁来接，升级 containerd 的时候容器会不会一起停？这一课把 containerd 直接杀掉，看看是谁还守在 notes 旁边。",
     "tags": [
       "containerd",
       "shim",
-      "Task",
-      "metadata",
-      "PID",
-      "Runtime v2"
+      "子收割者",
+      "task",
+      "退出码",
+      "容器日志",
+      "Docker",
+      "CRI"
     ],
-    "title": "容器配置查得到，Task 列表里却没有它"
+    "title": "containerd 与 shim：容器身后的守门人"
   },
   {
-    "group": "runtime",
-    "id": "image-snapshot",
-    "minutes": 26,
-    "order": 4,
-    "revision": 1,
-    "summary": "从平台 manifest 一路追到 blob、解包和快照，看镜像内容走到哪一步，才成为容器能挂上的文件系统。",
-    "tags": [
-      "OCI Image",
-      "digest",
-      "content store",
-      "snapshotter",
-      "unpack",
-      "platform"
+    "cases": [
+      "cni-fail"
     ],
-    "title": "镜像都拉完了，容器的根目录在哪？"
-  },
-  {
-    "group": "runtime",
-    "id": "cri-sandbox",
-    "minutes": 26,
-    "order": 5,
-    "revision": 1,
-    "summary": "顺着 kubelet 发出的 CRI 请求，把 Pod、sandbox 和业务容器的身份一一对上，再追到节点上的 Task 和网络设置。",
-    "tags": [
-      "CRI",
-      "crictl",
-      "sandbox",
-      "pause",
-      "containerd",
-      "CNI"
-    ],
-    "title": "业务容器重启了，Pod 的 IP 为什么没变？"
-  },
-  {
-    "group": "runtime",
+    "group": "course",
     "id": "veth-pair",
     "minutes": 25,
-    "order": 6,
-    "revision": 1,
-    "summary": "两端 netns 之间隔着一个网桥，发一次请求，对着接口归属、路由和四个端点的计数一段段看。",
+    "order": 24,
+    "part": 4,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "给 notes 一个自己的网络空间，8080 就不用抢了，可它也从此谁都找不到。这一课亲手拉一根虚拟网线进去，再跟着一个包，看它怎样从这一头到那一头。",
     "tags": [
+      "Network Namespace",
       "veth",
-      "netns",
-      "RX",
-      "TX",
-      "路由",
-      "link state"
+      "ARP",
+      "邻居表",
+      "tcpdump",
+      "软中断",
+      "NO-CARRIER",
+      "CNI"
     ],
-    "title": "左边发出去了，右边没收到，帧卡在了哪一段？"
+    "title": "Network Namespace 与 veth：给容器接出第一根网线"
   },
   {
-    "group": "runtime",
+    "cases": [],
+    "group": "course",
     "id": "bridge-fdb",
-    "minutes": 25,
-    "order": 7,
-    "revision": 1,
-    "summary": "左端的邻居表和网桥的 FDB 分开读，再跟着 ARP 请求、回复和之后的数据帧，看两张表各自怎么长出来。",
+    "minutes": 19,
+    "order": 25,
+    "part": 4,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "三个容器都插到同一台设备上，第一次通信时它谁也不认识，怎么知道该把帧送到哪个口？这一课看它从一张空表开始，把每个人的位置一个个记下来。",
     "tags": [
       "Linux bridge",
+      "网桥",
       "FDB",
-      "ARP",
-      "MAC",
-      "flood",
+      "泛洪",
+      "广播域",
+      "网关",
+      "docker0",
       "STP"
     ],
-    "title": "第一次通信，网桥还不认识对方，帧往哪儿走？"
+    "title": "网桥：宿主机里的一台虚拟交换机"
   },
   {
-    "group": "runtime",
-    "id": "route-nat",
-    "minutes": 30,
-    "order": 8,
+    "cases": [
+      "dns-delay"
+    ],
+    "group": "course",
+    "id": "netfilter-conntrack",
+    "minutes": 24,
+    "order": 26,
+    "part": 4,
+    "quizAnswer": 2,
     "revision": 1,
-    "summary": "给同一条连接记下每次转换前后的地址和端口，再看策略路由、conntrack 和回程路径。",
+    "sectionCount": 8,
+    "summary": "一个包从网卡进来，到交给进程或者转走，中间有哪些地方能拦下它、改写它？这一课在五个关口各放一个计数器，把三条路走一遍，再看内核怎样记住每一条连接。",
     "tags": [
-      "route",
-      "ip rule",
-      "DNAT",
-      "SNAT",
+      "Netfilter",
+      "iptables",
+      "nftables",
       "conntrack",
-      "nftables"
+      "连接跟踪",
+      "table full",
+      "insert_failed",
+      "防火墙"
     ],
-    "title": "后端已经回包了，客户端为什么还在等？"
+    "title": "Netfilter 与连接跟踪：包穿过内核时要过的五道关"
   },
   {
-    "group": "runtime",
-    "id": "cni-ipam",
-    "minutes": 27,
-    "order": 9,
-    "revision": 1,
-    "summary": "从一次网络附件的输入和返回结果出发，一路追到接口、地址分配记录和 DEL 的回执。",
+    "cases": [
+      "missing-rule"
+    ],
+    "group": "course",
+    "id": "route-nat",
+    "minutes": 21,
+    "order": 27,
+    "part": 4,
+    "quizAnswer": 2,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "机房里的机器不认识容器的地址，包发得出去，回答却找不到路。这一课在宿主机上改写地址，让容器借它的名义出门，再把它的端口借给容器，最后看回包绕开它时会出什么事。",
     "tags": [
-      "CNI",
-      "IPAM",
-      "ADD",
-      "CHECK",
-      "DEL",
-      "host-local"
+      "NAT",
+      "MASQUERADE",
+      "DNAT",
+      "端口映射",
+      "hairpin NAT",
+      "rp_filter",
+      "策略路由",
+      "非对称路由"
     ],
-    "title": "ADD 失败了，那个 IP 还占着吗？"
+    "title": "路由与 NAT：让容器走出这台机器"
   },
   {
-    "group": "runtime",
-    "id": "vxlan-mtu",
-    "minutes": 29,
-    "order": 10,
+    "cases": [],
+    "group": "course",
+    "id": "why-orchestrate",
+    "minutes": 26,
+    "order": 28,
+    "part": 5,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "顺着 VXLAN 的内外两层路径算包长，再用尺寸边界、PMTU 反馈和请求结果去验证 MTU 这个猜测。",
+    "sectionCount": 7,
+    "summary": "一台机器上的容器网络已经打通了。可是一台机器会坏，也会不够用。把十份 notes 放到三台机器上，手工脚本会在哪里一步步崩掉？",
     "tags": [
-      "VXLAN",
-      "MTU",
-      "PMTU",
-      "DF",
-      "VTEP",
-      "offload"
+      "编排",
+      "控制循环",
+      "集群",
+      "Kubernetes"
     ],
-    "title": "小包能通，大请求怎么就卡住了？"
+    "title": "为什么需要编排"
   },
   {
-    "group": "runtime",
-    "id": "volume-mount",
-    "minutes": 27,
-    "order": 11,
-    "revision": 1,
-    "summary": "先看同一个路径实际挂的是什么，再对照容器 ID、Pod UID 和卷归谁，判断一个文件能活多久。",
+    "cases": [
+      "pull-fail",
+      "cri-timeout"
+    ],
+    "group": "course",
+    "id": "cri-sandbox",
+    "minutes": 22,
+    "order": 29,
+    "part": 5,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "业务容器崩溃重启了，Pod 的 IP 为什么没有变？在容器外面再包一层 Pod，究竟是多了什么东西？",
     "tags": [
-      "mount",
-      "bind",
-      "emptyDir",
-      "PVC",
-      "rootfs",
-      "生命周期"
+      "Pod",
+      "pause",
+      "CRI",
+      "Namespace",
+      "containerd"
     ],
-    "title": "容器重启以后，/data 里的文件有时还在、有时没了"
+    "title": "为什么是 Pod"
   },
   {
-    "group": "cluster",
-    "id": "pod-journey",
-    "minutes": 25,
-    "order": 1,
+    "cases": [
+      "service-selector"
+    ],
+    "group": "course",
+    "id": "workload-basics",
+    "minutes": 17,
+    "order": 30,
+    "part": 5,
+    "quizAnswer": 2,
     "revision": 1,
-    "summary": "提交一个两副本的 Deployment，顺着副本数、ownerReferences、绑定和容器状态往下查，看一次 apply 是怎么从 API 对象一路变成节点上的进程的。每一段都有自己负责的组件和字段。",
+    "sectionCount": 6,
+    "summary": "直接创建的单个 Pod 删掉就没了。是谁在背后数着份数、随时补位，又是谁让版本切换时不中断服务？",
     "tags": [
       "Deployment",
       "ReplicaSet",
-      "Pod",
-      "控制循环",
-      "绑定",
-      "ownerReferences",
-      "事件",
-      "kubectl apply",
-      "Pending"
+      "标签",
+      "选择器",
+      "副本"
     ],
-    "title": "apply 成功后，Pod 还在等谁？"
+    "title": "Deployment 与 ReplicaSet：让 notes 不止一份"
   },
   {
-    "group": "cluster",
-    "id": "api-admission",
-    "minutes": 25,
-    "order": 2,
+    "cases": [],
+    "group": "course",
+    "id": "declarative-api",
+    "minutes": 17,
+    "order": 31,
+    "part": 5,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "管理员和 limited-sa 提交同一个 Pod。先弄清请求是谁发的、被允许做什么，再读服务端的响应，用 can-i、服务端 dry-run 和审计把授权和对象约束分开。",
+    "sectionCount": 7,
+    "summary": "同样是把一份 YAML 交给集群，create、replace、apply 背后到底发了什么请求？两个人同时改一个对象为什么不会悄悄互相覆盖？",
     "tags": [
-      "RBAC",
-      "认证",
-      "授权",
-      "准入",
-      "401",
-      "403",
-      "422",
-      "dry-run",
-      "审计",
-      "ServiceAccount",
-      "PodSecurity"
-    ],
-    "title": "两次都是 Forbidden，拦下请求的是同一层吗？"
-  },
-  {
-    "group": "cluster",
-    "id": "etcd-watch",
-    "minutes": 25,
-    "order": 3,
-    "revision": 1,
-    "summary": "改一次 ConfigMap 看版本怎么变，再分别拿过期的和刚读到的版本去 WATCH。最后把历史压缩、存储配额和多数派分开看，各管哪一段。",
-    "tags": [
-      "etcd",
+      "声明式 API",
       "resourceVersion",
-      "LIST",
-      "WATCH",
-      "410 Gone",
-      "压缩",
-      "informer",
-      "配额",
-      "法定多数",
-      "备份"
+      "generation",
+      "Server-Side Apply",
+      "kubectl"
     ],
-    "title": "断线回来，拿旧的 resourceVersion 还接得上吗？"
+    "title": "声明式 API 与对象"
   },
   {
-    "group": "cluster",
-    "id": "controllers",
-    "minutes": 25,
-    "order": 4,
-    "revision": 1,
-    "summary": "在 atlas-web 上做删除和扩缩容，对照 DESIRED、CURRENT、READY 和对象身份。再顺着事件、工作队列和缓存，跟一次期望变更是怎么被处理的。",
+    "cases": [],
+    "group": "course",
+    "id": "pod-journey",
+    "minutes": 16,
+    "order": 32,
+    "part": 5,
+    "quizAnswer": 2,
+    "revision": 2,
+    "sectionCount": 4,
+    "summary": "敲下回车不到一秒，终端就说 created，可 Pod 明明还没跑起来。从声明落盘到容器真正运行，中间经过了谁，停掉谁又会卡在哪里？",
     "tags": [
-      "控制循环",
-      "ReplicaSet",
-      "工作队列",
-      "幂等",
-      "expectations",
-      "退避",
-      "调谐",
-      "observedGeneration",
-      "informer"
-    ],
-    "title": "删掉一个 Pod，怎么又冒出来一个？"
-  },
-  {
-    "group": "cluster",
-    "id": "scheduler",
-    "minutes": 25,
-    "order": 5,
-    "revision": 1,
-    "summary": "把一个独立 Pod 删掉重建，只多加一个不存在的节点标签条件。先读 PodScheduled 和 nodeName，再顺着事件区分标签、资源和污点，最后看绑定这一步是怎么做的。",
-    "tags": [
-      "调度",
-      "Pending",
-      "Unschedulable",
-      "nodeSelector",
-      "亲和性",
-      "污点",
-      "requests",
-      "可分配资源",
-      "绑定",
-      "抢占"
-    ],
-    "title": "Pod 一直 Pending，先看它绑没绑上节点"
-  },
-  {
-    "group": "cluster",
-    "id": "kubelet-sync",
-    "minutes": 30,
-    "order": 6,
-    "revision": 1,
-    "summary": "从 API 里的 Pod UID 出发，在节点上找到 sandbox、业务容器、task 和 cgroup，看这几样靠什么串起来。最后对照 kubelet 的回报链路，弄清 API 里的状态是什么时候的。",
-    "tags": [
+      "控制面",
+      "调度器",
       "kubelet",
-      "PLEG",
-      "CRI",
-      "sandbox",
-      "containerd",
-      "shim",
-      "cgroup",
-      "SyncPod",
-      "静态 Pod",
-      "状态回报"
+      "CNI",
+      "排障"
     ],
-    "title": "API 里的 Running Pod，在节点上是哪个进程"
+    "title": "一次 apply 的全程"
   },
   {
-    "group": "cluster",
-    "id": "probes",
-    "minutes": 25,
-    "order": 7,
-    "revision": 1,
-    "summary": "两个 HTTP 后端用 /work/ready 文件做就绪检查，一个个删掉再放回，每一步都对照 Pod 状态、EndpointSlice 和请求结果。最后用一个反复退出的容器，看重启和退避归谁管。",
+    "cases": [
+      "cni-fail"
+    ],
+    "group": "course",
+    "id": "cni-ipam",
+    "minutes": 26,
+    "order": 33,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "上一部分的时间线里，容器还没启动，节点上先跑起了五个陌生程序。Pod 的网卡和地址究竟是谁配的，为什么节点上明明没有几个 Pod，地址却可能用光？",
     "tags": [
-      "readiness",
-      "liveness",
-      "startup",
-      "探针",
-      "CrashLoopBackOff",
-      "重启退避",
-      "restartCount",
-      "就绪",
-      "EndpointSlice"
+      "CNI",
+      "IPAM",
+      "host-local",
+      "Pod CIDR",
+      "容器网络",
+      "bridge"
     ],
-    "title": "删掉一个 ready 文件，哪些状态会跟着变"
+    "title": "CNI：Pod 的网络是谁接的"
   },
   {
-    "group": "cluster",
-    "id": "service-path",
-    "minutes": 25,
-    "order": 8,
+    "cases": [],
+    "group": "course",
+    "id": "vxlan-mtu",
+    "minutes": 19,
+    "order": 34,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "物理网络只认识节点的 IP，不认识 Pod 的地址。跨主机的包怎样原封不动穿过机房网络，为什么 ping 得通、小请求也通，大一点的网页却会一直卡住？",
+    "tags": [
+      "VXLAN",
+      "Overlay",
+      "MTU",
+      "PMTUD",
+      "MSS",
+      "flannel"
+    ],
+    "title": "跨主机网络：VXLAN 与 MTU"
+  },
+  {
+    "cases": [
+      "missing-rule"
+    ],
+    "group": "course",
+    "id": "cni-routing",
+    "minutes": 18,
+    "order": 35,
+    "part": 6,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "两个 web 后端挂在 atlas-web Service 下面，先改 selector、再改 targetPort，每次只动一个字段。每一步都对照 EndpointSlice 的地址、ready 和端口，再从 Service 和直连两条路各发一次请求。",
+    "sectionCount": 5,
+    "summary": "每发一个包都要套 50 字节信封，能不能不封包？两台节点直接写路由需要什么前提，机器多了靠谁自动传话，Calico 的假网关 169.254.1.1 又是怎么工作的？",
+    "tags": [
+      "BGP",
+      "Calico",
+      "BIRD",
+      "host-gw",
+      "proxy ARP",
+      "IPIP"
+    ],
+    "title": "不封包的方案：直接路由与 BGP"
+  },
+  {
+    "cases": [
+      "probe-loop",
+      "rollout-stuck"
+    ],
+    "group": "course",
+    "id": "probes",
+    "minutes": 18,
+    "order": 36,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "容器状态明明写着 Running，请求发过去却一直超时。Kubernetes 怎样判断一个进程能不能干活，删掉 Pod 时又为什么可能丢请求？",
+    "tags": [
+      "探针",
+      "readinessProbe",
+      "livenessProbe",
+      "startupProbe",
+      "readinessGates",
+      "preStop"
+    ],
+    "title": "探针：活着不等于能干活"
+  },
+  {
+    "cases": [
+      "service-selector"
+    ],
+    "group": "course",
+    "id": "service-path",
+    "minutes": 18,
+    "order": 37,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "Pod 删掉重建后名字和 IP 全都变了。Service 的 ClusterIP 找不到属于哪块网卡，请求是怎么跨节点转到后端的，从集群外进来又为什么会丢掉真实源地址？",
     "tags": [
       "Service",
-      "EndpointSlice",
-      "kube-proxy",
-      "selector",
-      "targetPort",
       "ClusterIP",
-      "数据面",
-      "控制信息",
-      "curl",
-      "connection refused"
+      "EndpointSlice",
+      "DNAT",
+      "NodePort",
+      "Headless"
     ],
-    "title": "Pod 都好好的，经 Service 就是连不上"
+    "title": "Service：给一群会变的 Pod 一个不变的地址"
   },
   {
-    "group": "cluster",
-    "id": "dns-path",
-    "minutes": 25,
-    "order": 9,
+    "cases": [
+      "missing-rule"
+    ],
+    "group": "course",
+    "id": "service-dataplane",
+    "minutes": 32,
+    "order": 38,
+    "part": 6,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "短名和带末尾点的名字对照着查，顺着客户端配置、节点缓存、CoreDNS 和上游，看一次解析走过哪里。查询应答、对象同步和完整 HTTP 请求的时间分开看。",
+    "sectionCount": 7,
+    "summary": "上一课知道 ClusterIP 不在任何网卡上，全靠节点上的规则在查路由前把目的地址换成某个 Pod。如果有三个后端，规则怎么做到各分三分之一？成千上万条规则会带来什么代价，另外三种实现又各自换掉了哪一步？",
+    "tags": [
+      "kube-proxy",
+      "iptables",
+      "nftables",
+      "IPVS",
+      "eBPF",
+      "Service"
+    ],
+    "title": "四种转发实现：iptables、nftables、IPVS 与 eBPF"
+  },
+  {
+    "cases": [
+      "dns-delay",
+      "api-storm"
+    ],
+    "group": "course",
+    "id": "dns-path",
+    "minutes": 23,
+    "order": 39,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "程序只认 IP 地址，可我们在集群里只写一个短名字 notes 就能访问。这个名字怎么变成地址的，为什么查一次外部网站会发出 8 个问题，又为什么偶尔会恰好慢 5 秒？",
     "tags": [
       "DNS",
       "CoreDNS",
       "resolv.conf",
       "ndots",
-      "搜索域",
-      "NodeLocal DNS",
-      "TTL",
-      "NXDOMAIN",
-      "kube-dns",
-      "解析延迟"
+      "conntrack",
+      "NodeLocal DNSCache"
     ],
-    "title": "外部域名偶尔慢，集群内名字却很快"
+    "title": "DNS：名字怎样变成地址"
   },
   {
-    "group": "cluster",
+    "cases": [],
+    "group": "course",
     "id": "ingress-tls",
-    "minutes": 25,
-    "order": 10,
-    "revision": 1,
-    "summary": "一次 HTTPS 请求过入口要走三段，握手选证书、按 Host/path 找路由、再转给后端。先找到认领它的控制器，再把证书、路由规则和后端访问拆开，一段一段验。",
+    "minutes": 27,
+    "order": 40,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "集群内部的路已经全部通了，但用户在集群外面。多个网站怎样共用一个固定入口，HTTPS 在看到网页前做了什么，证书错和路由错又该怎么分清？",
     "tags": [
       "Ingress",
-      "IngressClass",
       "TLS",
-      "证书",
-      "Gateway API",
-      "HTTPRoute",
-      "502",
-      "404",
-      "pathType",
-      "SNI"
+      "SNI",
+      "证书链",
+      "Traefik",
+      "Gateway API"
     ],
-    "title": "HTTPS 不通，先看卡在握手还是路由"
+    "title": "从集群外进来：Ingress、TLS 与 Gateway API"
   },
   {
-    "group": "cluster",
+    "cases": [
+      "policy-deny"
+    ],
+    "group": "course",
     "id": "network-policy",
-    "minutes": 25,
-    "order": 11,
-    "revision": 1,
-    "summary": "同一个 client 发 DNS 查询和 HTTP 请求，先记基线，再一条条往上加出站和入站策略。每加一条，就看两条路各自通不通，读懂允许规则是怎么合起来的。",
+    "minutes": 23,
+    "order": 41,
+    "part": 6,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "集群里任意两个 Pod 默认畅通无阻，哪怕跨着命名空间。网络策略怎样把入口和出口一步步收紧，为什么一收紧出口最先坏的往往是名字解析？",
     "tags": [
       "NetworkPolicy",
-      "egress",
-      "ingress",
-      "默认拒绝",
-      "DNS 出站",
-      "CNI",
-      "policyTypes",
-      "podSelector",
-      "namespaceSelector"
+      "Calico",
+      "防火墙",
+      "Ingress",
+      "Egress",
+      "DNS"
     ],
-    "title": "加了一条出站策略，DNS 还查得动吗"
+    "title": "网络策略：默认全通，怎样收紧"
   },
   {
-    "group": "cluster",
-    "id": "pvc-csi",
-    "minutes": 30,
-    "order": 12,
+    "cases": [
+      "rollout-stuck"
+    ],
+    "group": "course",
+    "id": "config-secret",
+    "minutes": 29,
+    "order": 42,
+    "part": 7,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "一块卷从申请到能读写，要走过供应、绑定、关联节点、节点挂载几段，删的时候还有回收。从 StorageClass 和 PVC 事件读起，顺着 PV、VolumeAttachment 和节点挂载一路查到文件读写。",
+    "sectionCount": 6,
+    "summary": "同一份程序从测试走到生产，标题、地址和密码各不相同。配置该怎样交到容器手里，改了之后为什么有的会变、有的不动，放进 Secret 又真的安全吗？",
     "tags": [
-      "PVC",
+      "ConfigMap",
+      "Secret",
+      "符号链接",
+      "subPath",
+      "etcd 加密",
+      "immutable"
+    ],
+    "title": "配置与密钥：把环境差异从镜像里拆出来"
+  },
+  {
+    "cases": [
+      "mount-fail"
+    ],
+    "group": "course",
+    "id": "volume-mount",
+    "minutes": 28,
+    "order": 43,
+    "part": 7,
+    "quizAnswer": 0,
+    "revision": 2,
+    "sectionCount": 5,
+    "summary": "容器里的文件重启一次就消失，把外面的目录挂进容器就能保住数据吗？目录归 Pod 还是归节点，寿命差多远，为什么目录挂上了却写不进去？",
+    "tags": [
+      "Volume",
+      "emptyDir",
+      "hostPath",
+      "投影卷",
+      "subPath",
+      "fsGroup"
+    ],
+    "title": "卷：让数据活得比容器久"
+  },
+  {
+    "cases": [
+      "pvc-pending",
+      "mount-fail"
+    ],
+    "group": "course",
+    "id": "pvc-csi",
+    "minutes": 29,
+    "order": 44,
+    "part": 7,
+    "quizAnswer": 0,
+    "revision": 2,
+    "sectionCount": 5,
+    "summary": "归 Pod 和归节点的目录都撑不住跨机重建。三层存储对象为什么拆开，从写申请到容器里出现 /data 要经过哪四步，手滑删掉 PVC 又会发生什么？",
+    "tags": [
       "PV",
+      "PVC",
       "StorageClass",
       "CSI",
-      "WaitForFirstConsumer",
-      "VolumeAttachment",
-      "Attach",
-      "Mount",
-      "拓扑",
+      "访问模式",
       "回收策略"
     ],
-    "title": "PVC 一直 Pending，卡在存储的哪一段"
+    "title": "持久卷与 CSI：让存储脱离单台机器"
   },
   {
-    "group": "cluster",
-    "id": "rollout",
-    "minutes": 30,
-    "order": 13,
+    "cases": [],
+    "group": "course",
+    "id": "stateful-identity",
+    "minutes": 27,
+    "order": 45,
+    "part": 7,
+    "quizAnswer": 1,
     "revision": 1,
-    "summary": "给 atlas-web 改一次模板、再改坏一次就绪检查，跟着新旧 ReplicaSet、可用副本和端点看发布走到哪了。业务请求的结果另外记，最后再读一份停滞的实测记录。",
+    "sectionCount": 5,
+    "summary": "数据库的三个副本不能互相顶替：每个有自己的名字、域名和专属磁盘。StatefulSet 怎样守住这份身份，机器断网时为什么宁可卡住也不自动补，它的边界又在哪里？",
     "tags": [
-      "滚动更新",
+      "StatefulSet",
+      "Headless Service",
+      "稳定身份",
+      "partition",
+      "节点失联",
+      "Operator"
+    ],
+    "title": "有身份的应用：StatefulSet、稳定身份与边界"
+  },
+  {
+    "cases": [
+      "api-storm"
+    ],
+    "group": "course",
+    "id": "daemon-job",
+    "minutes": 27,
+    "order": 46,
+    "part": 7,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 5,
+    "summary": "网络插件要求每台机器恰好跑一份，数据迁移要求跑完就退出而不是死循环重启，定时任务撞车了怎么办？拆开看它们背后其实是同一套控制循环。",
+    "tags": [
+      "DaemonSet",
+      "Job",
+      "CronJob",
+      "退避重试",
+      "并发策略",
+      "控制循环"
+    ],
+    "title": "每台一个与跑完就走：DaemonSet、Job 与 CronJob"
+  },
+  {
+    "cases": [
+      "rollout-stuck",
+      "mount-fail"
+    ],
+    "group": "course",
+    "id": "rollout",
+    "minutes": 23,
+    "order": 47,
+    "part": 7,
+    "quizAnswer": 0,
+    "revision": 2,
+    "sectionCount": 5,
+    "summary": "点下发布以后，新旧副本按什么算式此消彼长？怎样做到升级期间一个请求都不丢，遇到起不来或几秒后才崩的坏版本又怎么挡住？",
+    "tags": [
+      "Deployment",
+      "滚动发布",
       "maxSurge",
       "maxUnavailable",
-      "修订",
-      "回滚",
-      "readiness",
-      "ProgressDeadlineExceeded",
-      "ReplicaSet",
-      "rollout"
+      "minReadySeconds",
+      "回滚"
     ],
-    "title": "请求一直成功，发布却卡住了"
+    "title": "滚动发布：新旧交替，不丢请求，坏版本停在半路"
   },
   {
-    "group": "cluster",
-    "id": "node-pressure",
+    "cases": [],
+    "group": "course",
+    "id": "hpa-pdb",
     "minutes": 25,
-    "order": 14,
-    "revision": 1,
-    "summary": "节点赶走 Pod 有两条路，一条是 kubelet 看本地资源信号，一条是控制面收不到心跳。把 Ready、Lease、资源信号和 Pod 事件排到同一条时间线上，再分别算两边的计时。",
+    "order": 48,
+    "part": 7,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 5,
+    "summary": "流量涨了怎么按公式自动加副本、撤压后为什么迟迟不减？维护机器排空时怎样用中断预算守住最低可用数，为什么它有时又会让排空一直卡住？",
     "tags": [
-      "NodeReady",
-      "租约",
-      "Lease",
-      "驱逐",
-      "Evicted",
-      "DiskPressure",
-      "MemoryPressure",
-      "QoS",
+      "HPA",
+      "metrics-server",
+      "自动伸缩",
+      "稳定窗口",
+      "PDB",
+      "驱逐"
+    ],
+    "title": "自动伸缩与中断预算：跟上流量，守住底线"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "api-authn",
+    "minutes": 37,
+    "order": 49,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "给 notes 扩容的那条命令，发出去的只是一个 HTTPS 请求。API Server 没有登录页面，也不存用户名单，它凭什么认定来的人是管理员，而不是随便一个能连上端口的人？",
+    "tags": [
+      "API Server",
+      "认证",
+      "X.509",
+      "ServiceAccount",
+      "JWT",
+      "OIDC",
+      "401",
+      "kubeconfig"
+    ],
+    "title": "认证：API Server 怎么知道你是谁"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "api-rbac",
+    "minutes": 25,
+    "order": 50,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "API Server 已经认出了 alice，却不让她扩容。直接给管理员权限当然最省事，可是那样她也能删掉整个集群。这一课从一句拒绝的报错出发，一项一项地把权限加到刚好能扩容为止。",
+    "tags": [
+      "RBAC",
+      "Role",
+      "RoleBinding",
+      "403",
+      "最小权限",
+      "冒充",
+      "Node 鉴权",
+      "防提权"
+    ],
+    "title": "鉴权：给 alice 刚好够用的权限"
+  },
+  {
+    "cases": [
+      "priority-chain"
+    ],
+    "group": "course",
+    "id": "api-admission",
+    "minutes": 34,
+    "order": 51,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "alice 有权给 notes 扩容，于是她把份数改成了 100。权限没有问题，请求也没有写错，那该由谁来说一声不行？这一课自己写一个 Webhook 接到 API Server 上，再看看它坏掉的时候，是怎样把整个集群一起拖住的。",
+    "tags": [
+      "准入",
+      "Admission Webhook",
+      "failurePolicy",
+      "CEL",
+      "ValidatingAdmissionPolicy",
+      "dry-run",
+      "API Server",
+      "自锁"
+    ],
+    "title": "准入：请求被改写和拒绝的地方"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "raft",
+    "minutes": 26,
+    "order": 52,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "整个集群的记忆都在 etcd 里，所以它不能只有一份。可是几台机器各存一份，谁说了算？断网的时候会不会各记各的？这一课从一台机器坏掉讲起，一步一步推出 Raft 的每一条规则，再把领导者杀掉、把网线拔掉，看它是不是真的这样做。",
+    "tags": [
+      "Raft",
+      "etcd",
+      "共识",
+      "多数派",
+      "任期",
+      "选举",
+      "日志复制",
+      "网络分区"
+    ],
+    "title": "Raft：几台机器怎样对一件事达成一致"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "etcd-storage",
+    "minutes": 21,
+    "order": 53,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "给 notes 改了三次份数，etcd 里存着几份？答案是都在，直到有人来清理。这一课打开 etcd 的数据目录，看它为什么从不覆盖旧数据，为什么每次写入都要等磁盘，以及空间写满的那一天该怎么办。",
+    "tags": [
+      "etcd",
+      "MVCC",
+      "revision",
+      "WAL",
+      "fsync",
+      "压缩",
+      "碎片整理",
+      "备份"
+    ],
+    "title": "etcd 怎样存下每一次修改"
+  },
+  {
+    "cases": [
+      "api-storm"
+    ],
+    "group": "course",
+    "id": "etcd-watch",
+    "minutes": 21,
+    "order": 54,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "几千个 kubelet 都想第一时间知道有没有派给自己的 Pod。每秒来问一遍，谁也受不了；改成有变化就通知，断线时漏掉的那几个又怎么补？这一课用 curl 直接去听 API Server 的通知，断开它，再接上，看它凭什么敢说一个都没漏，又在什么时候只能承认自己忘了。",
+    "tags": [
+      "Watch",
+      "List",
+      "resourceVersion",
+      "410 Gone",
+      "bookmark",
+      "watch cache",
+      "分页",
+      "API Server"
+    ],
+    "title": "Watch：怎样不漏掉任何一次变化"
+  },
+  {
+    "cases": [
+      "api-storm"
+    ],
+    "group": "course",
+    "id": "informer",
+    "minutes": 30,
+    "order": 55,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 9,
+    "summary": "一次扩容会引来五个事件，十次修改会引来十个。控制器难道要一个一个地做？断线时少掉的那个对象，又由谁来发现？这一课写一个不到一百行的小程序，听着 notes 的变化，看它怎样把十个事件并成两次活，做失败了怎样越等越久，断线回来又怎样补出一个没人通知过它的删除。",
+    "tags": [
+      "Informer",
+      "client-go",
+      "Reflector",
+      "workqueue",
+      "Lister",
+      "水平触发",
+      "resync",
+      "退避"
+    ],
+    "title": "Informer：控制器的耳朵"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "controllers",
+    "minutes": 24,
+    "order": 56,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 9,
+    "summary": "删掉一个 Pod，马上有新的补上，这件事你已经见过很多次。可是控制器的缓存总慢半拍，它刚建好的 Pod 自己还看不到，凭什么不会多建？配额满了，它会不会一口气撞墙十几次？删一个 Deployment，底下那些 Pod 又是谁去收拾的？这一课打开日志，跟着 ReplicaSet 控制器走完一圈。",
+    "tags": [
+      "控制器",
+      "Reconcile",
+      "ReplicaSet",
+      "expectations",
+      "垃圾回收",
+      "ownerReferences",
+      "finalizer",
+      "status"
+    ],
+    "title": "控制循环：看一眼，补一点，再看一眼"
+  },
+  {
+    "cases": [
+      "pending-fit"
+    ],
+    "group": "course",
+    "id": "scheduler",
+    "minutes": 21,
+    "order": 57,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 9,
+    "summary": "新建的 Pod 没有写要去哪里，由调度器来选。它看得见几百台机器，却不看它们现在忙不忙；它一次只挑一个 Pod，却能把几十个同时送出去。找不到的时候，它会留下一行很长的话，读懂它，多数 Pending 当场就有答案。这一课把调度器的日志开到最细，看它给每台机器打多少分。",
+    "tags": [
+      "调度器",
+      "kube-scheduler",
+      "Filter",
+      "Score",
+      "调度队列",
+      "assume",
+      "绑定",
+      "Pending"
+    ],
+    "title": "调度器：给 Pod 找一台机器"
+  },
+  {
+    "cases": [
+      "pvc-pending",
+      "priority-chain"
+    ],
+    "group": "course",
+    "id": "scheduling-policy",
+    "minutes": 22,
+    "order": 58,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 8,
+    "summary": "数据库要放在有固态盘的机器上，三个副本不能挤在同一个可用区，要维修的机器别再放新的，重要的服务放不下时让别人让一让。这些要求怎样告诉调度器？这一课在三个可用区里一样一样地试，最后让一个支付服务连抢三次地方，看它每次赶走谁，为什么是那一个。",
+    "tags": [
+      "节点亲和",
+      "Pod 反亲和",
       "污点",
       "容忍",
-      "inode"
+      "拓扑分布",
+      "优先级",
+      "抢占",
+      "PDB"
     ],
-    "title": "Pod 被驱逐了，是节点有压力还是失联了"
+    "title": "让 Pod 去该去的地方"
   },
   {
-    "group": "cluster",
+    "cases": [
+      "cri-timeout",
+      "oom-restart"
+    ],
+    "group": "course",
+    "id": "kubelet-sync",
+    "minutes": 32,
+    "order": 59,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 8,
+    "summary": "etcd 里写着，这个 Pod 应该在 node-2 上。可是写在纸上的东西，要有人去做。这一课站到 node-2 的 kubelet 里面，看它怎样对着清单干活，崩了怎么重来，删掉怎么收拾。最后把它身边的 containerd 卡住，看一台还在按时报平安的机器，到底还能不能干活。",
+    "tags": [
+      "kubelet",
+      "PLEG",
+      "CRI",
+      "静态 Pod",
+      "CrashLoopBackOff",
+      "优雅终止",
+      "心跳",
+      "NotReady"
+    ],
+    "title": "kubelet：把一行字变成一个进程"
+  },
+  {
+    "cases": [
+      "cpu-latency",
+      "oom-restart",
+      "pending-fit"
+    ],
+    "group": "course",
+    "id": "pod-qos",
+    "minutes": 24,
+    "order": 60,
+    "part": 8,
+    "quizAnswer": 0,
+    "revision": 1,
+    "sectionCount": 9,
+    "summary": "给容器写资源，一共就四个数：CPU 和内存，各有一个申请，一个上限。写下去以后它们变成了什么？这一课在机器上一个文件一个文件地对，再让几个程序去抢同一台机器，看申请什么时候作数，上限怎样让程序变慢，又怎样让它被杀。",
+    "tags": [
+      "requests",
+      "limits",
+      "QoS",
+      "cpu.weight",
+      "cpu.max",
+      "OOM",
+      "LimitRange",
+      "ResourceQuota"
+    ],
+    "title": "申请与上限：YAML 里的四个数去了哪里"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "control-plane-ha",
+    "minutes": 27,
+    "order": 61,
+    "part": 8,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 9,
+    "summary": "控制面的每个组件都多放一份，就能不怕坏了吗？API Server 可以，控制器却不行，两个一起干活会把 Pod 建出双份。它们靠一张条子决定谁上场。这一课把领导者杀掉、断网、冻住，看备用的那个多久接手，再看一个睡醒的旧领导者会惹出什么事。最后停掉 etcd，看整个控制面怎样一个接一个停下来。",
+    "tags": [
+      "高可用",
+      "选主",
+      "Lease",
+      "负载均衡",
+      "etcd",
+      "静态 Pod",
+      "故障"
+    ],
+    "title": "控制面也会坏，坏了以后还剩什么"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "crd",
+    "minutes": 30,
+    "order": 62,
+    "part": 9,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 7,
+    "summary": "内置的控制器都看懂了，想写一个自己的来照看 notes 的备份，第一步得先让 API Server 认识一种新对象。这一课不改 API Server 一行代码，给它交一张说明书，看它怎样在不到半秒里长出新网址、挡住错字段，以及为什么对象建好以后还是什么都不会发生。",
+    "tags": [
+      "CRD",
+      "自定义资源",
+      "Schema",
+      "校验",
+      "子资源",
+      "版本转换",
+      "API 扩展"
+    ],
+    "title": "CRD：给 API 增加一种对象"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "operator",
+    "minutes": 39,
+    "order": 63,
+    "part": 9,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 7,
+    "summary": "上一课的 NoteBook 建好了，却什么也没有发生，status 里的 2 份还是手写的假数。这一课写一个 331 行的控制器盯着它：拆开看它怎样建出三份笔记本、重跑七遍为什么一个字都不改、缩容前搬笔记在半路死掉怎么接上，以及它手里的权限有多大。",
+    "tags": [
+      "Operator",
+      "控制器",
+      "Reconcile",
+      "幂等",
+      "Finalizer",
+      "ownerReferences",
+      "权限",
+      "etcd Operator"
+    ],
+    "title": "Operator：把运维经验写成控制器"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "mesh-dataplane",
+    "minutes": 36,
+    "order": 64,
+    "part": 9,
+    "quizAnswer": 0,
+    "revision": 1,
+    "sectionCount": 6,
+    "summary": "集群里有几十个用不同语言写的服务，都要加上加密、重试和调用日志，挨个改业务代码根本改不动。这一课先用真正的 Envoy 和两条 iptables 规则亲手把流量拐进代理，再装上 Istio 核对它是不是做的同一件事，把三段连接、双向加密、证书轮换和启动次序的账算清楚。",
+    "tags": [
+      "服务网格",
+      "Sidecar",
+      "Envoy",
+      "iptables",
+      "mTLS",
+      "SPIFFE",
+      "Istio",
+      "原生 Sidecar"
+    ],
+    "title": "服务网格：Sidecar 怎样接管流量"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "mesh-control",
+    "minutes": 31,
+    "order": 65,
+    "part": 9,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 6,
+    "summary": "上一课把 Envoy 代理塞进了每个 Pod，可代理自己并不知道要把 90% 的流量给 v1、失败后重试几次、谁能读谁不能写。这一课拆开控制面 istiod，跟踪一份 YAML 怎样翻译成代理手里的五张表、一次点击怎样被重试放大成 12 次，以及控制面停摆后集群还剩什么、悄悄坏了什么。",
+    "tags": [
+      "服务网格",
+      "xDS",
+      "istiod",
+      "流量拆分",
+      "重试风暴",
+      "异常点驱逐",
+      "Gateway API",
+      "最终一致"
+    ],
+    "title": "网格的控制面：规则怎样变成代理配置"
+  },
+  {
+    "cases": [],
+    "group": "course",
+    "id": "secure-runtime",
+    "minutes": 26,
+    "order": 66,
+    "part": 9,
+    "quizAnswer": 1,
+    "revision": 1,
+    "sectionCount": 5,
+    "summary": "普通容器和宿主机共用同一个 Linux 内核，内核一旦出漏洞，Namespace 和 Cgroups 这几道墙会一起失守。这一课在同一台节点上只改一行 YAML，并排跑起普通容器、gVisor 和 Kata，看同一条 uname 为什么答出三个内核版本、宿主机内核到底看到了谁，以及这份隔离要付多少账。",
+    "tags": [
+      "安全容器",
+      "gVisor",
+      "Kata Containers",
+      "RuntimeClass",
+      "shim v2",
+      "系统调用",
+      "隔离",
+      "Overhead"
+    ],
+    "title": "更硬的边界：gVisor 与 Kata"
+  },
+  {
+    "cases": [
+      "disk-pressure"
+    ],
+    "group": "course",
+    "id": "node-pressure",
+    "minutes": 49,
+    "order": 67,
+    "part": 10,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 7,
+    "summary": "容器的上限管得住自己，却管不住整台机器被所有人一起吃光。这一课把节点逼到内存、进程编号和磁盘三条红线，看 kubelet 驱逐与 Linux 内核 OOM 怎样赛跑，再拉掉一台机器的电源，分清资源压力和节点失联两套完全不同的驱逐。",
+    "tags": [
+      "节点压力",
+      "驱逐",
+      "Allocatable",
+      "OOM",
+      "镜像回收",
+      "DiskPressure",
+      "节点失联",
+      "Lease"
+    ],
+    "title": "节点压力与驱逐：机器自己撑不住的时候"
+  },
+  {
+    "cases": [],
+    "group": "course",
     "id": "observe-slo",
     "minutes": 30,
-    "order": 15,
-    "revision": 1,
-    "summary": "拿一组请求计数和十个延迟值，自己把可用性、错误预算、燃烧率和分位数算一遍，再换成直方图桶看估计差多少。算对了口径，再决定按 RED 还是 USE 往下查。",
+    "order": 68,
+    "part": 10,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 6,
+    "summary": "节点自救了、Pod 列表也全绿，用户却说偶尔保存不了。这一课把监控里的数字从头拆开：从 /metrics 原文算速率与分位数误差，用一场真实故障演练错误预算和双窗口燃烧率，再理清指标、日志、追踪的分工以及半夜告警的底线。",
     "tags": [
+      "可观测性",
+      "Prometheus",
+      "直方图",
+      "分位数",
       "SLI",
       "SLO",
       "错误预算",
-      "燃烧率",
-      "分位数",
-      "直方图",
-      "histogram_quantile",
-      "RED",
-      "USE",
-      "告警"
+      "燃烧率"
     ],
-    "title": "告警面板上的预算和 p99，自己算一遍"
+    "title": "用数字描述好不好：指标、直方图与错误预算"
   },
   {
-    "group": "cluster",
-    "id": "hpa-pdb",
-    "minutes": 25,
-    "order": 16,
-    "revision": 1,
-    "summary": "先看指标 API 和 CPU requests，用一个小样本算出原始推荐，再读行为限制和副本状态。维护那边单独看 PDB 的健康数和 Eviction API，两个控制过程别搅在一起。",
-    "tags": [
-      "HPA",
-      "PDB",
-      "利用率",
-      "requests",
-      "metrics-server",
-      "稳定窗口",
-      "Eviction API",
-      "drain",
-      "disruptionsAllowed",
-      "容差"
-    ],
-    "title": "CPU 早就超了目标，HPA 怎么一动不动？"
-  },
-  {
-    "group": "cluster",
+    "cases": [],
+    "group": "course",
     "id": "cluster-ops",
-    "minutes": 25,
-    "order": 17,
-    "revision": 1,
-    "summary": "组件版本、证书、控制面健康、维护对象，一项项读出基线，再看 drain 预演到底覆盖了什么。禁调度、驱逐和真正恢复分开看，升级顺序和回退材料提前备好。",
+    "minutes": 29,
+    "order": 69,
+    "part": 10,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 9,
+    "summary": "集群要升级，证书会到期，备份总有一天要用上，业务却不能停。这一课把三件事都在活的集群上做一遍，看看升级的时候谁停了、谁没停，证书过期先坏的是谁，还有备份明明装回去了，为什么有的机器从此听不见新消息。",
     "tags": [
-      "kubeadm",
+      "集群升级",
       "版本偏差",
-      "证书轮换",
-      "升级顺序",
-      "cordon",
       "drain",
-      "PDB",
-      "恢复演练",
-      "readyz"
+      "证书续期",
+      "etcd 恢复",
+      "resourceVersion",
+      "kubeadm"
     ],
-    "title": "动手维护之前，哪些读数让你停下来？"
+    "title": "升级、证书与备份：给跑着的集群动手术"
   },
   {
-    "group": "cluster",
+    "cases": [],
+    "group": "course",
     "id": "management-plane",
-    "minutes": 25,
-    "order": 18,
-    "revision": 1,
-    "summary": "先认清手里的 context 走的是管理代理还是下游直连，再从直连入口读 API、看工作负载、发一次业务请求。Helm release、agent 和隧道各属一层，放到最后分开读。",
+    "minutes": 23,
+    "order": 70,
+    "part": 10,
+    "quizAnswer": 1,
+    "revision": 2,
+    "sectionCount": 9,
+    "summary": "集群从一个变成很多个，同一件事就要做很多遍，还越做越不一样。这一课在三个集群上面加一层，由它写下每个集群该是什么样，再看下面的集群怎样自己来取、自己对，然后把上面那一层的电源拔掉。最后，我们回到第一课敲下的那次回车。",
     "tags": [
+      "多集群",
       "管理面",
-      "Rancher",
-      "Helm",
-      "下游集群",
-      "cluster agent",
-      "ACE",
-      "release",
-      "三方合并",
-      "单集群边界"
+      "拉取式",
+      "GitOps",
+      "漂移",
+      "反向隧道",
+      "控制循环"
     ],
-    "title": "管理界面说 Unavailable，下游集群未必出事"
+    "title": "管理很多个集群：上面再加一层，还是那个循环"
   },
   {
     "alertTime": "15:08",

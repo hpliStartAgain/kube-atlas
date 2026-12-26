@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {el,button,link,prose,showDialog,disclosure,download} from './dom.js';
-import {mergeArchives,emptyArchive} from '../state.js';
+import {inline} from './prose.js';
+import {mergeArchives,emptyArchive,itemFor,isArticle} from '../state.js';
 export async function records(ctx,id){
  const node=el('section',{class:'reading wide records'},el('h1',{},'我的记录'));
  const input=el('input',{type:'file',accept:'.json,application/json',hidden:true,'aria-label':'导入 JSON'});
@@ -18,18 +19,23 @@ export async function records(ctx,id){
  for(const [itemId,rounds]of groups){const active=rounds.findIndex(a=>a.id===ctx.archive.active[itemId]);if(active>0)rounds.unshift(...rounds.splice(active,1));
  const item=ctx.catalog.get(itemId)??{id:itemId,title:'这次练习没有找到对应内容'};
  const row=el('article',{class:'record-item'},el('h3',{},link(item.title,ctx.routeFor(item))));
- const roundRow=a=>{let s;try{s=ctx.replay(a)}catch{}const error=ctx.archiveErrors?.get(a);
- return el('div',{class:'record-round'},el('div',{},el('span',{class:error?'bad':s?.complete?'ok':'bad'},error?'这次记录没能读取':s?.complete?'已完成':'进行中'),el('p',{class:'muted'},`${new Date(a.createdAt).toLocaleString('zh-CN')} · ${a.events?.length??0} 次操作`)),el('div',{class:'actions'},...(error?[button('导出这次记录',()=>download('kube-atlas-record.json',JSON.stringify(a,null,2)))]:[button('回看',()=>showReview(a)),button('接着做',()=>{ctx.archive.active[item.id]=a.id;ctx.save();location.hash=ctx.routeFor(item)})])),error?el('p',{class:'bad record-error'},error.message):null)};
+ const roundRow=a=>{let s;try{s=ctx.replay(a)}catch{}const error=ctx.archiveErrors?.get(a),earlier=item.revision!==undefined&&a.revision!==item.revision;
+ return el('div',{class:'record-round'},el('div',{},el('span',{class:error?'bad':s?.complete?'ok':'bad'},error?'这次记录没能读取':(earlier?'旧版课文 · ':'')+(s?.complete?'已完成':'进行中')),el('p',{class:'muted'},`${new Date(a.createdAt).toLocaleString('zh-CN')} · ${a.events?.length??0} 次操作`)),el('div',{class:'actions'},...(error?[button('导出这次记录',()=>download('kube-atlas-record.json',JSON.stringify(a,null,2)))]:[button('回看',()=>showReview(a)),earlier?link('读新版',ctx.routeFor(item)):button('接着做',()=>{ctx.archive.active[item.id]=a.id;ctx.save();location.hash=ctx.routeFor(item)+(item.sections&&s.executed.length?`/${Math.max(...s.executed)+1}`:'')})])),error?el('p',{class:'bad record-error'},error.message):null)};
  row.append(roundRow(rounds[0]));if(rounds.length>1)row.append(disclosure(`其他 ${rounds.length-1} 次练习`,...rounds.slice(1).map(roundRow)));section.append(row);
  }list.append(section);
  }for(const a of ctx.archive.attempts.filter(a=>!a||typeof a!=='object'))list.append(el('article',{class:'record-item'},el('h3',{},'这次记录没能读取'),el('p',{class:'bad'},'记录结构不完整，原内容仍可导出。'),button('导出这次记录',()=>download('kube-atlas-record.json',JSON.stringify(a,null,2)))));
  if(id){const a=ctx.archive.attempts.find(a=>a?.id===id);if(a&&!ctx.archiveErrors?.has(a))showReview(a)}
  }
- function showReview(a){const item=ctx.catalog.get(a.itemId);const s=ctx.replay(a);review.replaceChildren(el('h2',{},item.title),...s.observations.map(o=>el('div',{class:'review-entry'},el('pre',{},o.command),el('pre',{},o.output))),...a.events.filter(e=>['model','inspect','compare'].includes(e.type)).map(e=>disclosure(`原理观察 · ${e.type}`,el('pre',{},JSON.stringify(e.data,null,2)))),...(s.conclusion?[prose(s.conclusion)]:[]),...(a.notes?[prose(a.notes)]:[]));review.scrollIntoView({block:'start'})}
+ function showReview(a){const item=itemFor(ctx.catalog,a);const s=ctx.replay(a);review.replaceChildren(el('h2',{},ctx.catalog.get(a.itemId).title),...(isArticle(item)?readingReview(item,s):[]),...s.observations.map(o=>el('div',{class:'review-entry'},el('pre',{},o.command),el('pre',{},o.output))),...a.events.filter(e=>['model','inspect','compare'].includes(e.type)).map(e=>disclosure(`原理观察 · ${e.type}`,el('pre',{},JSON.stringify(e.data,null,2)))),...(s.conclusion?[prose(s.conclusion)]:[]),...(a.notes?[prose(a.notes)]:[]));review.scrollIntoView({block:'start'})}
  refresh();return node;
 }
 
-// SPDX-License-Identifier: MIT
+function readingReview(item,s){
+ const answer=(q,n,label)=>n===undefined||n===null?null:el('div',{class:'review-entry'},el('p',{},label,inline(q.prompt)),el('p',{class:n===q.answer?'ok':'bad'},'你选了：',inline(q.choices[n])),n===q.answer?null:el('p',{},'答案：',inline(q.choices[q.answer])));
+ return [el('p',{},`读过 ${s.executed.length}/${item.sections.length} 节`),el('ul',{},item.sections.filter((_,i)=>s.executed.includes(i)).map(x=>el('li',{},inline(x.title)))),
+  ...item.predictions.map((q,i)=>answer(q,s.predictions[i],'先猜一下：')),answer(item.quiz,s.quiz,'课后题：')].filter(Boolean);
+}
+
 const ACTIONS = new Set([
   'exec',
   'evidence',
@@ -57,13 +63,14 @@ export function recentAttempts(attempts) {
   );
 }
 export function reviewReasons(attempt, item) {
+  const asked = item.predictions ?? item.steps?.map((s) => s.predict);
   const reasons = new Set(),
     seen = new Set();
   let hypothesis = null;
   for (const e of attempt.events) {
     const d = e.data;
-    if (e.type === 'predict' && d.choice !== item.steps[d.index].predict.answer)
-      reasons.add(`第 ${d.index + 1} 步答错过预测题`);
+    if (e.type === 'predict' && d.choice !== asked[d.index].answer)
+      reasons.add(item.predictions ? `第 ${d.index + 1} 道预测题答错过` : `第 ${d.index + 1} 步答错过预测题`);
     if (e.type === 'quiz' && d.choice !== item.quiz.answer) reasons.add('课后题答错过');
     if (e.type === 'probe') seen.add(d.id);
     if (e.type === 'hypothesis') {

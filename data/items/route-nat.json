@@ -1,255 +1,856 @@
 {
-  "contrast": {
-    "axes": [
-      {
-        "choices": [
-          "有监听",
-          "无监听"
-        ],
-        "label": "后端端口"
-      },
-      {
-        "choices": [
-          "经原 NAT 点",
-          "直达客户端"
-        ],
-        "label": "回包路径"
-      }
-    ],
-    "cells": [
-      {
-        "check": "按同一条连接，把客户端收到的元组、后端回复的元组和 conntrack 记录对起来。",
-        "signal": "收到源是 VIP 的 SYNACK",
-        "why": "回复穿过原来的 NAT 点，反向映射把客户端当初连的服务身份还了回去。握手只差最后一个 ACK。"
-      },
-      {
-        "check": "查后端的返回路由，再读客户端收到的源地址和端口，光看 DNAT 计数不够。",
-        "signal": "后端回了 SYNACK，VIP 连接还没建起来",
-        "why": "回复直接到了客户端，源还是后端，对不上面向 VIP 的那条原始连接。后端回了，客户端也不认。"
-      },
-      {
-        "check": "把客户端收到的 RST 元组、后端端口状态和 NAT 回复方向放在一起看。",
-        "signal": "收到源是 VIP 的 RST",
-        "why": "映射把回复的身份还原了，可后端没在监听，所以拒绝了连接。回程走对了，监听照样要查。"
-      },
-      {
-        "check": "把同一条连接在两端的元组对起来，后端监听和返回路由分别查。",
-        "signal": "后端回了 RST，VIP 连接还没建起来",
-        "why": "后端没监听会回 RST，回复又绕开了映射，带着后端的源。只看「连接没建起来」，这两个条件分不开。"
-      }
-    ],
-    "cues": [
-      "客户端用什么元组发起",
-      "目的地址在哪一步改的",
-      "查路由时带了哪些条件",
-      "回复能不能对上原连接",
-      "监听和回程怎么分开验"
-    ],
-    "fixed": "用典型的 Linux 有状态 DNAT，不做 SNAT。SYN 已经到了后端，过滤放行，连接映射有效。后端有监听就回 SYNACK，没监听就回 RST。只比较这一条流。",
-    "question": "后端已经回了，这条 VIP 连接走到哪一步了？"
-  },
-  "deep": [
-    {
-      "body": "Linux 的策略路由数据库按规则决定查表的顺序，源地址、入接口、fwmark 都可能让它换一张表。同一个 IP 放在不同的 netns 里，也可能用的是另一套规则和路由表。在同一张表里，metric 不能让短前缀赢过长前缀。\n\n排查时先把 ip rule 和涉及的表都留下来，再按报文的实际条件做 route get。有 VRF、隧道或反向路径过滤的话，还要进到对应的空间，按实际方向接着查。",
-      "title": "route get 的输入，少一个都可能查错"
-    },
-    {
-      "body": "Linux v5.14 的 nf_nat_setup_info 建立和 conntrack 绑在一起的转换信息，nf_nat_packet 再按方向和 hook 去改写地址或端口。典型的转发流里，回复在路由之前做目的转换，撤掉请求方向的 SNAT；在出方向做源转换，撤掉请求方向的 DNAT。图里的回包箭头画的就是这条逻辑路径。\n\nNAT 不会替后端去监听，也不是七层代理。Kubernetes Service 可以用 iptables、IPVS、nftables 或别的数据面，本题的元组只解释转换机制，不能据此认定现场有同名的链。",
-      "title": "反向映射怎么把服务身份还回去"
-    }
+  "cases": [
+    "missing-rule"
   ],
-  "group": "runtime",
+  "evidence": "2026-12-25 实测，同一段会话。一台一次性虚拟机充当 node-1，内核 5.14.0-570.25.1.el9_6.x86_64，2 个 CPU，关闭了 IPv6；iptables 1.8.10（nf_tables）。node-2 与网关由同一虚拟机里的另外两个网络空间充当。地址全部是文档网段，MAC 为便于辨认而指定。换了规则再做新实验之前，都清空过连接记录，正文没有逐次写出。虚拟机里没有模块目录，`modprobe` 实际由 `insmod` 代为加载同一个模块。源码引自 Linux v5.14。",
+  "group": "course",
   "id": "route-nat",
-  "lab": {
-    "cleanup": "离线计算和只读查询不建网络对象。另外搭的隔离实验，由资源的主人按精确身份回收，别 flush 路由、NAT 或 conntrack 表。",
-    "commands": [
-      "python3 - <<'PY'\nclient=('192.0.2.10',41000); vip=('198.51.100.80',80)\nbackend=('203.0.113.20',8080); snat=('203.0.113.1',51000)\nprint('original',client,'->',vip)\nprint('wire to backend',snat,'->',backend)\nprint('wire reply',backend,'->',snat)\nprint('client sees',vip,'->',client)\nPY",
-      "ip rule show\nip route show table main"
-    ],
-    "expect": "离线列出四组方向明确的元组，说清 DNAT 之后拿哪个目的去查后端路由，以及回复为什么必须经过能做反向映射的那条路。",
-    "requires": "本课的地址、端口、路由规则和 conntrack 输出都是教学设定，没做现场 NAT 实验。可以离线算元组。要在另外批准过的独立网络实验里只读查询，先弄清接口和自己那条流的身份。别往实际节点上加规则、清表或删 conntrack。"
-  },
-  "minutes": 30,
-  "nodes": [
-    "客户端",
-    "入站",
-    "路由",
-    "出站",
-    "后端"
-  ],
-  "order": 8,
-  "question": "请求已经到了后端，后端也回了。回复要怎么走，客户端才认得出这是自己那条连接？",
-  "quiz": {
-    "answer": 3,
-    "choices": [
-      "VIP 的邻居解析和链路状态",
-      "DNAT 的匹配计数和规则顺序",
-      "后端的监听端口和进程状态",
-      "后端的返回路由和客户端回复元组"
-    ],
-    "prompt": "只做了 DNAT。后端收到请求、也发出了响应，客户端却还是超时。想看回复是不是绕开了 NAT 节点，先查哪组证据？",
-    "reason": "把后端的返回路由和客户端实际收到的源地址、端口一起看。回复直接回到客户端的话，源还是后端的地址，和客户端连接用的虚拟地址对不上，客户端不认。\n\nDNAT 计数在涨，很容易让人觉得规则没问题就是一切正常，可它只说明请求方向命中了规则。邻居解析和后端监听，也都回答不了回包走的是哪条路。客户端根本没抓到回包的话，就顺着回程一跳一跳往下查。"
-  },
-  "related": [
-    "bridge-fdb",
-    "service-path",
-    "policy-deny"
-  ],
-  "revision": 1,
-  "scene": "network",
-  "source": {
-    "kind": "教学推演",
-    "links": [
-      {
-        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-route.8.in",
-        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-route.8.in"
-      },
-      {
-        "title": "iproute2/iproute2 v6.11.0: man/man8/ip-rule.8",
-        "url": "https://raw.githubusercontent.com/iproute2/iproute2/v6.11.0/man/man8/ip-rule.8"
-      },
-      {
-        "title": "torvalds/linux v5.14: net/netfilter/nf_nat_core.c",
-        "url": "https://raw.githubusercontent.com/torvalds/linux/v5.14/net/netfilter/nf_nat_core.c"
-      }
-    ],
-    "note": "本课用合成的输入、规则、端口分配和元组，推演典型 Linux 转发与状态 NAT。转换机制依据固定版本源码解释，已有 Linux 观察没有覆盖 NAT、策略路由或 conntrack。"
-  },
-  "steps": [
+  "intro": [
     {
-      "command": "ip route show table main\nip route get 203.0.113.20 from 192.0.2.10 iif client0",
-      "explain": "main 表里有 203.0.113.0/24 走 backend0，也有一条默认路由走 uplink0，目标落在 /24 里，就走 backend0。同一张表里先按最长前缀匹配，前缀一样再比别的属性，/24 比 /0 更具体。\n\nroute get 是在给定输入下让内核查一次。本机发出的包和转发的包，输入不一样，所以要按实际的源地址、入接口、mark 去查，条件省掉了，查出来的就不是真实路径。",
-      "focus": 2,
-      "output": "教学推演：main 中 203.0.113.0/24 dev backend0；default via 198.51.100.1 dev uplink0。目标选 backend0，不走默认路由。",
-      "title": "带上真实的输入去查路由",
-      "why": "把目的、源地址和入接口都带上，看内核这次选了哪条路，再和路由表对照。"
+      "text": [
+        "上一课为了把路打通，我在 node-2 上加了一条路由，让它知道去 198.51.100 网段要找 node-1。"
+      ],
+      "type": "text"
     },
     {
-      "command": "ip rule show\nip route show table 100\nip route get 203.0.113.20 from 192.0.2.10 iif client0 mark 0x1",
-      "explain": "优先级 100 的规则说带 fwmark 0x1 的查 table 100，table 100 里有一条经 uplink1 的路由，同一个目标这回可能就走 uplink1 了。\n\nip rule 按优先级数值从小到大一条条看。某次 lookup 找不到能用的路由，就接着看下一条规则；特殊的路由类型按各自的语义处理。最长前缀只在当前查的这张表里比，不会把所有表的前缀拿到一起竞争。策略路由和 NAT 规则也要分开读。",
-      "focus": 2,
-      "output": "教学推演：100: fwmark 0x1 lookup 100；32766: from all lookup main。table 100 含经 uplink1 的路由；相同目标可能选 uplink1。",
-      "predict": {
-        "answer": 0,
-        "choices": [
-          "用这条规则在 table 100 找到的有效路由",
-          "跨所有路由表挑目标前缀最长的那条",
-          "比较两张表的 metric 以后再决定路径"
-        ],
-        "prompt": "main 里有目标的 /24，优先级更高的 mark 规则在 table 100 里找到了一条有效的默认路由。带这个 mark 的流量用哪个查找结果？",
-        "reason": "RPDB 决定先查哪张表，前缀匹配是在表里面做的。高优先级规则已经找到了有效路由，就不会再跨表重选。\n\n「跨表挑最长前缀」最像直觉，因为平时只用 main 一张表，最长前缀就是一切。可有了策略路由，先过规则、再查表。只有 lookup 没结果或者碰到特殊路由类型时，才按相应的语义接着往下走。"
-      },
-      "title": "带上 mark，会查哪张表",
-      "why": "路由表之外，再读规则的优先级和查表结果，看这次查询到底用了哪些条件。"
+      "text": [
+        "这在现实里行不通。容器的网段是我随手定的，机房的路由器从没听说过它，隔壁机器上也许正好用着同一个网段。我总不能每起一个容器，就去请网络管理员改一遍配置。"
+      ],
+      "type": "text"
     },
     {
-      "command": "nft list ruleset\n# 只读对照：DNAT 198.51.100.80:80 → 203.0.113.20:8080\n# POSTROUTING SNAT 源 → 203.0.113.1:51000",
-      "explain": "客户端发的是 192.0.2.10:41000 → 198.51.100.80:80。DNAT 把目的改成 203.0.113.20:8080，SNAT 再把源改成 203.0.113.1:51000，后端看到的就是一个从节点来的请求。\n\n经节点转发的典型流量，PREROUTING 的 DNAT 先改目的，然后才做转发路由选择；POSTROUTING 的 SNAT 在出方向改源。这里两种转换都用上了，不代表所有请求都得 DNAT 加 SNAT。",
-      "focus": 1,
-      "note": "51000 是本题指定的源端口，实际分配还要看规则、冲突和实现。",
-      "output": "教学推演，TCP：\n客户端发送 192.0.2.10:41000 → 198.51.100.80:80\nDNAT 后 192.0.2.10:41000 → 203.0.113.20:8080\nSNAT 后 203.0.113.1:51000 → 203.0.113.20:8080",
-      "title": "每转换一次，记一组地址和端口",
-      "why": "客户端发出时、DNAT 之后、SNAT 之后各记一组四元组，看清每次转换发生在哪儿。"
-    },
-    {
-      "command": "conntrack -L -p tcp\n# 仅比对本次实验流对应记录",
-      "explain": "original 是客户端发起时的样子，reply 是 203.0.113.20:8080 回给 203.0.113.1:51000，这正是后端那一侧实际会出现的回包。把 original 的源和目的简单对调，得不到这个元组。\n\nconntrack 状态和 NAT 映射是绑在一起的，同一连接后面的包一般沿用这个转换，不会每个包都重新挑一个后端。",
-      "focus": 3,
-      "output": "教学推演：\noriginal: src=192.0.2.10 dst=198.51.100.80 sport=41000 dport=80\nreply: src=203.0.113.20 dst=203.0.113.1 sport=8080 dport=51000",
-      "title": "把 conntrack 的两个方向对上",
-      "why": "一个字段一个字段地读 original 和 reply，再和节点两边的报文比，别光凭方向名去猜线上的地址。"
-    },
-    {
-      "command": "ip route get 203.0.113.1\n# 在隔离复现的客户端、转发点、后端比较同一连接的双向四元组",
-      "explain": "后端回给 203.0.113.1:51000，节点按映射反向改写，客户端收到的是 198.51.100.80:80 → 192.0.2.10:41000，和它当初连的一模一样。\n\n回复先匹配 conntrack，再在对应的 hook 里把地址和端口改回来。去程穿过了 NAT 节点，回程却绕开它，客户端就会收到一个意外的源，或者干脆等不到能匹配自己连接的回复。这时要查后端路由、节点的转发和过滤、连接状态，以及实际有没有 ACK。只有一条 DNAT 规则，说明不了请求完成了。",
-      "focus": 0,
-      "output": "教学推演：\n后端回包 203.0.113.20:8080 → 203.0.113.1:51000\n节点反向应用映射后，客户端收到 198.51.100.80:80 → 192.0.2.10:41000。",
-      "title": "顺着后端的回复往回走",
-      "why": "还是同一条连接。看回程和客户端收到的元组，找出地址身份是在哪儿还原的。"
+      "text": [
+        "所以这一次，node-2 什么也不改。我们只在 node-1 上动手。"
+      ],
+      "type": "text"
     }
   ],
-  "summary": "给同一条连接记下每次转换前后的地址和端口，再看策略路由、conntrack 和回程路径。",
-  "tags": [
-    "route",
-    "ip rule",
-    "DNAT",
-    "SNAT",
-    "conntrack",
-    "nftables"
+  "lead": [
+    "机房里的机器不认识容器的地址，包发得出去，回答却找不到路。这一课在宿主机上改写地址，让容器借它的名义出门，再把它的端口借给容器，最后看回包绕开它时会出什么事。"
   ],
-  "title": "后端已经回包了，客户端为什么还在等？",
-  "topology": {
-    "edges": [
-      {
-        "from": 0,
-        "kind": "forward",
-        "label": "原始目的",
-        "to": 1
-      },
-      {
-        "from": 1,
-        "kind": "forward",
-        "label": "DNAT 后查路由",
-        "to": 2
-      },
-      {
-        "from": 2,
-        "kind": "forward",
-        "label": "选定出接口",
-        "to": 3
-      },
-      {
-        "from": 3,
-        "kind": "forward",
-        "label": "SNAT 后发出",
-        "to": 4
-      },
-      {
-        "from": 4,
-        "kind": "return",
-        "label": "回复线上元组",
-        "to": 3
-      },
-      {
-        "from": 3,
-        "kind": "return",
-        "label": "撤销源转换",
-        "to": 2
-      },
-      {
-        "from": 2,
-        "kind": "return",
-        "label": "回复路由",
-        "to": 1
-      },
-      {
-        "from": 1,
-        "kind": "return",
-        "label": "撤销目的转换",
-        "to": 0
-      }
+  "minutes": 21,
+  "order": 27,
+  "part": 4,
+  "predictions": [
+    {
+      "answer": 2,
+      "choices": [
+        [
+          "失败，端口 40000 已经被 notes-a 占用"
+        ],
+        [
+          "成功，两条连接在 node-2 看来都来自 192.0.2.14 的 40000 端口"
+        ],
+        [
+          "成功，内核给其中一条换了一个源端口"
+        ]
+      ],
+      "prompt": [
+        "紧接着让 notes-b 也用源端口 40000 去访问同一个 192.0.2.12:8080，此时上一条记录还在表里。会怎样？"
+      ],
+      "reason": [
+        "如果都叫 192.0.2.14:40000，回包就分不清是谁的，所以内核登记之前会检查期待的回包有没有和别人重复，重复了就换一个端口。改地址的时候，端口也是可以一起改的。"
+      ]
+    },
+    {
+      "answer": 2,
+      "choices": [
+        [
+          "照样通，检查的是源地址是否存在，192.0.2.12 是真实存在的"
+        ],
+        [
+          "不通，node-1 会回一个拒绝"
+        ],
+        [
+          "不通，SYN 在 node-1 上被悄悄丢掉，node-2 只能等到超时"
+        ]
+      ],
+      "prompt": [
+        "把 eth1 的 rp_filter 设为 1，也就是严格模式，再做同样的访问，会怎样？"
+      ],
+      "reason": [
+        "回给 192.0.2.12 应该走 eth0，包却是从 eth1 来的，严格模式判定不符，直接丢弃，不回任何消息。另有宽松模式，值是 2，只要求这个源地址有路可回，不管从哪块网卡。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      [
+        "目标容器没有监听端口"
+      ],
+      [
+        "DNAT 规则没有命中，包没有被改写"
+      ],
+      [
+        "回包由网桥直接送达，没有经过宿主机改回源地址"
+      ]
     ],
-    "zones": [
-      {
-        "label": "请求侧",
-        "nodes": [
-          0
-        ]
-      },
-      {
-        "label": "转发节点",
-        "nodes": [
-          1,
-          2,
-          3
-        ]
-      },
-      {
-        "label": "服务侧",
-        "nodes": [
-          4
-        ]
-      }
+    "prompt": [
+      "节点上用 DNAT 把 192.0.2.14:8081 转给容器。外面的机器访问正常，同一个网桥上的另一个容器访问 192.0.2.14:8081 却总是超时。在它的网卡上抓包，能看到 SYN+ACK 回来了，源地址却是目标容器自己的地址。原因是什么？"
+    ],
+    "reason": [
+      "能收到来自目标容器的 SYN+ACK，说明 DNAT 生效了，端口也有人听。问题在于两个容器同网段，回包抄了近路，源地址没有被改回 192.0.2.14，发起方不认。让回包经过宿主机即可，例如对这类流量再做一次 MASQUERADE。"
     ]
-  }
+  },
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "先看看不改会怎样。node-1 打开转发，从 notes-a 访问 node-2，同时在 br0 和 node-2 的网卡上抓包："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ echo 1 > /proc/sys/net/ipv4/ip_forward\n[notes-a]$ curl -m 2 192.0.2.12:8080; echo $?\ncurl: (28) Connection timed out after 2001 milliseconds\n28\n$ tcpdump -nn -e -i br0 tcp or icmp\n14:19:58.858188 02:00:00:00:00:0a > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 74: 198.51.100.11.59854 > 192.0.2.12.8080: Flags [S], ... length 0\n...\n[node-2]$ tcpdump -nn -e -i eth0 tcp or icmp\n14:19:58.858402 02:00:00:00:02:14 > 02:00:00:00:02:12, ethertype IPv4 (0x0800), length 74: 198.51.100.11.59854 > 192.0.2.12.8080: Flags [S], ... length 0\n14:19:58.858467 02:00:00:00:02:12 > 6e:00:d3:97:85:c8, ethertype IPv4 (0x0800), length 74: 192.0.2.12.8080 > 198.51.100.11.59854: Flags [S.], ... length 0\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "对照同一个 SYN 在两处的样子。IP 和端口完全一样，MAC 换了一对：在容器网里，是 ",
+            {
+              "code": "0a"
+            },
+            " 发给 br0 的 ",
+            {
+              "code": "00:01"
+            },
+            "；到了机房的网里，是 node-1 的 ",
+            {
+              "code": "02:14"
+            },
+            " 发给 node-2 的 ",
+            {
+              "code": "02:12"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这就是第一部分说过的那条规律，IP 管整段旅程，MAC 只管眼前这一跳。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "SYN 到了 node-2，node-2 也回答了，这是最后一行。可是看它的目的 MAC，",
+            {
+              "code": "6e:00:d3:97:85:c8"
+            },
+            "，那是机房网关的地址，不是 node-1 的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "node-2 的路由表里只有自己的网段和一条默认路由。198.51.100.11 不在自己网段，它就照规矩交给了网关。网关也不认识这个地址，包就在那里没了下文。"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ip route\ndefault via 192.0.2.1 dev eth0 \n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.12 ",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "网络不通的时候，去的路和回的路要分开查。"
+              ]
+            },
+            " 这一次，去的路好好的，断的是回来的路。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "包出得去，回不来"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "node-2 不认识 198.51.100.11，但它认识 192.0.2.14，那是 node-1，就在同一个网段里。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那么，容器的包从 node-1 出门的时候，把源地址改成 192.0.2.14，回包不就能送到 node-1 了吗？等回包到了，node-1 再把地址改回来，交给容器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这种改写地址的做法，叫作 NAT，网络地址转换。改源地址的叫 SNAT，S 是 source。该在哪个关口改，上一课已经有了答案，在 POSTROUTING，包马上要离开的时候。因为要先查完路由，才知道从哪块网卡走、该换成谁的地址。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "规则写出来只有一行："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ iptables -t nat -A POSTROUTING -s 198.51.100.0/24 -o eth0 -j MASQUERADE",
+          "type": "code"
+        },
+        {
+          "text": [
+            "源地址在容器网段、要从 eth0 出去的包，执行 ",
+            {
+              "code": "MASQUERADE"
+            },
+            "。它是 SNAT 的一种省事的写法，字面意思是戴上面具：不用写明换成哪个地址，出口网卡现在是什么地址，就用什么。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再试一次。这回我用 ",
+            {
+              "code": "--local-port"
+            },
+            " 固定源端口为 40000，方便辨认，抓包时加了 ",
+            {
+              "code": "-v"
+            },
+            "，好把 TTL 也打出来，",
+            {
+              "code": "-K"
+            },
+            " 是不检查校验和，后面那串条件表示只抓握手的头两个包："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[notes-a]$ curl -s --local-port 40000 192.0.2.12:8080\n# notes\n$ tcpdump -nn -e -v -K -i br0 'tcp[tcpflags] & tcp-syn != 0'\n14:20:01.603751 02:00:00:00:00:0a > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 74: (tos 0x0, ttl 64, id 62846, ... length 60)\n    198.51.100.11.40000 > 192.0.2.12.8080: Flags [S], ... length 0\n14:20:01.604096 02:00:00:00:00:01 > 02:00:00:00:00:0a, ethertype IPv4 (0x0800), length 74: (tos 0x0, ttl 63, id 0, ... length 60)\n    192.0.2.12.8080 > 198.51.100.11.40000: Flags [S.], ... length 0\n$ tcpdump -nn -e -v -K -i eth0 'tcp[tcpflags] & tcp-syn != 0'\n14:20:01.603806 02:00:00:00:02:14 > 02:00:00:00:02:12, ethertype IPv4 (0x0800), length 74: (tos 0x0, ttl 63, id 62846, ... length 60)\n    192.0.2.14.40000 > 192.0.2.12.8080: Flags [S], ... length 0\n14:20:01.604066 02:00:00:00:02:12 > 02:00:00:00:02:14, ethertype IPv4 (0x0800), length 74: (tos 0x0, ttl 64, id 0, ... length 60)\n    192.0.2.12.8080 > 192.0.2.14.40000: Flags [S.], ... length 0",
+          "type": "code"
+        },
+        {
+          "text": [
+            "通了。按时间顺序，把这两个包走过的四处摆在一起："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "在哪里"
+            ],
+            [
+              "源"
+            ],
+            [
+              "目的"
+            ],
+            [
+              "TTL"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "SYN，在 br0 上"
+              ],
+              [
+                "198.51.100.11:40000"
+              ],
+              [
+                "192.0.2.12:8080"
+              ],
+              [
+                "64"
+              ]
+            ],
+            [
+              [
+                "SYN，在 eth0 上"
+              ],
+              [
+                "192.0.2.14:40000"
+              ],
+              [
+                "192.0.2.12:8080"
+              ],
+              [
+                "63"
+              ]
+            ],
+            [
+              [
+                "SYN+ACK，在 eth0 上"
+              ],
+              [
+                "192.0.2.12:8080"
+              ],
+              [
+                "192.0.2.14:40000"
+              ],
+              [
+                "64"
+              ]
+            ],
+            [
+              [
+                "SYN+ACK，在 br0 上"
+              ],
+              [
+                "192.0.2.12:8080"
+              ],
+              [
+                "198.51.100.11:40000"
+              ],
+              [
+                "63"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "从 br0 到 eth0，源地址换成了宿主机的。node-2 从头到尾只看见 192.0.2.14 在和它说话，不知道背后有个容器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "回来时再看最后一行，目的地址又变回了 198.51.100.11。容器也从头到尾不知道自己被改过名字。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "TTL 是包的剩余寿命，每经过一台路由器减一，减到零就丢弃，用来防止包在错误的路由里无限绕圈。它从 64 变成 63，说明 node-1 现在确实在当路由器。转发函数里，除去各种检查，主要就是这几步："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "c",
+          "text": "// net/ipv4/ip_forward.c，v5.14，ip_forward 节选\n\tif (ip_hdr(skb)->ttl <= 1)\n\t\tgoto too_many_hops;\n\t...\n\t/* Decrease ttl after skb cow done */\n\tip_decrease_ttl(iph);\n\t...\n\treturn NF_HOOK(NFPROTO_IPV4, NF_INET_FORWARD,\n\t\t       net, NULL, skb, skb->dev, rt->dst.dev,\n\t\t       ip_forward_finish);",
+          "type": "code"
+        },
+        {
+          "text": [
+            "检查寿命，减一，然后去过 FORWARD 那道关。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们只写了一条改源地址的规则，回来时改目的地址，是谁做的？答案在连接跟踪的记录里："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ conntrack -L -p tcp\ntcp      6 119 TIME_WAIT src=198.51.100.11 dst=192.0.2.12 sport=40000 dport=8080 src=192.0.2.12 dst=192.0.2.14 sport=8080 dport=40000 [ASSURED] mark=0 use=1\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "上一课说第二组地址看着多余，现在不多余了。第一组是容器发出时的原样，第二组是期待的回包：从 192.0.2.12 来，寄给 192.0.2.14。两组不再对称，差别恰好就是改过的地方。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "回包一到，内核用它的地址查表，对上第二组，便知道它属于这条连接，再照第一组把目的地址改回 198.51.100.11。",
+            {
+              "strong": [
+                "NAT 真正的凭据是这条记录，规则只负责在第一个包上决定怎么写它。"
+              ]
+            }
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "出门时，换上宿主机的名字"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "你可能会担心一件事。容器们出门都用同一个地址，万一两个容器恰好用了同一个源端口，回包来了，该给谁？"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        },
+        {
+          "language": "console",
+          "text": "[notes-b]$ curl -s --local-port 40000 192.0.2.12:8080\n# notes\n$ conntrack -L -p tcp\ntcp      6 119 TIME_WAIT src=198.51.100.12 dst=192.0.2.12 sport=40000 dport=8080 src=192.0.2.12 dst=192.0.2.14 sport=8080 dport=27230 [ASSURED] mark=0 use=1\ntcp      6 119 TIME_WAIT src=198.51.100.11 dst=192.0.2.12 sport=40000 dport=8080 src=192.0.2.12 dst=192.0.2.14 sport=8080 dport=40000 [ASSURED] mark=0 use=1\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "第一行是 notes-b。它自己以为用的是 40000，出门时被换成了 27230。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这里藏着一个上限。访问同一个目的地址和端口时，能用来区分连接的只有源端口，而端口号总共才六万多个。一台机器上的容器如果都拼命对同一个数据库建短连接，端口会被用光，再加上关闭后的记录还要留两分钟，就更容易不够用。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "两个容器用了同一个端口"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "出门解决了，进门呢？node-2 想访问 notes-a，可它只认识 192.0.2.14。直接访问，宿主机的 8080 上没有人："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ curl -m 3 192.0.2.14:8080; echo $?\ncurl: (7) Failed to connect to 192.0.2.14 port 8080: Connection refused\n7",
+          "type": "code"
+        },
+        {
+          "text": [
+            "思路反过来就行。寄给 192.0.2.14:8080 的包，一进门就把目的地址改成 198.51.100.11:8080。改目的地址叫 DNAT，D 是 destination。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它必须在 PREROUTING 做，赶在查路由之前。晚了的话，内核一查，目的地是本机，就会送去 INPUT，再改就来不及了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "宿主机的端口可以随意分配，我把 8080 给 notes-a，8081 给 notes-b："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ iptables -t nat -A PREROUTING -d 192.0.2.14 -p tcp --dport 8080 -j DNAT --to-destination 198.51.100.11:8080\n$ iptables -t nat -A PREROUTING -d 192.0.2.14 -p tcp --dport 8081 -j DNAT --to-destination 198.51.100.12:8080\n[node-2]$ curl -si --local-port 45678 192.0.2.14:8080 | head -2\nHTTP/1.1 200 OK\nX-Served-By: notes-a\n[node-2]$ curl -si 192.0.2.14:8081 | head -2\nHTTP/1.1 200 OK\nX-Served-By: notes-b",
+          "type": "code"
+        },
+        {
+          "text": [
+            "两个容器里监听的都是 8080，外面用 8080 和 8081 分别找到了它们。这就是常说的端口映射，",
+            {
+              "code": "docker run -p 8081:8080"
+            },
+            " 背后加的，主要就是这样一条规则。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "看第一个请求的前两个包，先是 eth0，后是 br0："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ tcpdump -nn -e -i eth0 tcp\n14:20:02.378186 02:00:00:00:02:12 > 02:00:00:00:02:14, ethertype IPv4 (0x0800), length 74: 192.0.2.12.45678 > 192.0.2.14.8080: Flags [S], ... length 0\n14:20:02.378265 02:00:00:00:02:14 > 02:00:00:00:02:12, ethertype IPv4 (0x0800), length 74: 192.0.2.14.8080 > 192.0.2.12.45678: Flags [S.], ... length 0\n...\n$ tcpdump -nn -e -i br0 tcp\n14:20:02.378221 02:00:00:00:00:01 > 02:00:00:00:00:0a, ethertype IPv4 (0x0800), length 74: 192.0.2.12.45678 > 198.51.100.11.8080: Flags [S], ... length 0\n14:20:02.378255 02:00:00:00:00:0a > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 74: 198.51.100.11.8080 > 192.0.2.12.45678: Flags [S.], ... length 0\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "SYN 进门时，目的地址从 192.0.2.14 变成了 198.51.100.11。源地址没有动，所以 notes-a 看得见真正的客户是 192.0.2.12。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "回答从 notes-a 出发，目的地是 192.0.2.12，不在自己网段，于是交给默认网关，也就是 node-1。node-1 查到记录，把源地址改回 192.0.2.14，node-2 才认得这是自己等的那个回答。"
+          ],
+          "type": "text"
+        },
+        {
+          "id": "route-nat",
+          "type": "figure"
+        },
+        {
+          "text": [
+            "顺便说一句，这条规则挂在 PREROUTING 上，只管从外面进来的包。宿主机自己去访问 192.0.2.14:8080，走的是 OUTPUT，碰不到它，仍然会被拒绝。要让本机也能用，得在 OUTPUT 上再加一条同样的。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "把宿主机的端口借给容器"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "到目前为止，去的包和回的包都从 node-1 经过。如果回包走了别的路呢？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "不用特意去造，下面这个再平常不过的访问就会碰上。从 notes-a 里面，访问 notes-b 对外公布的地址 192.0.2.14:8081："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[notes-a]$ curl -m 2 192.0.2.14:8081; echo $?\ncurl: (28) Connection timed out after 2001 milliseconds\n28\n[notes-a]$ tcpdump -nn -e -i eth0 tcp\n14:20:03.225744 02:00:00:00:00:0a > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 74: 198.51.100.11.36510 > 192.0.2.14.8081: Flags [S], ... length 0\n14:20:03.225885 02:00:00:00:00:0b > 02:00:00:00:00:0a, ethertype IPv4 (0x0800), length 74: 198.51.100.12.8080 > 198.51.100.11.36510: Flags [S.], ... length 0\n14:20:03.225891 02:00:00:00:00:0a > 02:00:00:00:00:0b, ethertype IPv4 (0x0800), length 54: 198.51.100.11.36510 > 198.51.100.12.8080: Flags [R], ... length 0\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "外面的机器能访问，同一台机器上的邻居反而不能。三行抓包把原因说清楚了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第一行，notes-a 给 192.0.2.14:8081 发 SYN。node-1 把目的地址改成 198.51.100.12:8080，转给 notes-b。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第二行，notes-b 回答。它看到来客是 198.51.100.11，和自己同一个网段，于是不找网关，经过网桥直接送给了 notes-a，源 MAC 是 ",
+            {
+              "code": "0b"
+            },
+            "，不是 br0。上一课我们数过，网桥直接转走的包，五个关口一个也不经过，自然没有人把源地址改回去。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第三行，notes-a 收到一个来自 198.51.100.12:8080 的 SYN+ACK。可它找的是 192.0.2.14:8081，从没和 198.51.100.12 打过招呼。它不认，回了一个 ",
+            {
+              "code": "[R]"
+            },
+            "，意思是立即中止。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以 NAT 有一个硬性的前提：",
+            {
+              "strong": [
+                "谁改的地址，回包就必须再经过谁。"
+              ]
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "修法是让回包不得不回来。既然 notes-b 看到同网段的来客就会抄近路，那就把来客也换掉，去和回都落在容器网段的包，源地址改成宿主机："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ iptables -t nat -A POSTROUTING -s 198.51.100.0/24 -d 198.51.100.0/24 -j MASQUERADE\n[notes-a]$ curl -si -m 2 192.0.2.14:8081 | head -2\nHTTP/1.1 200 OK\nX-Served-By: notes-b\n[notes-b]$ tcpdump -nn -e -i eth0 tcp\n14:20:05.614417 02:00:00:00:00:01 > 02:00:00:00:00:0b, ethertype IPv4 (0x0800), length 74: 198.51.100.1.36524 > 198.51.100.12.8080: Flags [S], ... length 0\n14:20:05.614451 02:00:00:00:00:0b > 02:00:00:00:00:01, ethertype IPv4 (0x0800), length 74: 198.51.100.12.8080 > 198.51.100.1.36524: Flags [S.], ... length 0\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "在 notes-b 看来，来访的是 198.51.100.1，也就是 br0，回答自然交给它。node-1 收到以后，照着记录把两头的地址都改回来。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "包从容器出来，到宿主机转个身，又回到同一张网里，像发卡一样折返，所以这种做法叫 hairpin NAT。代价也看到了，notes-b 不再知道真正的客人是谁。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "网桥那一课提过一个也叫 hairpin 的开关，两者不是一回事。那个开关管的是一帧能不能从进来的插口再出去，这里改的是 IP 地址，而且 notes-a 和 notes-b 本来就在两个插口上。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "还有另一条路，就是那一课也提过的 br_netfilter 模块。加载以后，网桥转发一帧的中途，会把里面的 IP 包也拿去过一遍 iptables 的关口。notes-b 的回答照旧抄近路，可是路上多了一次查连接记录的机会，内核照着记录，把源地址改回 192.0.2.14:8081，notes-a 就认得了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我删掉刚才那条规则，清空连接记录，换成这个办法："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ modprobe br_netfilter; cat /proc/sys/net/bridge/bridge-nf-call-iptables\n1\n[notes-a]$ curl -si -m 2 192.0.2.14:8081 | head -2\nHTTP/1.1 200 OK\nX-Served-By: notes-b",
+          "type": "code"
+        },
+        {
+          "text": [
+            "也通了。安装 Kubernetes 时，许多教程要你加载这个模块，并把 ",
+            {
+              "code": "bridge-nf-call-iptables"
+            },
+            " 设成 1，原因就在这里：同一节点上的两个 Pod 通过服务地址互访时，回包不能抄近路。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "回包绕开了宿主机，会怎样"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "回包走错路，不只发生在容器之间。宿主机自己有两块网卡时，也会遇到。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "给 node-1 和 node-2 之间再接一根线，新网卡叫 eth1，网段是 203.0.113.0/24，node-1 是 .14，node-2 是 .12。在 node-1 上也直接跑一个 notes，不放进容器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它同样监听 8080，和前面的端口映射并不冲突。映射只是一条改地址的规则，没有进程占着宿主机的 8080。而且那条规则只管寄给 192.0.2.14 的包，寄给 203.0.113.14 的，它不碰。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在让 node-2 用旧地址 192.0.2.12 作源地址，去访问 node-1 的新地址 203.0.113.14："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ curl -s -m 2 --interface 192.0.2.12 --local-port 46000 203.0.113.14:8080; echo $?\n# notes\n0\n$ tcpdump -nn -e -i eth0 tcp\n14:20:06.456624 02:00:00:00:02:14 > 02:00:00:00:02:12, ethertype IPv4 (0x0800), length 74: 203.0.113.14.8080 > 192.0.2.12.46000: Flags [S.], ... length 0\n...\n$ tcpdump -nn -e -i eth1 tcp\n14:20:06.456576 02:00:00:00:03:12 > 02:00:00:00:03:14, ethertype IPv4 (0x0800), length 74: 192.0.2.12.46000 > 203.0.113.14.8080: Flags [S], ... length 0\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "SYN 从 eth1 进来，回答却从 eth0 出去。因为查路由默认只看目的地址，要回给 192.0.2.12，自然选直连的 eth0。来去走不同的路，叫非对称路由。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这次侥幸通了，但很多环境不允许这样。有人会伪造源地址发包，内核提供了一个检查，叫 rp_filter，全称是反向路径过滤：收到包时倒过来想，如果要回给这个源地址，会不会从收到它的这块网卡出去？不会，就当作可疑的包丢掉。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 1,
+          "type": "predict"
+        },
+        {
+          "language": "console",
+          "text": "$ echo 1 > /proc/sys/net/ipv4/conf/eth1/rp_filter\n[node-2]$ curl -s -m 2 --interface 192.0.2.12 203.0.113.14:8080; echo $?\n28\n$ nstat | grep -i Reverse\nTcpExtIPReversePathFilter       2                  0.0",
+          "type": "code"
+        },
+        {
+          "text": [
+            "超时了。没有日志，抓包还能看到 SYN 到了网卡，只有这个计数器告诉你，有 2 个包因为反向路径不符被丢掉，一个是最初的 SYN，一个是隔了一秒的重发。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "正经的解决办法，是让回答从来的那根线回去。目的地址相同，却想走不同的路，就得让查路由时多看一个条件，比如源地址。这叫策略路由。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "其实内核里的路由表一直不止一张。查哪张，由一组规则决定，从编号小的开始问："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ ip rule\n0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default",
+          "type": "code"
+        },
+        {
+          "text": [
+            "local 表记着本机自己的地址，main 就是平时 ",
+            {
+              "code": "ip route"
+            },
+            " 看到的那张。我加一条规则，凡是源地址为 203.0.113.14 的，去查 100 号表，而那张表里只写着一条，从 eth1 走。这里没有写 ",
+            {
+              "code": "via"
+            },
+            " 网关，是因为 eth1 那头直接连着 node-2，它会在这根线上应答对 192.0.2.12 的 ARP 询问。真实的机房里，通常要写上那个网段的网关："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ ip rule add from 203.0.113.14 table 100; ip route add default dev eth1 table 100\n$ ip rule; ip route show table 100\n0:\tfrom all lookup local\n32765:\tfrom 203.0.113.14 lookup 100\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\ndefault dev eth1 scope link \n$ ip route get 192.0.2.12 from 203.0.113.14; ip route get 192.0.2.12\n192.0.2.12 from 203.0.113.14 dev eth1 table 100 uid 0 \n    cache \n192.0.2.12 dev eth0 src 192.0.2.14 uid 0 \n    cache \n[node-2]$ curl -s -m 2 --interface 192.0.2.12 203.0.113.14:8080; echo $?\n# notes\n0",
+          "type": "code"
+        },
+        {
+          "text": [
+            "同样是去 192.0.2.12，用哪个地址当源，就走哪块网卡。来去走了同一根线。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "rp_filter 的严格检查也通过了。它倒过来想的时候，用的是假想的回包：源地址是收到的包的目的地址 203.0.113.14，目的地址是 192.0.2.12。照这个去查，正好命中新加的规则，出口是 eth1，和包进来的网卡一致。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "以后你会看到，不少容器网络方案都会往这里加规则、加路由表。看到陌生的 ",
+            {
+              "code": "ip rule"
+            },
+            "，按编号从小到大读一遍，就知道包会听谁的。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "两根线：从哪根回去"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "容器现在能走出这台机器，外面的人也能找到它了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "出门时在 POSTROUTING 换上宿主机的源地址，进门时在 PREROUTING 换成容器的目的地址，回程照着连接跟踪的记录改回来。这一切都要求回包再次经过改地址的那台机器。绕开了，对方收到的就是一个不认识的回答。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "回头看整个第四部分，我们从一根线开始，接上网桥，打开转发，摸清了五个关口，最后用两种 NAT 连通内外。Docker 在单台机器上做的容器网络，主要就是这些东西，没有一样是它发明的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在，一台机器上的事情基本齐了。notes 有自己的视野、限额、根目录和网络，用标准的镜像分发，有守门人看着，外面也能访问它。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "可是，这台机器要是坏了呢？它上面的 notes 全都会消失。就算不坏，用的人多了，一台也不够。于是你又找来两台机器，准备跑上十份 notes。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那么，哪一份放在哪台机器上？端口怎么分才不会撞？某台机器半夜断电，谁来发现，谁把少掉的几份补到别处？补过去以后，地址变了，访问的人又怎么知道？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这些问题，前面学过的任何一个系统调用都回答不了。下一部分，我们离开单台机器，去看怎样管理一群机器。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "转发时检查并递减 TTL，再过 FORWARD",
+      "title": "Linux v5.14：net/ipv4/ip_forward.c",
+      "url": "https://github.com/torvalds/linux/blob/v5.14/net/ipv4/ip_forward.c"
+    },
+    {
+      "note": "选取不重复的地址与端口，依据连接记录改写后续的包",
+      "title": "Linux v5.14：nf_nat_core.c",
+      "url": "https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nf_nat_core.c"
+    },
+    {
+      "note": "ip_forward 与 rp_filter 的取值",
+      "title": "Linux：ip-sysctl",
+      "url": "https://docs.kernel.org/networking/ip-sysctl.html"
+    },
+    {
+      "note": "严格与宽松两种反向路径检查",
+      "title": "RFC 3704",
+      "url": "https://www.rfc-editor.org/rfc/rfc3704"
+    },
+    {
+      "note": "MASQUERADE、SNAT、DNAT",
+      "title": "iptables-extensions(8) — Linux manual page",
+      "url": "https://man7.org/linux/man-pages/man8/iptables-extensions.8.html"
+    },
+    {
+      "note": "三条默认规则与按优先级查表",
+      "title": "ip-rule(8) — Linux manual page",
+      "url": "https://man7.org/linux/man-pages/man8/ip-rule.8.html"
+    },
+    {
+      "note": "端口映射",
+      "title": "Docker：Port publishing and mapping",
+      "url": "https://docs.docker.com/engine/network/port-publishing/"
+    }
+  ],
+  "summary": "机房里的机器不认识容器的地址，包发得出去，回答却找不到路。这一课在宿主机上改写地址，让容器借它的名义出门，再把它的端口借给容器，最后看回包绕开它时会出什么事。",
+  "tags": [
+    "NAT",
+    "MASQUERADE",
+    "DNAT",
+    "端口映射",
+    "hairpin NAT",
+    "rp_filter",
+    "策略路由",
+    "非对称路由"
+  ],
+  "terms": [
+    "ip_forward",
+    "TTL",
+    "SNAT",
+    "MASQUERADE",
+    "DNAT",
+    "端口映射",
+    "hairpin NAT",
+    "rp_filter",
+    "策略路由",
+    "非对称路由"
+  ],
+  "title": "路由与 NAT：让容器走出这台机器"
 }

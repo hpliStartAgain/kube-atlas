@@ -1,0 +1,61 @@
+{
+  "contrast": true,
+  "id": "mount-propagation",
+  "nodes": [
+    "父挂载",
+    "peer group",
+    "子挂载表",
+    "bind 视图",
+    "私有实验"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "两侧 mountinfo 的 shared/master 和父子挂载关系",
+      "两侧 stat 的设备号、inode 和文件修改时间",
+      "两侧 findmnt 的文件系统类型和只读标记"
+    ]
+  },
+  "revision": 1,
+  "scene": "overlay",
+  "steps": [
+    {
+      "command": "grep \" /proc \" /proc/self/mountinfo",
+      "focus": 0,
+      "output": "历史外层节选：<id> <parent> 0:4 / /proc rw,... shared:<group> - proc proc rw",
+      "title": "在 mountinfo 里找 shared"
+    },
+    {
+      "command": "# 历史子空间已先设置递归 private，再重新挂 procfs\ngrep \" /proc \" /proc/self/mountinfo",
+      "focus": 2,
+      "output": "<inherited> <parent> 0:4 / /proc rw,... - proc proc rw\n<new> <inherited> 0:53 / /proc rw,... - proc proc rw",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "读到 one，bind 留着创建时的文件快照",
+          "读到 two，两条路径指向同一个文件",
+          "读到 one，要等挂载事件传过去才更新"
+        ]
+      },
+      "title": "设成递归 private 以后，再看 /proc"
+    },
+    {
+      "command": "# 下方 lab 在自己的 user+mount Namespace 执行此动作\nmount --bind \"$D/source\" \"$D/view\"\ncat \"$D/view/value\"",
+      "focus": 3,
+      "output": "教学预期：value=one\n从 source 写入 two 后，从 view 读取为 two",
+      "title": "用 bind 看同一个小文件"
+    },
+    {
+      "command": "findmnt -o TARGET,PROPAGATION /\n# 教学模型：父 → 子的挂载事件，随后子 → 父的挂载事件",
+      "focus": 1,
+      "output": "教学关系表：\nshared peers：双向\nslave：接收 master 的事件，不向 master 反传\nprivate：两个方向均不传播\nshared+slave：可向自己的 peer group 传播，同时接收 master",
+      "title": "挂载事件往哪个方向传"
+    },
+    {
+      "command": "# 自建 bind 对照，当前私有子空间内\numount \"$D/view\"\n# 确认不再是挂载点，再删除本次小文件和空目录",
+      "focus": 4,
+      "output": "教学预期：view 不再是挂载点\n2026-12-15 实测关联：hostOwnedMounts=0",
+      "title": "先卸载，再删目录"
+    }
+  ]
+}

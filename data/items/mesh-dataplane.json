@@ -1,0 +1,1134 @@
+{
+  "cases": [],
+  "evidence": "2026-12-26 实测，Kubernetes v1.34.10，Linux 5.14，Envoy 1.40.2（手工复现），Istio 1.32.2（集群实测）。全部命令取自同一次会话，次序与课文一致；手工复现与 Istio 两部分读数分开呈现。Ambient 模式、ztunnel、waypoint 与大流量代理 CPU 用量只有官方文档依据、未实测，换证时旧连接是否保留未单独验证，正文已标明。实验集群已使用文档网段，未做地址替换。源码引自 Linux v5.14 与 Istio 1.32.2，省略处用「// ……」标出。",
+  "group": "course",
+  "id": "mesh-dataplane",
+  "intro": [
+    {
+      "text": [
+        "上一课的 Operator 解决的是控制面扩展：让集群学会管一种新对象。应用真正跑起来以后，还有另一类重复劳动藏在流量里。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "假设集群里有二十个服务，用三种语言写成。要让它们之间全部加密、失败时按统一规矩重试、还能记录谁调了谁，就得给每种语言各写一套库，再把二十个服务全改一遍。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "服务网格换了一个思路：这些事都发生在连接上，不如在每个 Pod 旁边放一个代理容器，业务代码一行不改，把进出流量全交代理处理。这种紧挨着业务容器跑在同一个 Pod 里的代理，叫 Sidecar。"
+      ],
+      "type": "text"
+    }
+  ],
+  "lead": [
+    "集群里有几十个用不同语言写的服务，都要加上加密、重试和调用日志，挨个改业务代码根本改不动。这一课先用真正的 Envoy 和两条 iptables 规则亲手把流量拐进代理，再装上 Istio 核对它是不是做的同一件事，把三段连接、双向加密、证书轮换和启动次序的账算清楚。"
+  ],
+  "minutes": 36,
+  "order": 64,
+  "part": 9,
+  "predictions": [
+    {
+      "answer": 1,
+      "choices": [
+        [
+          "代理把请求正常发出去，只是日志里少了调用方地址"
+        ],
+        [
+          "代理替 curl 往外连的新连接又被拐回 15001，形成自己连自己的死循环"
+        ],
+        [
+          "iptables 直接拒绝加载这条规则"
+        ]
+      ],
+      "prompt": [
+        "回头看 web 侧那条规则里的 ",
+        {
+          "code": "! --uid-owner 1337"
+        },
+        "。如果忘了写这条例外，发一次 curl 会怎样？"
+      ],
+      "reason": [
+        "代理发出去的连接也是本机 OUTPUT 链上的 TCP，不按用户号放行，内核就会把它再次 REDIRECT 回 15001，代理以为来了新请求继续外连，瞬间堆满回环连接。"
+      ]
+    },
+    {
+      "answer": 1,
+      "choices": [
+        [
+          "istiod 证书过期了，拒绝给 Job 签发证书"
+        ],
+        [
+          "代理被按旧式普通容器注入，既没等代理就绪就跑了业务，业务退了代理也没跟着退出"
+        ],
+        [
+          "节点的 iptables 没开 IP 转发，导致出站包被丢弃"
+        ]
+      ],
+      "prompt": [
+        "集群启用了 Istio（默认配置，未加 PeerAuthentication），某个带 sidecar 的批处理 Job 执行完业务脚本后一直停在 ",
+        {
+          "code": "1/2 NotReady"
+        },
+        "、不进入 Completed，而且日志里显示脚本一启动请求就报退出码 7。最可能的原因是？"
+      ],
+      "reason": [
+        "业务刚起就报退出码 7（连接被拒）叠加结束后 Pod 卡在 ",
+        {
+          "code": "1/2 NotReady"
+        },
+        "，正是旧式 sidecar 的典型双症状。启用 Kubernetes 原生 Sidecar（",
+        {
+          "code": "initContainers"
+        },
+        " 加 ",
+        {
+          "code": "restartPolicy: Always"
+        },
+        "）可同时解决起停次序问题。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      [
+        {
+          "code": "ping"
+        },
+        " 走的是 ICMP，不经过只截获 TCP 的 iptables 规则，因此即使本侧 ",
+        {
+          "code": "istio-proxy"
+        },
+        " 已经挂掉或未就绪，",
+        {
+          "code": "ping"
+        },
+        " 照样通，TCP 却被拐向无人监听的 15001 端口而报连接被拒"
+      ],
+      [
+        "mTLS 证书尚未生效，代理把 HTTP 降级成了 ICMP"
+      ],
+      [
+        "kube-proxy 把 80 端口的 Service 规则删掉了，必须手工重建 Service"
+      ]
+    ],
+    "prompt": [
+      "团队把一个服务接入 Istio 后，有人在 Pod 里直接 ping 对方的 Pod IP，发现延迟只有 0.1 毫秒且全部通畅，便断定网格代理运转正常；可业务进程连 ",
+      {
+        "code": "http://notes/"
+      },
+      " 却一直报 ",
+      {
+        "code": "Connection refused"
+      },
+      "。最合理的解释是？"
+    ],
+    "reason": [
+      "Istio 注入的 REDIRECT 规则只拦截 TCP，ICMP 和 UDP 不走代理。当本侧代理没起好或崩溃时，TCP 连接仍会被规则改到本机 15001，立刻得到 Connection refused，而 ping 仍然畅通。排查时应先看 ",
+      {
+        "code": "istio-proxy"
+      },
+      " 容器状态，不能拿 ping 当健康依据。"
+    ]
+  },
+  "revision": 1,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "先不装任何网格框架，在 node-3 上亲手复现一次。脚本 ",
+            {
+              "code": "space.sh"
+            },
+            " 建出 ",
+            {
+              "code": "web"
+            },
+            "（192.0.2.101）和 ",
+            {
+              "code": "notes"
+            },
+            "（192.0.2.102）两个网络空间，用一根 veth 直连，在 notes 里跑起我们熟悉的 notes 程序。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "先看没有代理时，网线上的包是什么样："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ cat space.sh; ./space.sh up; ip -n web -br addr; ip -n notes -br addr; ss -N notes -ltnp | tail -1\n#!/bin/bash\n# space.sh up|down：两个网络空间 web 与 notes，一根网线直连；notes 里跑着 notes 程序\nM=/var/tmp/mesh-lab\nif [ \"$1\" = down ]; then for n in web notes; do for p in $(ip netns pids $n 2>/dev/null); do kill -9 $p; done; ip netns del $n 2>/dev/null; done; rm -rf $M; exit; fi\nmkdir -p $M && chmod 777 $M; cp -n /root/notes/bin/notes-v2 $M/notes; cp -n /root/mesh-bin/envoy $M/envoy; chmod 755 $M/notes $M/envoy\nip netns add web; ip netns add notes; ip link add v-web netns web type veth peer name v-notes netns notes\nip -n web addr add 192.0.2.101/24 dev v-web; ip -n notes addr add 192.0.2.102/24 dev v-notes\nfor n in web notes; do ip -n $n link set lo up; ip -n $n link set v-$n up; done\ncd $M; export NOTES_DIR=$M NOTES_TITLE=notes\nsetsid ip netns exec notes setpriv --reuid=1000 --regid=1000 --clear-groups ./notes > app.log 2>&1 < /dev/null &\nsleep 2\nlo               UNKNOWN        127.0.0.1/8 \nv-web@if2        UP             192.0.2.101/24 \nlo               UNKNOWN        127.0.0.1/8 \nv-notes@if2      UP             192.0.2.102/24 \nLISTEN 0      4096         0.0.0.0:8080      0.0.0.0:*    users:((\"notes\",pid=267850,fd=3))\n[node-3]$ (timeout 3 ip netns exec notes tcpdump -nn -A -l -i v-notes \"tcp port 8080 and tcp[((tcp[12] & 0xf0) >> 2):4] != 0\" 2>/dev/null | cut -c1-110 > cap.txt &); sleep 1; ip netns exec web curl -s -d 'buy milk' http://192.0.2.102:8080/; ip netns exec web curl -s http://192.0.2.102:8080/; sleep 3; cat cap.txt\n# notes\nbuy milk\n07:59:58.411055 IP 192.0.2.101.35580 > 192.0.2.102.8080: Flags [P.], seq 1118967454:1118967611, ack 3616021037\n...\n...V.3..POST / HTTP/1.1\nHost: 192.0.2.102:8080\nUser-Agent: curl/7.76.1\nAccept: */*\nContent-Length: 8\nContent-Type: application/x-www-form-urlencoded\n\nbuy milk\n...",
+          "type": "code"
+        },
+        {
+          "text": [
+            "网线上清清楚楚全是明文，",
+            {
+              "code": "buy milk"
+            },
+            " 谁在路上截一包都能看见。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "接着在两边各起一个真正的 Envoy 代理（1.40.2）：web 侧监听 15001 端口管出站，notes 侧监听 15006 端口管入站并转给本机 8080。两个代理都用 1337 号用户来跑，后面要靠这个号把它们认出来。web 侧开了一个 ",
+            {
+              "code": "original_dst"
+            },
+            " 过滤器，接住连接后向内核问「它原来想去哪」。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "此时代理只是坐在一旁，流量还不经过它。现在往两边的 nat 表各加一条 iptables 规则，再发一次同样的 curl，并看代理日志和连接跟踪表："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ ip netns exec web iptables -t nat -A OUTPUT -p tcp -m owner ! --uid-owner 1337 -j REDIRECT --to-ports 15001; ip netns exec notes iptables -t nat -A PREROUTING -p tcp -j REDIRECT --to-ports 15006; ip netns exec web iptables -t nat -S OUTPUT; ip netns exec notes iptables -t nat -S PREROUTING\n-P OUTPUT ACCEPT\n-A OUTPUT -p tcp -m owner ! --uid-owner 1337 -j REDIRECT --to-ports 15001\n-P PREROUTING ACCEPT\n-A PREROUTING -p tcp -j REDIRECT --to-ports 15006\n[node-3]$ ip netns exec web curl -sv http://192.0.2.102:8080/ 2>&1 | grep -vE \"^\\* (Request|Using|shutting|Conn)|^[{}]\"; cat /var/tmp/mesh-lab/web.log /var/tmp/mesh-lab/notes.log\n*   Trying 192.0.2.102:8080...\n> GET / HTTP/1.1\n> Host: 192.0.2.102:8080\n> User-Agent: curl/7.76.1\n> Accept: */*\n> \n* Mark bundle as not supporting multiuse\n< HTTP/1.1 200 OK\n< x-served-by: node-3\n< date: Sat, 26 Dec 2026 00:00:08 GMT\n< content-length: 17\n< content-type: text/plain; charset=utf-8\n< x-envoy-upstream-service-time: 1\n< server: envoy\n< \n# notes\nbuy milk\n00:00:08.140 outbound GET 200 from=192.0.2.101:41896 original_dst=192.0.2.102:8080 to=192.0.2.102:8080 3ms\n00:00:08.142 inbound  GET 200 from=192.0.2.101:41910 peer=- to=127.0.0.1:8080 1ms\n[node-3]$ ip netns exec web conntrack -L -p tcp --dport 8080 2>/dev/null | tail -3\ntcp      6 119 TIME_WAIT src=192.0.2.101 dst=192.0.2.102 sport=41896 dport=8080 src=127.0.0.1 dst=192.0.2.101 sport=15001 dport=41896 [ASSURED] mark=0 use=1\ntcp      6 431999 ESTABLISHED src=192.0.2.101 dst=192.0.2.102 sport=41910 dport=8080 src=192.0.2.102 dst=192.0.2.101 sport=8080 dport=41910 [ASSURED] mark=0 use=1",
+          "type": "code"
+        },
+        {
+          "text": [
+            "curl 一个字没改，打印的仍是 ",
+            {
+              "code": "Trying 192.0.2.102:8080"
+            },
+            "，完全不知道自己拐了弯。可响应头里多出了 ",
+            {
+              "code": "server: envoy"
+            },
+            "，两边代理日志也各记了一笔方法、状态码和耗时。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "先看 web 侧那条。",
+            {
+              "code": "-m owner"
+            },
+            " 是按发包的用户来挑，前面加感叹号表示取反，整条的意思是：只要不是 1337 号用户发出的 TCP，都拐到本机 15001。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这两条 ",
+            {
+              "code": "REDIRECT"
+            },
+            " 规则，本质就是第四部分和 Service 那一课讲过的改目的地址，只是改到了本机自己身上。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "代理接住连接时目的地址已经变成 15001，怎么知道 ",
+            {
+              "code": "original_dst"
+            },
+            " 是 ",
+            {
+              "code": "192.0.2.102:8080"
+            },
+            "？答案就在连接跟踪表里：第一条去向是 192.0.2.102:8080，回向却是 127.0.0.1:15001。第二条是代理自己往外连的，它就是 1337 号，没有被拐弯，所以两个方向的地址对得上。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "代理调用 ",
+            {
+              "code": "getsockopt"
+            },
+            " 查 ",
+            {
+              "code": "SO_ORIGINAL_DST"
+            },
+            "，内核就去连接跟踪表把原始方向的目的地抄给它："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "net/netfilter/nf_conntrack_proto.c:269-279"
+            },
+            "（Linux v5.14）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "c",
+          "text": "\th = nf_conntrack_find_get(sock_net(sk), &nf_ct_zone_dflt, &tuple);\n\tif (h) {\n\t\tstruct sockaddr_in sin;\n\t\tstruct nf_conn *ct = nf_ct_tuplehash_to_ctrack(h);\n\n\t\tsin.sin_family = AF_INET;\n\t\tsin.sin_port = ct->tuplehash[IP_CT_DIR_ORIGINAL]\n\t\t\t.tuple.dst.u.tcp.port;\n\t\tsin.sin_addr.s_addr = ct->tuplehash[IP_CT_DIR_ORIGINAL]\n\t\t\t.tuple.dst.u3.ip;\n\t\tmemset(sin.sin_zero, 0, sizeof(sin.sin_zero));",
+          "type": "code"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        },
+        {
+          "text": [
+            "去掉例外试一下，限时 2 秒看连接数："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ cat loop.sh; ./loop.sh\n#!/bin/bash\n# 去掉「放过代理自己」的那条例外，发一个请求，看 2 秒里发生了什么\nM=/var/tmp/mesh-lab; $HOME/mesh-dataplane/proxy.sh web > /dev/null                # 换一个新的代理进程，免得它沿用之前连好的连接\nip netns exec web iptables -t nat -F OUTPUT\nip netns exec web iptables -t nat -A OUTPUT -p tcp -j REDIRECT --to-ports 15001\nip netns exec web timeout 2 curl -s -o /dev/null -w '%{http_code}\\n' http://192.0.2.102:8080/; echo \"curl 退出码 $?\"\necho \"代理自己连自己的连接数 $(ss -N web -tnp state established | grep -c envoy)\"\nip netns exec web iptables -t nat -L OUTPUT -v -n | tail -1\ncurl 退出码 124\n代理自己连自己的连接数 830\n  580 34800 REDIRECT   tcp  --  *      *       0.0.0.0/0            0.0.0.0/0            redir ports 15001",
+          "type": "code"
+        },
+        {
+          "text": [
+            "2 秒里数出 830 个属于代理的连接端点。自己连自己的连接，两头都在这台机器上，各占一行，所以大约是 415 条。最后一行的 580，是新连接被这条规则拐回来的次数，比前一个数晚看了一眼，还算上了没建成的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "curl 等满 2 秒退出（124），请求根本没出这台机器。所以代理必须用一个独立用户号（Istio 约定 1337），规则才能分清谁的包要拐、谁的包要放。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "两条规则，把明文流量拐进代理"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "重建干净的两个空间，给 web、notes 和假冒者 thief 各签一张证书。证书里有一栏专门登记持有者是谁，叫 SAN，平时写域名。这里写的是一串身份名：",
+            {
+              "code": "spiffe://atlas.example/ns/demo/sa/web"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "SPIFFE 是给服务起身份名的一套统一格式。这一串分三段：",
+            {
+              "code": "atlas.example"
+            },
+            " 是由谁担保，",
+            {
+              "code": "demo"
+            },
+            " 是哪个命名空间，",
+            {
+              "code": "web"
+            },
+            " 是哪个 ServiceAccount。Pod 的地址随时会换，这个名字不会。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "给两个 Envoy 换上带 TLS 的配置，要求双方互相验证书且只认对方身份，再抓包看："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ (timeout 3 ip netns exec notes tcpdump -nn -A -l -i v-notes \"tcp port 8080 and tcp[((tcp[12] & 0xf0) >> 2):4] != 0\" 2>/dev/null | cut -c1-110 > cap.txt &); sleep 1; ip netns exec web curl -s http://192.0.2.102:8080/; sleep 3; cat cap.txt | head -12; grep -c milk cap.txt; tail -1 /var/tmp/mesh-lab/notes.log\n# notes\nbuy milk\n08:00:29.161593 IP 192.0.2.101.40092 > 192.0.2.102.8080: Flags [P.], seq 3105127694:3105127824, ack 767523328,\n...\n..atlas0...261226000022Z..261227000022Z0.0..\"0..\t*.H.............0..\n...\nZ..]...Py....I0.Q4O.i......y0w05..U......+0).'spiffe://atlas.example/ns/demo/sa/notes0...U.......+...I..O_..@.\n...\n0\n00:00:29.165 inbound  GET 200 from=192.0.2.101:40092 peer=spiffe://atlas.example/ns/demo/sa/web to=127.0.0.1:8080 1ms",
+          "type": "code"
+        },
+        {
+          "text": [
+            "应用和 curl 都没动，网线上 ",
+            {
+              "code": "milk"
+            },
+            " 出现 0 次，只剩握手时亮出的证书名和密文。notes 日志里的 ",
+            {
+              "code": "peer"
+            },
+            " 从 ",
+            {
+              "code": "-"
+            },
+            " 变成了 ",
+            {
+              "code": "spiffe://atlas.example/ns/demo/sa/web"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "从集群外进来那一课的 HTTPS 只有服务端亮证件；这里两边都亮证件、互相查身份，叫双向 TLS，简称 mTLS。那一课留下过一段缺口：TLS 在入口就解开，后面走的是明文。集群内部这一段，现在有了补法。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在切到 1337 号用户绕开本侧代理，试四次直连 notes：明文、不带证书、带同一个 CA 签给 thief 的证书、带 web 的证书："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ R=\"ip netns exec web setpriv --reuid=1337 --regid=1337 --clear-groups\"; cd /var/tmp/mesh-lab; $R curl -s http://192.0.2.102:8080/; echo \"明文直连，curl 退出码 $?\"; $R curl -s --cacert ca.crt -k https://192.0.2.102:8080/; echo \"不带证书，退出码 $?\"; $R curl -s -k --cert thief.crt --key thief.key https://192.0.2.102:8080/; echo \"同一个 CA 签的 thief，退出码 $?\"; $R curl -s -k --cert web.crt --key web.key https://192.0.2.102:8080/; echo \"web 的证书，退出码 $?\"\n明文直连，curl 退出码 52\n不带证书，退出码 55\n同一个 CA 签的 thief，退出码 56\n# notes\nbuy milk\nweb 的证书，退出码 0",
+          "type": "code"
+        },
+        {
+          "text": [
+            "前三种全被拒，连同一个 CA 签的 thief 也过不去，只有亮出 web 证件才行。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "顺便也露出一个边界：能拿到 1337 用户或网络管理权限的进程能绕开本侧代理。所以网格不能替代网络策略那一课讲的 NetworkPolicy，两者各管各的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那多走两个代理要付多少账？在同一条连接上连续发 3000 次请求，按 mTLS、不加密代理、直连三种状态各测一遍，并看两个 Envoy 占多少内存："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ cat lat.py; echo 经过两个代理加 mTLS; ip netns exec web python3 lat.py 192.0.2.102 3000; ./proxy.sh web > /dev/null; ./proxy.sh notes > /dev/null; echo 经过两个代理，不加密; ip netns exec web python3 lat.py 192.0.2.102 3000; ip netns exec web iptables -t nat -F; ip netns exec notes iptables -t nat -F; echo 直连; ip netns exec web python3 lat.py 192.0.2.102 3000; ps -o rss=,args= -C envoy | grep -v bash | cut -c1-90\n# lat.py <地址> <次数>：同一条连接上一个接一个地请求，看每次多久\nimport http.client, statistics, sys, time\nc = http.client.HTTPConnection(sys.argv[1], 8080); t = []\nfor i in range(int(sys.argv[2]) + 200):\n    a = time.perf_counter(); c.request(\"GET\", \"/\"); c.getresponse().read(); t.append((time.perf_counter() - a) * 1e6)\nt = sorted(t[200:]); print(f\"{len(t)} 次：中位数 {statistics.median(t):.0f} 微秒，p99 {t[int(len(t)*.99)]:.0f} 微秒\")\n经过两个代理加 mTLS\n3000 次：中位数 884 微秒，p99 1165 微秒\n经过两个代理，不加密\n3000 次：中位数 847 微秒，p99 1015 微秒\n直连\n3000 次：中位数 259 微秒，p99 387 微秒\n69772 /var/tmp/mesh-lab/envoy -c /var/tmp/mesh-lab/web.yaml --use-dynamic-base-id --concur\n70068 /var/tmp/mesh-lab/envoy -c /var/tmp/mesh-lab/notes.yaml --use-dynamic-base-id --conc",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这是虚拟机内的同机对比，重点看差值：经过两个代理比直连多了约 0.6 毫秒，加密本身只占几十微秒，因为握手只在建连接时做一次。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "慢在多进出两趟代理，不在加密。最后两行的第一列是内存，单位 KB，每个代理约占 70 MB。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "如果 web 侧的代理突然死了，流量会自动退回直连吗？杀掉它试一次："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ ip netns exec web iptables -t nat -A OUTPUT -p tcp -m owner ! --uid-owner 1337 -j REDIRECT --to-ports 15001; pkill -9 -f \"[e]nvoy -c /var/tmp/mesh-lab/web.yaml\"; sleep 0.5; ip netns exec web curl -sv http://192.0.2.102:8080/ 2>&1 | head -4; ip netns exec web ping -c1 -W1 192.0.2.102 | sed -n 2p\n*   Trying 192.0.2.102:8080...\n* connect to 192.0.2.102 port 8080 failed: Connection refused\n* Failed to connect to 192.0.2.102 port 8080: Connection refused\n* Closing connection 0\n64 bytes from 192.0.2.102: icmp_seq=1 ttl=64 time=0.093 ms",
+          "type": "code"
+        },
+        {
+          "text": [
+            "不会。iptables 规则还在，TCP 照样拐给已经空了的 15001，报 ",
+            {
+              "code": "Connection refused"
+            },
+            "，很容易误以为是 notes 挂了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而 ",
+            {
+              "code": "ping"
+            },
+            " 走 ICMP 不受规则管，照样通。排查网格故障时，ping 得通说明不了任何问题。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "不改应用，加上双向加密与身份"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "手工拆掉了，现在到集群里装上 Istio 1.32.2（",
+            {
+              "code": "minimal"
+            },
+            " 配置，只起控制面 ",
+            {
+              "code": "istiod"
+            },
+            "）。先看它往集群里注册的变更 Webhook："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl -n istio-system get pods\nNAME                      READY   STATUS    RESTARTS   AGE\nistiod-765d585c8b-9sjjw   1/1     Running   0          6s\n[node-1]$ kubectl get mutatingwebhookconfiguration istio-revision-tag-default -o json | jq -c '.webhooks[] | select(.name==\"namespace.sidecar-injector.istio.io\") | {name, rules, namespaceSelector, failurePolicy}'\n{\"name\":\"namespace.sidecar-injector.istio.io\",\"rules\":[{\"apiGroups\":[\"\"],\"apiVersions\":[\"v1\"],\"operations\":[\"CREATE\"],\"resources\":[\"pods\"],\"scope\":\"*\"}],\"namespaceSelector\":{\"matchExpressions\":[{\"key\":\"istio-injection\",\"operator\":\"In\",\"values\":[\"enabled\"]}]},\"failurePolicy\":\"Fail\"}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这就是准入那一课讲的变更 Webhook：只要命名空间贴着 ",
+            {
+              "code": "istio-injection=enabled"
+            },
+            "，新建 Pod 都会先送给 istiod 改一遍。留意 ",
+            {
+              "code": "failurePolicy: Fail"
+            },
+            "，istiod 停摆时会挡住新 Pod 创建，下一课我们会亲手验证。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "先在不贴标签的 demo 里部署 ",
+            {
+              "code": "app.yaml"
+            },
+            "（包含 web、notes 两个 Pod 和 notes Service，各自带 ServiceAccount），发一次请求并在 node-3 抓包；然后贴上标签，删掉重建同一份 YAML，对比变化："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl get pods -o wide | cut -c1-80; kubectl exec web -- curl -s -d \"buy milk\" http://notes/; kubectl exec web -- curl -s http://notes/\nNAME    READY   STATUS    RESTARTS   AGE   IP               NODE     NOMINATED N\nnotes   1/1     Running   0          4s    198.51.100.141   node-3   <none>     \nweb     1/1     Running   0          4s    198.51.100.95    node-2   <none>     \n# notes\nbuy milk\n[node-3]$ cat cap.txt\n08:01:08.942836 IP 198.51.100.95.53626 > 198.51.100.141.8080: Flags [P.], seq 924094582:924094651, ack 3303030\n...\n..&.i;T.GET / HTTP/1.1\nHost: notes\nUser-Agent: curl/8.16.0\nAccept: */*\n...\n# notes\nbuy milk\n[node-1]$ kubectl label ns demo istio-injection=enabled; kubectl delete -f app.yaml > /dev/null; kubectl apply -f app.yaml > /dev/null; kubectl wait --for=condition=Ready pod web notes --timeout=90s; kubectl get pods -o wide | cut -c1-80\nnamespace/demo labeled\npod/web condition met\npod/notes condition met\nNAME    READY   STATUS    RESTARTS   AGE   IP               NODE     NOMINATED N\nnotes   2/2     Running   0          5s    198.51.100.142   node-3   <none>     \nweb     2/2     Running   0          5s    198.51.100.96    node-2   <none>     \n[node-1]$ kubectl get pod notes -o json | jq -c '(.spec.initContainers[] | {name, restartPolicy, args: (.args|join(\" \")), user: .securityContext.runAsUser}), (.spec.containers[] | {name, image})'\n{\"name\":\"istio-init\",\"restartPolicy\":null,\"args\":\"istio-iptables -p 15001 -z 15006 -u 1337 -m REDIRECT -i * -x  -b * -d 15090,15021,15020 --log_output_level=default:info\",\"user\":0}\n{\"name\":\"istio-proxy\",\"restartPolicy\":\"Always\",\"args\":\"proxy sidecar --domain $(POD_NAMESPACE).svc.cluster.local --proxyLogLevel=warning --proxyComponentLogLevel=misc:error --log_output_level=default:info\",\"user\":1337}\n{\"name\":\"notes\",\"image\":\"docker.io/library/notes:v2\"}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "未注入时 Pod 是 ",
+            {
+              "code": "1/1"
+            },
+            "，跨节点网线上全是明文。贴标签重建后变成 ",
+            {
+              "code": "2/2"
+            },
+            "（已在跑的 Pod 不会自动变）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "注入了两个 init 容器：",
+            {
+              "code": "istio-init"
+            },
+            " 以 root 身份写完规则就退，参数里赫然是 ",
+            {
+              "code": "-p 15001 -z 15006 -u 1337"
+            },
+            "；",
+            {
+              "code": "istio-proxy"
+            },
+            " 以 1337 号用户常驻。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "钻进 notes Pod 的网络空间核对它的 iptables 和监听端口："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ P=$(crictl inspect $(crictl ps -q --name \"^notes$\") | jq .info.pid); nsenter -t $P -n iptables-save -t nat 2>/dev/null | grep -E \"^-A|^:ISTIO\"; nsenter -t $P -n ss -ltnp | awk \"{print \\$4, \\$6}\"\n...\n-A PREROUTING -p tcp -j ISTIO_INBOUND\n-A OUTPUT -j ISTIO_OUTPUT\n-A ISTIO_INBOUND -p tcp -m tcp --dport 15008 -j RETURN\n-A ISTIO_INBOUND -p tcp -m tcp --dport 15090 -j RETURN\n-A ISTIO_INBOUND -p tcp -m tcp --dport 15021 -j RETURN\n-A ISTIO_INBOUND -p tcp -m tcp --dport 15020 -j RETURN\n-A ISTIO_INBOUND -p tcp -j ISTIO_IN_REDIRECT\n-A ISTIO_IN_REDIRECT -p tcp -j REDIRECT --to-ports 15006\n...\n-A ISTIO_OUTPUT -m owner --uid-owner 1337 -j RETURN\n...\n-A ISTIO_OUTPUT -j ISTIO_REDIRECT\n-A ISTIO_REDIRECT -p tcp -j REDIRECT --to-ports 15001\nLocal Peer\n0.0.0.0:8080 users:((\"notes\",pid=269990,fd=3))\n127.0.0.1:15000 users:((\"envoy\",pid=269866,fd=18))\n0.0.0.0:15006 users:((\"envoy\",pid=269866,fd=38))\n...\n0.0.0.0:15001 users:((\"envoy\",pid=269866,fd=36))\n...\n0.0.0.0:15020 users:((\"pilot-agent\",pid=269842,fd=13))",
+          "type": "code"
+        },
+        {
+          "text": [
+            "和前面我们手写的一模一样：入站拐 15006，出站拐 15001，放过 1337 号用户，只是多排除了 15020、15021、15090 这几个健康检查和指标端口。Istio 源码里加 1337 放行规则时，注释第一句就是刚才做过的死循环实验："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "tools/istio-iptables/pkg/capture/run.go:353-358"
+            },
+            "（Istio 1.32.2）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\t\t// Avoid infinite loops. Don't redirect Envoy traffic directly back to\n\t\t// Envoy for non-loopback traffic.\n\t\t// Note that this rule is, unlike the others, protocol-independent - we want to unconditionally skip\n\t\t// all UDP/TCP packets from Envoy, regardless of dest.\n\t\tcfg.ruleBuilder.AppendRule(constants.ISTIOOUTPUT, \"nat\",\n\t\t\t\"-m\", \"owner\", \"--uid-owner\", uid, \"-j\", \"RETURN\")",
+          "type": "code"
+        },
+        {
+          "text": [
+            "先看重建后第一次访问时，在网线上抓到的包；再发一次 ",
+            {
+              "code": "curl http://notes/"
+            },
+            "，看两边代理的日志："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ head -12 cap.txt; echo 出现 milk 的行数 $(grep -c milk cap.txt)\n08:01:28.022655 IP 198.51.100.96.53098 > 198.51.100.142.8080: Flags [.], seq 1623338168:1623340964, ack 364522\n...\n.................#..... ...istio-http/1.1.istio.http/1.1.........................3........y.9..{..&X..[.....RL\n...\n出现 milk 的行数 0\n[node-1]$ kubectl exec web -c web -- curl -si http://notes/; sleep 12; kubectl logs web -c istio-proxy | grep \"GET /\" | tail -1; kubectl logs notes -c istio-proxy | grep \"GET /\" | tail -1\nHTTP/1.1 200 OK\nx-served-by: notes\ndate: Sat, 26 Dec 2026 00:01:33 GMT\ncontent-length: 17\ncontent-type: text/plain; charset=utf-8\nx-envoy-upstream-service-time: 1\nserver: envoy\n\n# notes\nbuy milk\n[2026-12-26T00:01:33.622Z] \"GET / HTTP/1.1\" 200 - via_upstream - \"-\" 0 17 2 1 \"-\" \"curl/8.16.0\" \"22bce13a-bee9-45ea-8c66-39a6e400bffe\" \"notes\" \"198.51.100.142:8080\" outbound|80||notes.demo.svc.cluster.local 198.51.100.96:53098 203.0.113.156:80 198.51.100.96:44096 - default\n[2026-12-26T00:01:33.624Z] \"GET / HTTP/1.1\" 200 - via_upstream - \"-\" 0 17 0 0 \"-\" \"curl/8.16.0\" \"22bce13a-bee9-45ea-8c66-39a6e400bffe\" \"notes\" \"198.51.100.142:8080\" inbound|8080|| 127.0.0.6:56710 198.51.100.142:8080 198.51.100.96:53098 outbound_.80_._.notes.demo.svc.cluster.local default",
+          "type": "code"
+        },
+        {
+          "text": [
+            "网线上 ",
+            {
+              "code": "milk"
+            },
+            " 出现 0 次，已经自动加密。两行日志带着同一个请求编号 ",
+            {
+              "code": "22bce13a-..."
+            },
+            "，把一次请求清清楚楚分成三段连接。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "日志末尾那一长串地址，就是这三段的两头。",
+            {
+              "code": "198.51.100.96:44096"
+            },
+            " 到 ",
+            {
+              "code": "203.0.113.156:80"
+            },
+            "，是 curl 以为自己连上的；",
+            {
+              "code": "198.51.100.96:53098"
+            },
+            " 到 ",
+            {
+              "code": "198.51.100.142:8080"
+            },
+            "，是两个代理之间的；",
+            {
+              "code": "127.0.0.6:56710"
+            },
+            " 到 ",
+            {
+              "code": "198.51.100.142:8080"
+            },
+            "，是 notes 侧的代理交给程序的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "第一段在 web 的 Pod 内（明文），第二段是两个代理跨网线通信（mTLS 加密），第三段在 notes 的 Pod 内用 127.0.0.6 交给 8080（明文）。"
+              ]
+            },
+            " 127.0.0.6 也是本机回环地址，Istio 特意不用 ",
+            {
+              "code": ".1"
+            },
+            "，好把自己发的连接认出来。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "还要注意一个关键变化：第二段目的地址直接是 notes 的 Pod IP ",
+            {
+              "code": "198.51.100.142:8080"
+            },
+            "，不再是 Service 地址 ",
+            {
+              "code": "203.0.113.156:80"
+            },
+            "。选哪个后端 Pod 改由代理亲自做主，节点的 Service 转发规则不再起作用。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "换成 Istio，做的是不是同一件事"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "我们没给 Istio 签过任何证书，它的证书从哪来？查一下 web 代理里的证书、Pod 挂载的令牌卷以及启动日志，再起一个把证书有效期缩成 60 秒的 ",
+            {
+              "code": "short"
+            },
+            " Pod 观察轮换："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ /root/mesh-bin/istioctl proxy-config secret web -o json | jq -r '.dynamicActiveSecrets[] | select(.name==\"default\") | .secret.tlsCertificate.certificateChain.inlineBytes' | base64 -d | openssl x509 -noout -issuer -dates -ext subjectAltName\nissuer=O=cluster.local\nnotBefore=Dec 25 23:59:19 2026 GMT\nnotAfter=Dec 27 00:01:19 2026 GMT\nX509v3 Subject Alternative Name: critical\n    URI:spiffe://cluster.local/ns/demo/sa/web\n[node-1]$ kubectl get pod web -o json | jq -c \".spec.volumes[] | select(.name==\\\"istio-token\\\")\"; kubectl logs web -c istio-proxy | grep -iE \"certificate|SDS server|CA Endpoint|trust\" | sed \"s/^[^\\t]*T//\" | head\n{\"name\":\"istio-token\",\"projected\":{\"defaultMode\":420,\"sources\":[{\"serviceAccountToken\":{\"audience\":\"istio-ca\",\"expirationSeconds\":43200,\"path\":\"istio-token\"}}]}}\n00:01:19.227249Z\tinfo\tusing credential fetcher of JWT type in cluster.local trust domain\n00:01:19.429968Z\tinfo\tStarting default Istio SDS Server\n00:01:19.430163Z\tinfo\tCA Endpoint istiod.istio-system.svc:15012, provider Citadel\n00:01:19.448251Z\tinfo\tsds\tStarting SDS server for workload certificates, will listen on \"var/run/secrets/workload-spiffe-uds/socket\"\n00:01:19.573124Z\tinfo\tcache\tgenerated new workload certificate\tresourceName=default latency=137.450845ms ttl=23h59m59.42688237s\n...\n[node-1]$ cat short.yaml; kubectl apply -f short.yaml; kubectl wait --for=condition=Ready pod short --timeout=60s; for i in 1 2 3 4; do date +%T; /root/mesh-bin/istioctl proxy-config secret short | grep \"^default\" | tr -s \" \"; kubectl exec short -c short -- curl -s -o /dev/null -w \"%{http_code}\\n\" http://notes/; sleep 25; done; kubectl get pod short\napiVersion: v1\nkind: Pod\nmetadata:\n  name: short\n  namespace: demo\n  annotations:                                             # 证件只要 1 分钟有效，好在一次实验里看到换证\n    proxy.istio.io/config: '{\"proxyMetadata\": {\"SECRET_TTL\": \"60s\"}}'\nspec:\n  serviceAccountName: web\n  terminationGracePeriodSeconds: 1\n  containers: [{name: short, image: \"quay.io/curl/curl:8.16.0\", command: [sleep, \"86400\"]}]\npod/short created\npod/short condition met\n08:01:52\ndefault Cert Chain ACTIVE true 0a8cb17b2175c51bf6dc6c4d9de9d5a4 2026-12-26T00:02:50Z 2026-12-25T23:59:50Z\n200\n08:02:18\ndefault Cert Chain ACTIVE true 0a8cb17b2175c51bf6dc6c4d9de9d5a4 2026-12-26T00:02:50Z 2026-12-25T23:59:50Z\n200\n08:02:43\ndefault Cert Chain ACTIVE true 77fd3e8129f62cb1910656b40b792831 2026-12-26T00:03:20Z 2026-12-26T00:00:20Z\n200\n08:03:08\ndefault Cert Chain ACTIVE true bd82fc91927b63a3f5dd8e8ad0518e8f 2026-12-26T00:03:49Z 2026-12-26T00:00:49Z\n200\nNAME    READY   STATUS    RESTARTS   AGE\nshort   2/2     Running   0          106s",
+          "type": "code"
+        },
+        {
+          "text": [
+            "领证全程走五步：kubelet 挂上受众为 ",
+            {
+              "code": "istio-ca"
+            },
+            " 的投影令牌；",
+            {
+              "code": "istio-proxy"
+            },
+            " 容器里还有一个照看 Envoy 的管家进程 ",
+            {
+              "code": "pilot-agent"
+            },
+            "，它在内存里生成私钥，拿令牌找 ",
+            {
+              "code": "istiod:15012"
+            },
+            " 签出 ",
+            {
+              "code": "spiffe://cluster.local/ns/demo/sa/web"
+            },
+            "（耗时 137 毫秒）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "Envoy 再向 ",
+            {
+              "code": "pilot-agent"
+            },
+            " 取证，走的是 Unix socket，它也是套接字，只是用一个文件路径代替地址和端口，只能在本机用，日志里的 ",
+            {
+              "code": ".../socket"
+            },
+            " 就是它。取证用的接口叫 SDS，专门用来递送证书。私钥既不出 Pod 也不落盘 Secret。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "看 ",
+            {
+              "code": "short"
+            },
+            " 的轮换：1 分钟证书每隔约 30 秒换一次序列号（",
+            {
+              "code": "0a8c"
+            },
+            " → ",
+            {
+              "code": "77fd"
+            },
+            " → ",
+            {
+              "code": "bd82"
+            },
+            "），请求始终是 200，重启 0 次（换证时旧长连接是否保留本课未单独验证）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "每行末尾的两个时刻，先是到期，后是生效。它们相隔 3 分钟，是因为签发时把生效时间往前写了 2 分钟，免得两台机器时钟对不齐时，新证书被当成还没生效。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "源码里换证时刻默认是到期前剩余一半有效期，再加一点抖动，避免全集群同时续证："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "security/pkg/nodeagent/cache/secretcache.go:858-871"
+            },
+            "（Istio 1.32.2）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "var rotateTime = func(secret security.SecretItem, graceRatio float64, graceRatioJitter float64) time.Duration {\n\t// stagger rotation times to prevent large fleets of clients from renewing at the same moment.\n\tjitter := (rand.Float64() * graceRatioJitter) * float64(rand.IntN(2)*2-1) // #nosec G404 -- crypto/rand not worth the cost\n\tjitterGraceRatio := graceRatio + jitter\n\tif jitterGraceRatio > 1 {\n\t\tjitterGraceRatio = 1\n\t}\n\tif jitterGraceRatio < 0 {\n\t\tjitterGraceRatio = 0\n\t}\n\tsecretLifeTime := secret.ExpireTime.Sub(secret.CreatedTime)\n\tgracePeriod := time.Duration(jitterGraceRatio * float64(secretLifeTime))\n\treturn max(time.Until(secret.ExpireTime.Add(-gracePeriod)), 0)\n}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "不过，装了 Istio 不等于集群里已经全是加密流量。我们在没注入的 ",
+            {
+              "code": "outside"
+            },
+            " 命名空间起一个普通 Pod ",
+            {
+              "code": "plain"
+            },
+            " 去访问 notes，再提交一份 ",
+            {
+              "code": "PeerAuthentication"
+            },
+            " 把模式收紧成 ",
+            {
+              "code": "STRICT"
+            },
+            "："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl create ns outside > /dev/null; kubectl -n outside run plain --image=quay.io/curl/curl:8.16.0 --overrides=\"{\\\"spec\\\":{\\\"terminationGracePeriodSeconds\\\":1}}\" --command -- sleep 86400 > /dev/null; kubectl -n outside wait --for=condition=Ready pod/plain; kubectl -n outside exec plain -- curl -s -m 3 -o /dev/null -w \"%{http_code}\\n\" http://notes.demo/; cat strict.yaml; kubectl apply -f strict.yaml; sleep 3; kubectl -n outside exec plain -- curl -sS -m 3 -o /dev/null -w \"%{http_code}\\n\" http://notes.demo/; kubectl exec web -c web -- curl -s -o /dev/null -w \"%{http_code}\\n\" http://notes/\npod/plain condition met\n200\napiVersion: security.istio.io/v1\nkind: PeerAuthentication\nmetadata: {name: default, namespace: demo}\nspec: {mtls: {mode: STRICT}}\npeerauthentication.security.istio.io/default created\n000\ncurl: (56) Recv failure: Connection reset by peer\ncommand terminated with exit code 56\n200",
+          "type": "code"
+        },
+        {
+          "text": [
+            "默认是宽容模式，没注入的客户端发明文照样返回 200，这是为了方便业务逐个迁移。加上 ",
+            {
+              "code": "STRICT"
+            },
+            " 后，明文立刻被掐断（退出码 56），网格里的 web 照常 200。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "把集群里同一次请求的三段连接，以及自动领证换证的六步放进图里看。先留在「三段连接」，点「下一步」看请求包在加网格前后怎样穿过代理与网线；再切到「领证与轮换」，一步步看令牌怎样换成证书、过半后怎样静默续证："
+          ],
+          "type": "text"
+        },
+        {
+          "id": "mesh-dataplane",
+          "type": "figure"
+        }
+      ],
+      "title": [
+        "证书怎样自动领来、自动轮换"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "代理和应用住在同一个 Pod 里，谁先起、谁后走会惹出实打实的生产故障。我们跑两个完全一样的 Job：发一次 curl 到 notes 就退出。第一个用 Istio 默认的新式原生 Sidecar，第二个加上注解 ",
+            {
+              "code": "sidecar.istio.io/nativeSidecar: \"false\""
+            },
+            " 退回旧式普通容器："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ cat job.yaml; kubectl apply -f job.yaml; kubectl wait --for=condition=Complete job/once --timeout=60s; kubectl get pods -l app=once; kubectl logs -l app=once -c once\napiVersion: batch/v1\nkind: Job\nmetadata: {name: once, namespace: demo}\nspec:\n  template:\n    metadata: {labels: {app: once}}\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: once\n        image: quay.io/curl/curl:8.16.0\n        command: [sh, -c, 'curl -s -o /dev/null -w \"%{http_code}\\n\" http://notes/; echo \"curl 退出码 $?\"']\njob.batch/once created\njob.batch/once condition met\nNAME         READY   STATUS      RESTARTS   AGE\nonce-f4hmp   0/2     Completed   0          9s\n200\ncurl 退出码 0\n[node-1]$ kubectl get pod -l app=once -o json | jq -r '.items[0].status | (.initContainerStatuses + .containerStatuses)[] | [.name, (.state.terminated.startedAt // .state.running.startedAt), (.state.terminated.finishedAt // \"-\"), (.state.terminated.exitCode|tostring)] | @tsv'\nistio-init\t2026-12-26T00:03:41Z\t2026-12-26T00:03:41Z\t0\nistio-proxy\t2026-12-26T00:03:42Z\t2026-12-26T00:03:45Z\t0\nonce\t2026-12-26T00:03:44Z\t2026-12-26T00:03:44Z\t0\n[node-1]$ diff job.yaml job-old.yaml; kubectl apply -f job-old.yaml; sleep 25; kubectl get job once-old; kubectl get pods -l app=once-old; kubectl logs -l app=once-old -c once; kubectl get pod -l app=once-old -o json | jq -c \".items[0] | {init: [.spec.initContainers[].name], containers: [.spec.containers[].name]}, (.status.containerStatuses[] | {name, state: (.state | keys[0])})\"\n3c3\n< metadata: {name: once, namespace: demo}\n---\n> metadata: {name: once-old, namespace: demo}\n6c6\n<     metadata: {labels: {app: once}}\n---\n>     metadata: {labels: {app: once-old}, annotations: {sidecar.istio.io/nativeSidecar: \"false\"}}\njob.batch/once-old created\nNAME       STATUS    COMPLETIONS   DURATION   AGE\nonce-old   Running   0/1           25s        25s\nNAME             READY   STATUS     RESTARTS   AGE\nonce-old-9wgd6   1/2     NotReady   0          26s\n000\ncurl 退出码 7\n{\"init\":[\"istio-init\"],\"containers\":[\"once\",\"istio-proxy\"]}\n{\"name\":\"istio-proxy\",\"state\":\"running\"}\n{\"name\":\"once\",\"state\":\"terminated\"}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "新旧对比很刺眼。旧式做法里 ",
+            {
+              "code": "once"
+            },
+            " 和 ",
+            {
+              "code": "istio-proxy"
+            },
+            " 同时起：curl 发请求时规则已生效但代理还没就绪，立刻失败（",
+            {
+              "code": "000"
+            },
+            "，退出码 7）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "紧接着 ",
+            {
+              "code": "once"
+            },
+            " 跑完退出了，代理却不知道该走，Pod 永远卡在 ",
+            {
+              "code": "1/2 NotReady"
+            },
+            "，Job 永远不完成。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "新式做法是 Pod 那一课提过的原生 Sidecar（Kubernetes v1.33 稳定，v1.38 无变化）：把代理放进 ",
+            {
+              "code": "initContainers"
+            },
+            " 并写 ",
+            {
+              "code": "restartPolicy: Always"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "kubelet 会等代理先起好（00:03:42）才启 ",
+            {
+              "code": "once"
+            },
+            "（00:03:44），业务退完以后再自动停掉代理（00:03:45），Job 顺利 ",
+            {
+              "code": "Completed"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看一眼节点上实测的内存账单："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-3]$ crictl stats -o json --label io.kubernetes.pod.namespace=demo | jq -r \".stats[] | select(.memory.workingSetBytes) | [.attributes.labels[\\\"io.kubernetes.pod.name\\\"], .attributes.metadata.name, ((.memory.workingSetBytes.value|tonumber)/1048576|floor|tostring) + \\\" MiB\\\"] | @tsv\"\nonce-old-9wgd6\tistio-proxy\t34 MiB\nshort\tistio-proxy\t37 MiB\nnotes\tnotes\t4 MiB\nnotes\tistio-proxy\t37 MiB\nshort\tshort\t0 MiB",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "每个 Pod 多配一个代理，换来的是透明接管，代价是每份都要多养几十 MB 内存。"
+              ]
+            },
+            " ",
+            {
+              "code": "notes"
+            },
+            " 自己才 4 MiB，",
+            {
+              "code": "istio-proxy"
+            },
+            " 占了 37 MiB。它比前面手工跑的 70 MB 小，是因为两边的 Envoy 不是同一份构建，统计口径也不一样，不能直接比大小；流量压上来，它还会再涨。集群里要是有几千个小 Pod，这笔账很可观。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "为了省下这份开销，Istio 提供了 Ambient 模式（本节未实测，架构与性能数字取自 Istio 1.32 官方文档及 1.24 性能报告）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它不再给每个 Pod 塞代理，而是每台机器跑一个共用的 ",
+            {
+              "code": "ztunnel"
+            },
+            " 只管四层加密与身份；只有需要按 HTTP 路径或请求头治理的服务，才按命名空间加一个七层 ",
+            {
+              "code": "waypoint"
+            },
+            " 代理："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "对比项"
+            ],
+            [
+              "Sidecar 模式"
+            ],
+            [
+              "Ambient 模式"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "代理在哪"
+              ],
+              [
+                "每个 Pod 塞一个 Envoy"
+              ],
+              [
+                "每台机器一个 ztunnel，按需加 waypoint"
+              ]
+            ],
+            [
+              [
+                "业务 Pod 要不要重建"
+              ],
+              [
+                "要，靠变更 Webhook 注入"
+              ],
+              [
+                "不要"
+              ]
+            ],
+            [
+              [
+                "是否解析 HTTP"
+              ],
+              [
+                "总是"
+              ],
+              [
+                "只有经过 waypoint 才解析"
+              ]
+            ],
+            [
+              [
+                "官方参考用量（1000 req/s、1 KB）"
+              ],
+              [
+                "约 0.20 vCPU、60 MB"
+              ],
+              [
+                "ztunnel 约 0.06 vCPU、12 MB；waypoint 约 0.25 vCPU、60 MB"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "此外留意版本边界：本课的 Istio 1.32 官方支持 Kubernetes 1.33 到 1.37，尚未将 v1.38 列入支持名单。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 1,
+          "type": "predict"
+        }
+      ],
+      "title": [
+        "启动退出次序、内存账单与无 Sidecar 路线"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "服务网格的数据面并没有藏着黑魔法：靠变更 Webhook 塞进两个容器，用两条 iptables 规则把进出 TCP 拐到 15001 和 15006，靠 UID 1337 避开死循环，靠内核连接跟踪表查回原始目的地址，再由 ",
+            {
+              "code": "pilot-agent"
+            },
+            " 凭投影令牌向控制面自动领证、过半静默轮换。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "透明接管的代价同样摆在明面上：每次请求多走约 0.6 毫秒，每个 Pod 多养几十 MB 内存，代理挂了流量不会退回直连，默认宽容模式也不会自动拒掉明文，起停次序则要靠原生 Sidecar 兜底。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "到这里，每个 Pod 身边的代理已经能截住流量并自动加密。可代理手里「90% 给 v1、10% 给 v2」「失败后重试几次」的规则从哪来，控制面停了以后又还剩什么？下一课，我们拆开网格的控制面。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "SPIFFE 身份、mTLS、SDS 与 PeerAuthentication",
+      "title": "Istio Security",
+      "url": "https://istio.io/v1.32/docs/concepts/security/"
+    },
+    {
+      "note": "变更 Webhook 注入机制与命名空间标签",
+      "title": "Installing the Sidecar",
+      "url": "https://istio.io/v1.32/docs/setup/additional-setup/sidecar-injection/"
+    },
+    {
+      "note": "Ambient 模式定位与适用边界",
+      "title": "Ambient Mode Overview",
+      "url": "https://istio.io/v1.32/docs/ambient/overview/"
+    },
+    {
+      "note": "ztunnel 与 waypoint 的四层七层分工",
+      "title": "Ambient Data Plane Architecture",
+      "url": "https://istio.io/v1.32/docs/ambient/architecture/data-plane/"
+    },
+    {
+      "note": "Sidecar 与 Ambient 官方资源用量参考（Istio 1.24 测量）",
+      "title": "Performance and Scalability",
+      "url": "https://istio.io/v1.32/docs/ops/deployment/performance-and-scalability/"
+    },
+    {
+      "note": "原生 Sidecar 启动与退出次序规范",
+      "title": "Sidecar Containers",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/"
+    },
+    {
+      "note": "SPIFFE 身份标识格式",
+      "title": "SPIFFE Concepts",
+      "url": "https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/"
+    },
+    {
+      "note": "REDIRECT 改写本机出站与入站目的地址",
+      "title": "Linux v5.14 nf_nat_redirect.c",
+      "url": "https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nf_nat_redirect.c#L43-L62"
+    },
+    {
+      "note": "SO_ORIGINAL_DST 从连接跟踪表读回原始目的地",
+      "title": "Linux v5.14 nf_conntrack_proto.c",
+      "url": "https://github.com/torvalds/linux/blob/v5.14/net/netfilter/nf_conntrack_proto.c#L269-L279"
+    },
+    {
+      "note": "放行 UID 1337 避免代理回环死循环",
+      "title": "Istio 1.32.2 run.go",
+      "url": "https://github.com/istio/istio/blob/1.32.2/tools/istio-iptables/pkg/capture/run.go#L353-L358"
+    },
+    {
+      "note": "本地生成私钥、CSR 签发与过半加抖动轮换算法",
+      "title": "Istio 1.32.2 secretcache.go",
+      "url": "https://github.com/istio/istio/blob/1.32.2/security/pkg/nodeagent/cache/secretcache.go#L788-L871"
+    }
+  ],
+  "summary": "集群里有几十个用不同语言写的服务，都要加上加密、重试和调用日志，挨个改业务代码根本改不动。这一课先用真正的 Envoy 和两条 iptables 规则亲手把流量拐进代理，再装上 Istio 核对它是不是做的同一件事，把三段连接、双向加密、证书轮换和启动次序的账算清楚。",
+  "tags": [
+    "服务网格",
+    "Sidecar",
+    "Envoy",
+    "iptables",
+    "mTLS",
+    "SPIFFE",
+    "Istio",
+    "原生 Sidecar"
+  ],
+  "terms": [
+    "服务网格",
+    "Sidecar",
+    "SO_ORIGINAL_DST",
+    "mTLS",
+    "SPIFFE",
+    "SDS",
+    "原生 Sidecar",
+    "Ambient"
+  ],
+  "title": "服务网格：Sidecar 怎样接管流量"
+}

@@ -60,7 +60,7 @@ const BASE = `
 let uid = 0;
 
 // frame(host, id, {label, tap, render}) → f
-//   f.W 当前画布宽（= 容器像素宽，上限 1056），f.wide 是否用宽排版（≥ 640）。
+//   f.W 当前画布宽（= 容器像素宽，上限 1056），f.wide 是否用宽排版（≥ 960，再窄就用竖排，免得字挤在一起）。
 //   f.draw(markup, H) 重画 SVG 并恢复焦点；带 data-k 的元素点击或回车时调用 tap(k)。
 //   f.hit(k, label, inner, pressed) 生成可聚焦的热点；内部带 class="fk-f" 的图形获得焦点描边。
 //   f.btn / f.seg / f.range 放进说明句右侧的操作区，只建一次，之后用返回对象的 set 更新。
@@ -84,7 +84,7 @@ export function frame(host, id, opt = {}) {
     measure() {
       const w = Math.round(root.clientWidth || host.clientWidth || 1056);
       f.W = Math.max(300, Math.min(1056, w));
-      f.wide = f.W >= 640;
+      f.wide = f.W >= 960;
       root.classList.toggle('is-narrow', !f.wide);
       return f.W;
     },

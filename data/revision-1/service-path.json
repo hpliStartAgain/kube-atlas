@@ -1,0 +1,138 @@
+{
+  "id": "service-path",
+  "nodes": [
+    "客户端 Pod",
+    "节点数据面",
+    "API Server",
+    "EndpointSlice 控制器",
+    "后端 web-a",
+    "后端 web-b"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "在客户端节点抓包，观察 SYN 是否到达后端 Pod",
+      "删除 EndpointSlice，让控制器重建",
+      "核对 Service targetPort 和节点数据面规则",
+      "核对 CoreDNS 解析结果是否等于 ClusterIP"
+    ]
+  },
+  "revision": 1,
+  "scene": "service",
+  "steps": [
+    {
+      "command": "kubectl -n atlas-lab get pods -l app=web -o wide\nkubectl -n atlas-lab get service atlas-web -o yaml\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/",
+      "focus": 0,
+      "output": "NAME    READY   STATUS    IP           NODE\nweb-a   1/1     Running   192.0.2.11  node-1\nweb-b   1/1     Running   192.0.2.12  node-1\n\nservice/atlas-web: selector app=web, port 80, targetPort 8080, clusterIP 198.51.100.21\nendpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP\n\natlas-web-a",
+      "title": "把配置和一次成功请求放在一起"
+    },
+    {
+      "command": "kubectl -n atlas-lab patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"api\"}}}'\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/",
+      "focus": 3,
+      "output": "service/atlas-web patched\nendpointslice: endpoints []（空）\n\ncurl: (7) Failed to connect（经 Service 失败）\natlas-web-a（直连 Pod IP:8080 成功）",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "端点仍为 2，控制器忽略不匹配的 selector",
+          "端点归零，经 Service 失败，直连 Pod 仍成功",
+          "端点仍为 2，kube-proxy 因标签不匹配拒绝请求",
+          "端点归零，kubelet 随后重启两个 Pod"
+        ]
+      },
+      "title": "只把 selector 改成 app=api"
+    },
+    {
+      "command": "kubectl -n atlas-lab patch service atlas-web --type=merge -p '{\"spec\":{\"selector\":{\"app\":\"web\"}}}'\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/",
+      "focus": 2,
+      "output": "service/atlas-web patched\nendpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP\n\natlas-web-a",
+      "title": "改回 app=web，再取一组结果"
+    },
+    {
+      "command": "kubectl -n atlas-lab patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":80}]}}'\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://192.0.2.11:8080/",
+      "focus": 1,
+      "output": "service/atlas-web patched\nendpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 80/TCP\n\ncurl: (7) Failed to connect（经 Service 失败）\natlas-web-a（直连 Pod IP:8080 成功）",
+      "title": "selector 不动，只改 targetPort"
+    },
+    {
+      "command": "kubectl -n atlas-lab patch service atlas-web --type=merge -p '{\"spec\":{\"ports\":[{\"port\":80,\"targetPort\":8080}]}}'\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- curl -s --max-time 2 http://atlas-web.atlas-lab.svc.cluster.local/",
+      "focus": 4,
+      "output": "service/atlas-web patched\nendpointslice: endpoints web-a(ready=true), web-b(ready=true), ports 8080/TCP\n\natlas-web-b",
+      "title": "改回 8080，重新发 Service 请求"
+    },
+    {
+      "command": "kubectl -n kube-system get configmap kube-proxy -o yaml\n# 仅在获准登录实验节点时执行（只读）：\niptables-save | grep -i atlas-web",
+      "focus": 1,
+      "output": "kube-proxy configmap: mode 字段以集群实际配置为准（iptables / ipvs / nftables）\n节点侧（教学推演样例）：KUBE-SVC-* 链包含两条概率 DNAT 规则，分别指向 192.0.2.11:8080 与 192.0.2.12:8080",
+      "title": "到节点数据面看转发配置"
+    }
+  ],
+  "topology": {
+    "edges": [
+      {
+        "from": 3,
+        "kind": "control",
+        "label": "WATCH Service/Pod 并写入 EndpointSlice",
+        "to": 2
+      },
+      {
+        "from": 1,
+        "kind": "control",
+        "label": "WATCH Service 与 EndpointSlice",
+        "to": 2
+      },
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "请求 ClusterIP:80",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "DNAT 到 PodIP:8080",
+        "to": 4
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "DNAT 到 PodIP:8080（另一后端）",
+        "to": 5
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "响应沿 conntrack 原路返回",
+        "to": 0
+      },
+      {
+        "from": 5,
+        "kind": "return",
+        "label": "响应沿 conntrack 原路返回",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "请求发起节点",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "控制面",
+        "nodes": [
+          2,
+          3
+        ]
+      },
+      {
+        "label": "后端节点",
+        "nodes": [
+          4,
+          5
+        ]
+      }
+    ]
+  }
+}

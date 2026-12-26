@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "observe-slo",
+  "nodes": [
+    "请求样本",
+    "SLI 计算",
+    "SLO 与预算",
+    "分位数与直方图",
+    "RED/USE 指标",
+    "告警调查"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "重启服务，清理可能的积压和连接",
+      "按端点、实例拆分分布，并抽取尾部样本",
+      "把告警阈值提高到 1 秒再观察",
+      "立刻加副本分摊负载"
+    ]
+  },
+  "revision": 1,
+  "scene": "flow",
+  "steps": [
+    {
+      "command": "python3 - <<'EOF'\ntotal, good = 1000, 990\nprint('availability SLI =', good/total)\nEOF",
+      "focus": 1,
+      "output": "availability SLI = 0.99",
+      "title": "先说清什么算成功，再算 SLI"
+    },
+    {
+      "command": "python3 - <<'EOF'\ntotal, good, slo = 1000, 990, 0.995\nallowed = total*(1-slo)\nerrors = total-good\nprint('allowed errors =', allowed)\nprint('actual errors =', errors)\nprint('budget remaining =', allowed-errors)\nprint('burn rate =', (errors/total)/(1-slo))\nEOF",
+      "focus": 2,
+      "output": "allowed errors = 5.0\nactual errors = 10\nbudget remaining = -5.0\nburn rate = 2.0",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "还剩 5 个失败额度",
+          "预算已耗尽，超支 5 个",
+          "还剩 50 个失败额度",
+          "没有延迟数据，暂时算不了"
+        ]
+      },
+      "title": "允许失败多少，实际失败多少"
+    },
+    {
+      "command": "python3 - <<'EOF'\nimport math\nd = sorted([40,55,60,80,90,120,150,200,350,900])\nfor q in (0.5,0.9,0.99):\n    print(f'p{int(q*100)} =', d[math.ceil(q*len(d))-1])\nprint('latency SLI (<300ms) =', sum(x<300 for x in d)/len(d))\nEOF",
+      "focus": 3,
+      "output": "p50 = 90\np90 = 350\np99 = 900\nlatency SLI (<300ms) = 0.9",
+      "title": "这份延迟报告里，哪一行算错了？"
+    },
+    {
+      "command": "python3 - <<'EOF'\n# 桶累计计数：le=100:5, le=200:8, le=500:9, +Inf:10\nbuckets=[(100,5),(200,8),(500,9),(float('inf'),10)]\ndef hq(q):\n    rank=q*10; prev_b,prev_c=0,0\n    for b,c in buckets:\n        if c>=rank:\n            return prev_b+(b-prev_b)*(rank-prev_c)/(c-prev_c)\n        prev_b,prev_c=b,c\nprint('histogram p50 ~', hq(0.5))\nprint('histogram p90 ~', hq(0.9))\nEOF",
+      "focus": 3,
+      "output": "histogram p50 ~ 100.0\nhistogram p90 ~ 500.0",
+      "title": "同一组值，换成累计桶再算"
+    },
+    {
+      "command": "python3 - <<'EOF'\nerrors,total,slo=10,1000,0.995\nburn=(errors/total)/(1-slo)\nprint('burn rate =', burn)\nprint('1h 窗口按此速度消耗预算比例 =', burn*(3600/ (30*24*3600)))\nEOF",
+      "focus": 5,
+      "output": "burn rate = 2.0\n1h 窗口按此速度消耗预算比例 = 0.002777777777777778\n（教学推演：30 天预算窗口下，燃烧率 2 持续 1 小时消耗约 0.28% 的月度预算）",
+      "title": "指标对回服务和资源，再定调查顺序"
+    }
+  ]
+}

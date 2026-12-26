@@ -1,158 +1,1065 @@
 {
-  "deep": [
-    {
-      "body": "配置里的三组字段各对应一个动作：namespaces 建立或加入命名空间，resources 应用 cgroup 限额，mounts 准备挂载。runc v1.3.3 的 prepareRootfs 负责准备根目录和挂载，后面的初始化路径再完成切根这些工作。\n\n想看有没有生效，用 state 里的宿主 PID 去找 /proc/<PID>/ns、mountinfo 和 cgroup，再读资源控制文件。配置本身证明不了隔离已经建好。namespace 的 path 留空是新建空间，填一个合法的句柄路径是加入已有空间，这两种写法决定了完全不同的共享关系。",
-      "title": "配置最后落到了哪儿"
-    },
-    {
-      "body": "execve 找得到入口文件，不代表依赖都齐了。脚本要顺着 shebang 找解释器，动态 ELF 要顺着 PT_INTERP 找动态链接器，程序跑起来还可能要读证书、时区和配置。本例只放了一个可信的静态 Go 程序加 procfs，就是为了让每加一个挂载，它的作用都一眼看得出来。\n\nroot.readonly 只管根挂载，bind、tmpfs 和可写卷的权限要分别看。网络、设备、能力集、Seccomp、用户映射，还有内核漏洞，都会影响隔离边界。这次能跑成功，只说明这个固定程序能跑。",
-      "title": "入口文件在，为什么还缺东西"
-    },
-    {
-      "body": "打开「复现实验」里的「把文件层、进程和私有网络接起来」（linux-container-stack），先看第 2 步。控制进程从合并目录写了 state/marker.txt，之后下层还是 base-marker，上层和合并视图都读到 copy-up-marker。这次写入发生在组装阶段，先记下变的是哪一层。\n\n到第 3 步，runc 把这份合并视图拿来当容器的根目录。第 5 步，UID 65534 的服务返回 copy-up-marker，同时报告 rootReadOnly=true。文件里已经有内容，和应用启动后根挂载允不允许写，是两个要分别检查的问题。\n\n再换个条件想想，给 /state 挂一个空卷，应用会读到哪儿？路径查找一进挂载点，就改从卷里找文件。镜像层和可写层里原文件还在，应用照样可能报文件不存在。碰到这种情况，先看实际挂载，再去查构建产物。",
-      "title": "组装时写得进去，应用里怎么是只读的"
-    }
-  ],
-  "group": "runtime",
+  "cases": [],
+  "evidence": "2026-12-25 实测，同一段会话。RHEL 9.6，内核 5.14.0-570.25.1.el9_6.x86_64，runc 1.3.3、crun 1.19.1、containerd 1.7.29。规范条文引自 runtime-spec v1.2.1 与 image-spec v1.1.1。",
+  "group": "course",
   "id": "oci-bundle",
-  "lab": {
-    "cleanup": "等对象已经 stopped，再精确地 delete atlas-demo，然后查独立 list 是不是空的。出了异常，只处理本次 state root 下的 atlas-demo，确认是自己的再 kill、delete。接着看 config.json 指向的那个自有 cgroup，里面应该已经没有进程，cgroup 也已移除。WORK 里没有挂载了，才删本次 mktemp 的目录。还有挂载或进程残留，就留着目录接着查。",
-    "commands": [
-      "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
-      "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
-      "python3 -m json.tool \"$WORK/bundle/config.json\"",
-      "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
-      "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo",
-      "runc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json"
-    ],
-    "expect": "看 config.json 和静态 rootfs 怎么拼成一个 bundle，再依次读到 created、running、stopped。程序大约跑 3 秒，具体的 PID、采样时序和编译器版本可能和样本不同。",
-    "requires": "用一台可以丢的 Linux x86_64 虚拟机和 root shell，备好 Go、Python 3、runc 1.3.3，cgroup v2 根层已经启用 cpu、memory、pids。先解压 Linux 实验包，读一遍随附的 lab-init.go，确定它就是这次的可信程序。下面是手工组装的推演配方，完整的受限实测用实验包里的固定脚本。缺依赖、缺控制器或者没法独占环境就停，别为了做练习去改在用的主机。"
-  },
-  "minutes": 28,
-  "nodes": [
-    "程序",
-    "rootfs",
-    "配置",
-    "内核",
-    "进程"
-  ],
-  "order": 1,
-  "question": "手上只有一个可执行文件，要让 runc 在隔离环境里启动它，还得准备哪些文件、写哪些配置？",
-  "quiz": {
-    "answer": 2,
-    "choices": [
-      "程序架构和宿主架构是否一致",
-      "mountinfo 里 procfs 的挂载视角",
-      "PT_INTERP 路径和新根里的共享库",
-      "cgroup 的 pids.current 和任务上限"
-    ],
-    "prompt": "入口换成动态链接的 ELF 以后，create 成功，start 却报 no such file or directory。rootfs 里确实有入口文件，接下来先查什么？",
-    "reason": "文件明明在却报 ENOENT，先顺着 PT_INTERP 看动态加载器能不能从新根找到。\n\n架构不对是很自然的怀疑，可它一般报的是另一类 exec 错误，读到 Exec format error 时再查架构。procfs 视角和 pids 上限解释不了解释器缺失，读到 EAGAIN 时再去看任务限额。"
-  },
-  "related": [
-    "runc-life",
-    "root-switch",
-    "capabilities",
-    "cpu-quota"
-  ],
-  "revision": 1,
-  "scene": "oci",
-  "source": {
-    "factDate": "2026-12-15",
-    "kind": "现场实测",
-    "links": [
-      {
-        "title": "opencontainers/runtime-spec v1.2.1: bundle.md",
-        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/bundle.md"
-      },
-      {
-        "title": "opencontainers/runtime-spec v1.2.1: config.md",
-        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config.md"
-      },
-      {
-        "title": "opencontainers/runtime-spec v1.2.1: config-linux.md",
-        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config-linux.md"
-      },
-      {
-        "title": "opencontainers/runc v1.3.3: libcontainer/rootfs_linux.go",
-        "url": "https://raw.githubusercontent.com/opencontainers/runc/v1.3.3/libcontainer/rootfs_linux.go"
-      }
-    ],
-    "note": "生命周期和资源读数采自 2026-12-15 的公开 Linux 实测，bundle 的 ociVersion=1.2.0。环境版本见下方记录，状态与资源数值保留，路径、ID 和命令变量使用教学形式。手工目录、完整组装配方与缺依赖分支是教学推演。实测只执行固定可信程序，未配置 user namespace，Seccomp=0。",
-    "testedEnvironment": "RHEL 9.6；Linux 5.14.0-570.25.1.el9_6.x86_64；cgroup v2；runc 1.3.3；containerd 1.7.29。"
-  },
-  "steps": [
+  "intro": [
     {
-      "command": "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
-      "explain": "rootfs 下只有 lab-init、proc/ 和 dev/ 三样，连 /bin/sh 都没有。静态程序不需要它。\n\nrootfs 用不着装一整套发行版，但程序要用的文件一样都不能少。脚本要解释器，动态 ELF 要动态链接器，运行时依赖也得能从新根找到。直接把宿主的 /bin/echo 拷进来，文件明明在，也可能因为缺 ELF 解释器报 ENOENT。本例用静态程序，就是为了把这些依赖都省掉。",
-      "focus": 0,
-      "output": "教学推演：rootfs/ 下只有 lab-init、proc/、dev/；静态程序不要求 /bin/sh。",
-      "title": "先把静态程序放进去",
-      "why": "这次不碰镜像下载、动态链接器和交互终端，好看清一个程序启动到底需要什么。"
+      "text": [
+        "上一课，我们把 notes 的根目录变成了镜像，拉到哪台机器都能解开挂好。镜像的配置里也写着，该运行 ",
+        {
+          "code": "notes"
+        },
+        "，工作目录是 ",
+        {
+          "code": "/data"
+        },
+        "。"
+      ],
+      "type": "text"
     },
     {
-      "command": "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
-      "explain": "root.path 写的是 rootfs，这是相对 bundle 目录的路径，在宿主这边解析。process.args 里的 /lab-init 则从容器的新根开始找。\n\n这里写的是 OCI Runtime Specification 里的运行配置，没有镜像 manifest 也能跑。OCI Image Specification 管的是分发用的镜像，两份规范里的对象，别光看文件名就混着用。",
-      "focus": 2,
-      "output": "教学推演：ociVersion=1.2.0；root.path=rootfs；process.args=[\"/lab-init\"]；cwd=/；user=65534:65534。",
-      "predict": {
-        "answer": 1,
-        "choices": [
-          "create 能成功，到 start 才去解析根目录",
-          "create 会失败，准备不出要用的根目录",
-          "create 沿用旧根，访问文件时才出错"
-        ],
-        "prompt": "只把 root.path 改成 missing-rootfs，/lab-init 还留在原来的 rootfs 里。执行 create 会怎样？",
-        "reason": "运行时在 create 阶段就要用 root.path 准备根目录，目录不在，create 就过不去。\n\n选「到 start 才解析」的，多半是把另一种情况套过来了。目录在、入口的依赖不齐，那确实可能拖到 start 才报错。排查时先分清是哪一步失败的。"
-      },
-      "title": "入口和根目录，分别写在哪",
-      "why": "先看配置怎么分别指定程序入口和文件系统的根，后面才判断得了路径是在哪一边解析的。"
+      "text": [
+        "可是离真正跑起来，还差着一大截。我们的 ",
+        {
+          "code": "box"
+        },
+        " 除了运行程序，还要决定给它哪几类 Namespace，内存上限多少，留下哪些能力。这些要求全写在 C 代码里，想把上限从 50 MB 改成 100 MB，就得改代码，重新编译。"
+      ],
+      "type": "text"
     },
     {
-      "command": "python3 - <<'READ'\nimport json,os,pathlib\nc=json.loads((pathlib.Path(os.environ[\"WORK\"])/\"bundle/config.json\").read_text())\nfor k in [\"namespaces\",\"cgroupsPath\",\"resources\"]: print(k,c[\"linux\"][k])\nprint(\"mounts\",c[\"mounts\"])\nREAD",
-      "explain": "namespaces 里有 pid、mount、uts、ipc、network、cgroup，mounts 里有 proc 和 tmpfs，资源上限是 memory.limit=134217728、pids.limit=32。\n\n列了 network，不代表容器有了通向外面的业务接口；列了 mount，procfs 也还得正确挂上。cgroup namespace 改的是能看到的路径，资源限额要看 resources 和实际的 cgroup 层级。根目录只读，也不妨碍另挂一个可写的文件系统，本例的 /dev 就是 tmpfs。",
-      "focus": 3,
-      "output": "教学推演：namespaces 包含 pid/mount/uts/ipc/network/cgroup；mounts 含 proc 与 tmpfs；memory.limit=134217728；pids.limit=32。",
-      "title": "哪些字段改视角，哪些字段定预算",
-      "why": "把字段一项项分开：哪些改变进程看到的东西，哪些规定资源预算，哪些负责准备挂载。"
+      "text": [
+        "更麻烦的是，每个写容器工具的人都会遇到同样的问题。假如每家各定一套写法，那上层的软件想换一个底层工具，就得把自己重写一遍。"
+      ],
+      "type": "text"
     },
     {
-      "command": "python3 -m json.tool \"$WORK/bundle/config.json\"\ntest -x \"$WORK/bundle/rootfs/lab-init\"\nfile \"$WORK/bundle/rootfs/lab-init\"",
-      "explain": "JSON 解析没问题，目标是 Linux amd64 的静态可执行文件。json.tool 通过只说明语法对，规范字段、执行权限、程序架构，还有内核允不允许这次的 namespace 和 cgroup 操作，都得另外看。\n\n本例没配 Seccomp 和 user namespace，光有这几个命名空间，还谈不上适合跑不可信的程序。",
-      "focus": 1,
-      "output": "教学推演：JSON 可解析；目标为 Linux amd64 静态可执行文件。",
-      "title": "启动前，先把输入查一遍",
-      "why": "先查 JSON、入口文件和架构。后面真出了错，才分得清是配置写错了，还是内核能力不够。"
-    },
-    {
-      "command": "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
-      "evidence": "Linux 实测节选，将 created 状态与容器自身 cgroup 的资源读数并列展示。路径、ID 和命令变量使用教学形式。",
-      "explain": "status=created，容器自己的 cgroup 里读到 cpu.max=100000 100000、memory.max=134217728、pids.max=32，和配置一项项对得上。memory 的单位是字节，CPU 的 quota 和 period 单位是微秒。\n\n这时候入口程序还没执行。created 只说明对象建好了，回答不了应用能不能正常工作。",
-      "focus": 3,
-      "note": "路径、ID 和命令变量用的是教学写法。",
-      "output": "实测节选：status=created；cpu.max=100000 100000；memory.max=134217728；pids.max=32。",
-      "title": "create 之后，读状态和限额",
-      "why": "配置写好了，还要看运行时有没有把对象建出来、有没有把限额写进控制文件。"
-    },
-    {
-      "command": "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo\nrunc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json",
-      "evidence": "Linux 实测节选，覆盖启动、停止与 delete 后的独立列表查询。程序的独立 wait 退出码未采集。",
-      "explain": "状态从 running 变成 stopped。程序在里面看到自己是 pid=1、ppid=0，CapEff=0、NoNewPrivs=1、Seccomp=0。delete 之后独立 list 是空的。\n\n程序跑在宿主的 Linux 内核上，runc 没有给它另起一个客户内核。",
-      "focus": 4,
-      "note": "这次没有采独立的 wait 退出码。下一课「create 之后，程序启动了吗？」第 4 步里的 exitCode=0 是应用自己打到标准输出的，和 wait 拿到的进程退出状态要分开看。",
-      "output": "实测节选：running → stopped；程序内 pid=1、ppid=0；CapEff=0；NoNewPrivs=1；Seccomp=0；delete 后独立 list=[]。",
-      "title": "启动、等它退出、再删掉",
-      "why": "顺着程序输出、状态变化和对象回收一路查到底，别在 start 一返回就收工。"
+      "text": [
+        "所以我们需要把「要什么样的容器」从程序里拿出来，单独写成一份文件，而且大家用同一种格式。这一课就来看这份文件长什么样。"
+      ],
+      "type": "text"
     }
   ],
-  "summary": "不做镜像。把一个静态程序放进 rootfs，再把入口、挂载、命名空间和资源上限一项项写进 config.json。",
+  "lead": [
+    "手工写的 box 把要求写死在代码里，换一个容器就得重新编译。这一课把这些要求搬进一份公开格式的文件，从最小的一份写起，一项一项加回去，看它怎样描述出一个完整的容器。"
+  ],
+  "minutes": 20,
+  "order": 21,
+  "part": 3,
+  "predictions": [
+    {
+      "answer": 2,
+      "choices": [
+        [
+          "运行时会补上安全的默认值：一个随机的主机名，一份削减过的能力"
+        ],
+        [
+          "文件不完整，运行时拒绝启动"
+        ],
+        [
+          "没写的就不做：主机名还是宿主机的，能力也一份没少"
+        ]
+      ],
+      "prompt": [
+        "这份文件里没有写主机名，也没有写要留下哪些能力。脚本会打印出什么？"
+      ],
+      "reason": [
+        "运行时只照着文件办事。没有要求新的主机名空间，它就不建；没有写能力名单，它就不动。所谓「默认的安全设置」，都是上层软件替你写进文件里的。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      [
+        "一份也没有"
+      ],
+      [
+        "和启动它的 root 一样，全部都在"
+      ],
+      [
+        "14 份，这是容器的默认值"
+      ]
+    ],
+    "prompt": [
+      "你用 ",
+      {
+        "code": "runc spec"
+      },
+      " 生成模板，删掉了 ",
+      {
+        "code": "process.capabilities"
+      },
+      " 这一整段，想着「不写就是不给」。运行起来以后，容器里的进程有哪些能力？"
+    ],
+    "reason": [
+      "没写就是没有要求，运行时不会去动它，进程就保留了启动者的全部能力，正好和本意相反。想要一份都不给，应该写上这一段，把几个集合都写成空的。14 份那个名单来自 containerd、Docker 这样的上层软件，直接用 runc 时没有人替你填。"
+    ]
+  },
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "这份格式的来历，三言两语就能说完。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "早年间，Docker 是一个大而全的程序：造镜像、存镜像、管网络，直到最后调用 ",
+            {
+              "code": "clone"
+            },
+            " 把容器启动起来，都由它自己做。它太流行了，别人想做同类产品，几乎只能照着它的行为来猜。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "2015 年，Docker 和另外几家公司成立了一个中立的组织，叫 OCI，全称是 Open Container Initiative。Docker 把自己最底下负责启动容器的那一段代码拆出来，捐给了它，这就是 runc。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "之后，大家照着已有的做法写成了两份标准。上一课见到的镜像格式是其中之一。另一份叫运行时规范，规定的是：给你一个目录，你要怎样把它变成一个运行中的容器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "照着这份规范把容器启动起来的程序，叫作运行时。runc 是其中一个，也是使用最广的一个。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "一次捐献，和两份标准"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "运行时规范要求的输入很简单，就是一个目录，里面放两样东西：容器的根目录，和一份名叫 ",
+            {
+              "code": "config.json"
+            },
+            " 的文件。这样的目录叫作 bundle，意思是「捆在一起的一包」。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "下面的操作都在 ",
+            {
+              "code": "/srv"
+            },
+            " 目录里做。根目录是现成的，把上一课准备的快照挂进来就行："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ mkdir -p bundle/rootfs; ctr snapshots prepare notes-a sha256:3d3470490fad...; eval \"$(ctr snapshots mounts bundle/rootfs notes-a)\"; ls -C bundle/rootfs\nbin  etc   lib\t  mnt  proc  run   srv\ttmp  var\ndev  home  media  opt  root  sbin  sys\tusr",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "prepare"
+            },
+            " 和 ",
+            {
+              "code": "mounts"
+            },
+            " 上一课都用过，一个开出空的上层，一个打印出挂载命令。外面的 ",
+            {
+              "code": "eval"
+            },
+            " 把打印出来的命令真正执行一遍。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "config.json"
+            },
+            " 我们自己动手写。先写一份尽量短的，只提最基本的要求："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ ls -C bundle; cat bundle/config.json\nconfig.json  rootfs\n{\n  \"ociVersion\": \"1.2.1\",\n  \"root\": { \"path\": \"rootfs\" },\n  \"mounts\": [\n    { \"destination\": \"/proc\", \"type\": \"proc\", \"source\": \"proc\" }\n  ],\n  \"process\": {\n    \"cwd\": \"/\",\n    \"env\": [ \"PATH=/usr/bin:/bin\" ],\n    \"args\": [ \"sh\", \"-c\", \"ps; hostname; grep CapEff /proc/self/status\" ]\n  },\n  \"linux\": {\n    \"namespaces\": [ { \"type\": \"mount\" }, { \"type\": \"pid\" } ]\n  }\n}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "几乎每一项你都认得。",
+            {
+              "code": "root"
+            },
+            " 说根目录在哪里，",
+            {
+              "code": "mounts"
+            },
+            " 说进去以后要挂什么，",
+            {
+              "code": "process"
+            },
+            " 说最后运行哪条命令、在哪个目录、带哪些环境变量，",
+            {
+              "code": "namespaces"
+            },
+            " 列出要新建的空间，这里只要了挂载和 PID 两类。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "要运行的是一小段脚本，它看三样东西：有哪些进程，主机名是什么，手里有哪些能力。",
+            {
+              "code": "CapEff"
+            },
+            " 是现在真正生效的能力，一位代表一份，讲能力那一课读过它。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        },
+        {
+          "language": "console",
+          "text": "$ runc run --bundle bundle notes-a\nPID   USER     TIME  COMMAND\n    1 root      0:00 sh -c ps; hostname; grep CapEff /proc/self/status\n    7 root      0:00 ps\nnode-1\nCapEff:\t000001ffffffffff",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "runc run"
+            },
+            " 后面跟着 bundle 的位置和容器的名字。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "看结果。",
+            {
+              "code": "ps"
+            },
+            " 只看到自己这边的两个进程，说明 PID 空间确实是新的。（",
+            {
+              "code": "ps"
+            },
+            " 的编号从 1 直接跳到 7，因为中间几个号在启动过程中被 runc 自己用掉了，下一课会看到它们。）"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而主机名打印的是 ",
+            {
+              "code": "node-1"
+            },
+            "，正是宿主机的名字。能力那一行更要留意，全部 41 位都是 1，和宿主机上的 root 一模一样。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                {
+                  "code": "config.json"
+                },
+                " 是一份完整的要求，写了什么就做什么，没写的不会有人替你补上。"
+              ]
+            },
+            " 直接使用 runc 的时候，请你记住这一点。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "从最小的一份写起"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "现在把 ",
+            {
+              "code": "box"
+            },
+            " 里有、这里还缺的几样加上。改 JSON 用 ",
+            {
+              "code": "jq"
+            },
+            " 比较方便，下面这段脚本的每一行，都是在往刚才那份文件里添一项："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ cat add.jq; jq -f add.jq bundle/config.json > x; mv x bundle/config.json\n.hostname = \"notes-a\"\n| .linux.namespaces += [ {\"type\": \"uts\"}, {\"type\": \"ipc\"}, {\"type\": \"cgroup\"} ]\n| .linux.resources = {\n    \"memory\": { \"limit\": 52428800 },\n    \"cpu\":    { \"quota\": 50000, \"period\": 100000 },\n    \"pids\":   { \"limit\": 100 }\n  }\n| [\"CAP_CHOWN\", \"CAP_KILL\", \"CAP_NET_BIND_SERVICE\"] as $keep\n| .process.capabilities = { \"bounding\": $keep, \"effective\": $keep, \"permitted\": $keep }\n| .process.noNewPrivileges = true",
+          "type": "code"
+        },
+        {
+          "text": [
+            "依次是：主机名和另外三类空间；内存 50 MB、CPU 每 100 毫秒用 50 毫秒、最多 100 个任务，和 ",
+            {
+              "code": "box"
+            },
+            " 一样；能力只留三份，写进三个集合，并且禁止以后再提权。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "还是同一段脚本，再跑一次："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ runc run --bundle bundle notes-a\nPID   USER     TIME  COMMAND\n    1 root      0:00 sh -c ps; hostname; grep CapEff /proc/self/status\n    7 root      0:00 ps\nnotes-a\nCapEff:\t0000000000000421",
+          "type": "code"
+        },
+        {
+          "text": [
+            "主机名变了，能力从 41 份变成了 3 份。十六进制的 421 换成二进制，正好是第 0、5、10 位为 1，对应改文件主人、发信号、监听小端口这三份能力。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "前一次和这一次之间，程序一行没改，也没有重新编译，换的只是一份文本。以后想把上限从 50 MB 改成 100 MB，改一个数字就行，开头那个麻烦已经解决了一半。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "最后换成真正的 notes。命令、环境变量、工作目录，照抄镜像配置里的值："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ jq '.process.args = [\"notes\"] | .process.env += [\"NOTES_DIR=/data\"] | .process.cwd = \"/data\"' bundle/config.json > x; mv x bundle/config.json\n$ runc run -d --bundle bundle notes-a > notes.log 2>&1; sleep .3; cat notes.log\n2026/12/25 15:04:13 notes v2: pid=1 host=notes-a, listening on :8080\n$ curl -d \"buy milk\" localhost:8080; curl localhost:8080; cat bundle/rootfs/data/notes.txt\n# my notes\nbuy milk\nbuy milk\n$ cd /sys/fs/cgroup/notes-a; cat memory.max cpu.max pids.max cgroup.procs; cd /srv\n52428800\n50000 100000\n100\n252",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "-d"
+            },
+            " 让容器在后台运行，输出重定向到 ",
+            {
+              "code": "notes.log"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "curl"
+            },
+            " 读回来的第一行是标题，来自镜像里那个 9 字节的文件。写进去的 ",
+            {
+              "code": "buy milk"
+            },
+            "，在宿主机的 ",
+            {
+              "code": "bundle/rootfs/data"
+            },
+            " 里也能看到。最后四行说明，runc 建了一个叫 ",
+            {
+              "code": "notes-a"
+            },
+            " 的 cgroup，三个上限都写了进去，notes 在宿主机上的编号是 252。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们没有要求网络空间，所以在宿主机上可以直接用 ",
+            {
+              "code": "localhost"
+            },
+            " 访问它，这一点和 ",
+            {
+              "code": "box"
+            },
+            " 也相同。"
+          ],
+          "type": "text"
+        },
+        {
+          "id": "oci-bundle",
+          "type": "figure"
+        }
+      ],
+      "title": [
+        "一项一项加回去"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            {
+              "code": "box"
+            },
+            " 的九个步骤，现在都能在文件里找到位置。放在一起看，你会更清楚哪些归这份文件管，哪些不归："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "box 里的步骤"
+            ],
+            [
+              "在 config.json 里"
+            ],
+            [
+              "说明"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "① 等在起跑线"
+              ],
+              [
+                "没有"
+              ],
+              [
+                "这是启动的次序，由运行时自己安排"
+              ]
+            ],
+            [
+              [
+                "② cgroup 空间与上限"
+              ],
+              [
+                {
+                  "code": "linux.namespaces"
+                },
+                "、",
+                {
+                  "code": "linux.resources"
+                }
+              ],
+              [
+                "写要求，不写怎么做"
+              ]
+            ],
+            [
+              [
+                "③ 主机名"
+              ],
+              [
+                {
+                  "code": "hostname"
+                }
+              ],
+              [
+                "需要同时要一个 uts 空间"
+              ]
+            ],
+            [
+              [
+                "④ 挂载改成私有"
+              ],
+              [
+                {
+                  "code": "linux.rootfsPropagation"
+                }
+              ],
+              [
+                "不写时 runc 改成从属，里面的改动同样传不到外面"
+              ]
+            ],
+            [
+              [
+                "⑤ 叠出根目录"
+              ],
+              [
+                "没有"
+              ],
+              [
+                "规范假定根目录已经准备好，由调用它的人负责"
+              ]
+            ],
+            [
+              [
+                "⑥ 挂 ",
+                {
+                  "code": "/proc"
+                },
+                "、造设备"
+              ],
+              [
+                {
+                  "code": "mounts"
+                }
+              ],
+              [
+                "常用的设备文件由运行时补上"
+              ]
+            ],
+            [
+              [
+                "⑦ 换根"
+              ],
+              [
+                {
+                  "code": "root"
+                }
+              ],
+              [
+                "只写路径"
+              ]
+            ],
+            [
+              [
+                "⑧ 收走能力"
+              ],
+              [
+                {
+                  "code": "process.capabilities"
+                },
+                "、",
+                {
+                  "code": "process.noNewPrivileges"
+                }
+              ],
+              [
+                "不写就不收"
+              ]
+            ],
+            [
+              [
+                "⑨ exec"
+              ],
+              [
+                {
+                  "code": "process.args"
+                },
+                "、",
+                {
+                  "code": "env"
+                },
+                "、",
+                {
+                  "code": "cwd"
+                }
+              ],
+              [
+                "照抄镜像的配置"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "有两处空白值得你停一下。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第 ⑤ 步没有，说明运行时不认识镜像，也不知道什么叫层。它只认一个已经能用的目录，这个目录是用 OverlayFS 叠的，还是整份复制的，它都不关心。上一课和这一课的分界线，就画在这里。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第 ① 步也没有，因为文件里写的只是「要成为什么样子」。先做哪件，后做哪件，父子进程怎样互相等待，全部留给运行时去解决，这是下一课的内容。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "box"
+            },
+            " 没做到的几件事，这里也有了位置。先停掉刚才的 notes-a，把写好的配置改名存成 ",
+            {
+              "code": "mine.json"
+            },
+            "，再让 ",
+            {
+              "code": "runc spec"
+            },
+            " 生成一份模板。模板有 172 行，里面多了这样两张名单："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ runc kill notes-a TERM; sleep .3; runc delete notes-a\n$ cd bundle; mv config.json mine.json; runc spec; wc -l config.json; jq -c \".linux.maskedPaths, .linux.readonlyPaths\" config.json; cd ..\n172 config.json\n[\"/proc/acpi\",\"/proc/asound\",\"/proc/kcore\",\"/proc/keys\",\"/proc/latency_stats\",\"/proc/timer_list\",\"/proc/timer_stats\",\"/proc/sched_debug\",\"/sys/firmware\",\"/proc/scsi\"]\n[\"/proc/bus\",\"/proc/fs\",\"/proc/irq\",\"/proc/sys\",\"/proc/sysrq-trigger\"]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "上一部分留过一个隐患：",
+            {
+              "code": "/proc/sys"
+            },
+            " 里有些内核开关只看写的人是不是 0 号，容器里的 root 也能改到整台机器。第二张名单就是来堵它的，列在里面的路径会变成只读。第一张名单上的则整个遮住，读不到内容。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "模板里要运行的命令是一个交互的 ",
+            {
+              "code": "sh"
+            },
+            "。我关掉交互用的终端，把命令换成一段三行的检查脚本：从挂载表里挑出和这两个目录有关的行；读 ",
+            {
+              "code": "/proc/kcore"
+            },
+            " 的第一个字节；写一个内核开关。"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ cat probe.sh\ngrep -E \" /(proc|sys)\" /proc/self/mountinfo | cut -d\" \" -f4-6\nhead -c1 /proc/kcore | wc -c\necho 1 > /proc/sys/vm/compact_memory\n$ jq --arg s \"$(cat probe.sh)\" '.process.terminal = false | .process.args = [\"sh\", \"-c\", $s]' bundle/config.json > x; mv x bundle/config.json\n$ runc run --bundle bundle notes-a\n/ /proc rw,relatime\n...\n/sys /proc/sys ro,relatime\n/sysrq-trigger /proc/sysrq-trigger ro,relatime\n...\n/null /proc/kcore rw,nosuid\n...\n0\nsh: can't create /proc/sys/vm/compact_memory: Read-only file system",
+          "type": "code"
+        },
+        {
+          "text": [
+            "名单怎样起作用，你应该看得懂，仍是绑定挂载。",
+            {
+              "code": "/proc/sys"
+            },
+            " 被重新挂成了 ",
+            {
+              "code": "ro"
+            },
+            "，只读，所以写入失败。",
+            {
+              "code": "/proc/kcore"
+            },
+            " 本来能读到整台机器的内存，现在上面盖着一个空设备 ",
+            {
+              "code": "null"
+            },
+            "，一个字节也读不出来，于是 ",
+            {
+              "code": "wc"
+            },
+            " 数到 0。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "上一部分还列过两个缺口，设备没有限制，系统调用没有过滤。它们在规范里也都有自己的一段。模板已经写上了「默认不许碰任何设备」，再由运行时放行几个常用的。系统调用的过滤规则写在 ",
+            {
+              "code": "seccomp"
+            },
+            " 一段，模板里没有带，因为该放行哪些要看程序，这份名单一般由 containerd 或 Docker 来配。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "和 box 的九步逐项对照"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "你在生产环境里大概从来没有写过 ",
+            {
+              "code": "config.json"
+            },
+            "，那它是哪来的？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "是上层软件替你生成的。我们让 containerd 从镜像直接启动一个，再去看它写了什么："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ ctr run -d --net-host --memory-limit 52428800 --cpu-quota 50000 registry.lab:5000/notes:v2 n1\n$ cd /run/containerd/io.containerd.runtime.v2.task/default/n1; ls -C\naddress      init.pid  log.json      rootfs   shim-binary-path\nconfig.json  log       options.json  runtime  work\n$ jq -c \".process.args, .process.env, .process.cwd\" config.json\n[\"notes\"]\n[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"NOTES_DIR=/data\",\"HOSTNAME=node-1\"]\n\"/data\"\n$ jq -c \".process.capabilities.bounding\" config.json; jq \".process.capabilities.bounding | length\" config.json\n[\"CAP_CHOWN\",\"CAP_DAC_OVERRIDE\",\"CAP_FSETID\",\"CAP_FOWNER\",\"CAP_MKNOD\",\"CAP_NET_RAW\",\"CAP_SETGID\",\"CAP_SETUID\",\"CAP_SETFCAP\",\"CAP_SETPCAP\",\"CAP_NET_BIND_SERVICE\",\"CAP_SYS_CHROOT\",\"CAP_KILL\",\"CAP_AUDIT_WRITE\"]\n14\n$ jq -c \".linux.cgroupsPath, .linux.resources.memory, .linux.resources.cpu, .linux.namespaces\" config.json; cd /srv\n\"/default/n1\"\n{\"limit\":52428800}\n{\"shares\":1024,\"quota\":50000,\"period\":0}\n[{\"type\":\"pid\"},{\"type\":\"ipc\"},{\"type\":\"uts\"},{\"type\":\"mount\"}]\n$ cat /sys/fs/cgroup/default/n1/cpu.max /sys/fs/cgroup/default/n1/cpu.weight\n50000 100000\n100",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "--net-host"
+            },
+            " 表示和宿主机共用网络。那个很长的目录，正是 containerd 为这个容器准备的 bundle，里面有 ",
+            {
+              "code": "rootfs"
+            },
+            "，也有 ",
+            {
+              "code": "config.json"
+            },
+            "，其余几个文件是它自己记账用的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "你可能会问，镜像里不是已经有一份配置了吗，为什么还要再来一份？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "因为一份镜像会被启动很多次，每次的要求都不同。同一个 notes，在测试环境给 50 MB 就够，在线上要给 500 MB；这台机器上叫 notes-a，那台机器上叫 notes-b。会变的部分不能写死在镜像里，否则改一次上限就要重新构建一次。所以镜像的配置只管「这个程序平常怎么启动」，",
+            {
+              "code": "config.json"
+            },
+            " 管的是「这一次、在这台机器上，怎么启动」。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在看这份文件，它的内容有三个来源，我们一个一个认。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第一个来源是镜像。运行 ",
+            {
+              "code": "notes"
+            },
+            "、",
+            {
+              "code": "NOTES_DIR=/data"
+            },
+            "、工作目录 ",
+            {
+              "code": "/data"
+            },
+            "，和上一课镜像配置里的一字不差。Dockerfile 里那几条没有产生层的指令，就是这样一路走到了进程身上。镜像规范里专门有一章，规定镜像配置的哪一项该转成运行时配置的哪一项。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第二个来源是你的要求。命令行里写的内存上限和 CPU 配额，原样进了 ",
+            {
+              "code": "resources"
+            },
+            "。因为写了 ",
+            {
+              "code": "--net-host"
+            },
+            "，空间列表里就没有 network 这一项。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "period"
+            },
+            " 是 0，表示我没有指定周期，runc 就按默认的 100 毫秒写，最后的 ",
+            {
+              "code": "cpu.max"
+            },
+            " 是 50000 比 100000。",
+            {
+              "code": "shares"
+            },
+            " 是权重在 cgroup 旧版里的名字，1024 是默认值，runc 会把它换算成新版的 ",
+            {
+              "code": "cpu.weight"
+            },
+            "，正好是 100。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第三个来源是 containerd 自带的默认值。能力名单一共 14 份，正是 ",
+            {
+              "code": "box"
+            },
+            " 里手工抄写的那 14 份。所以你平时感受到的「容器默认比较安全」，功劳要记在这一层，runc 只是照单执行。"
+          ],
+          "type": "text"
+        },
+        {
+          "items": [
+            [
+              "镜像和运行时参数都写了启动命令时，以你给的为准。Dockerfile 里还有一条 ENTRYPOINT，它和 CMD 会拼成一条完整的命令：前者放在前面，后者当作参数接在后面。Kubernetes 里的 ",
+              {
+                "code": "command"
+              },
+              " 和 ",
+              {
+                "code": "args"
+              },
+              " 分别用来替换这两部分。"
+            ]
+          ],
+          "type": "note"
+        }
+      ],
+      "title": [
+        "这份文件平时由谁来写"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "标准好不好用，要看换一个实现还灵不灵。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "crun 是另一个运行时，由别的团队用 C 语言写成，体积更小，启动更快一些。我删掉刚才的 n1，把存着的 ",
+            {
+              "code": "mine.json"
+            },
+            " 换回来，让 bundle 恢复成启动 notes 的样子，再原封不动地交给它："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ cp bundle/mine.json bundle/config.json\n$ crun --version | head -1; crun run -d --bundle bundle notes-a > notes.log 2>&1; sleep .3; cat notes.log; curl localhost:8080; cat /sys/fs/cgroup/notes-a/memory.max\ncrun version 1.19.1\n2026/12/25 15:04:15 notes v2: pid=1 host=notes-a, listening on :8080\n# my notes\nbuy milk\n52428800",
+          "type": "code"
+        },
+        {
+          "text": [
+            "连命令的写法都没变，只换了程序的名字，主机名、上限、之前写下的那条笔记，全都一样。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这带来的好处很实在。还有一些运行时走得更远：gVisor 在容器和内核之间加了一层自己写的内核，Kata Containers 干脆给每个容器配一台很小的虚拟机。它们隔离得更严，代价是更慢、更占内存。因为都认同一份 ",
+            {
+              "code": "config.json"
+            },
+            "，上面的 containerd 几乎不用改，就能按需要选用其中一个。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "OCI 标准真正的价值，是让造镜像的、管容器的、最后启动进程的，可以各自更换而互不牵连。"
+              ]
+            }
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "换一个运行时，同一个目录照样能跑"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "还剩一个问题。规范不可能预见所有需求，比如给容器接网线这件事，每家的网络都不一样，",
+            {
+              "code": "config.json"
+            },
+            " 里就没有写该怎么接。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "于是规范留了几个口子，叫 hook，中文是钩子。你在文件里登记一个程序，运行时走到规定的时刻，就把它叫起来，并把容器当前的情况从标准输入交给它。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们登记一个最简单的，它只把收到的东西存下来。先停掉 crun 起的那个，再用 runc 重新启动："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "$ crun kill notes-a TERM; sleep .3; crun delete notes-a\n$ cat hook.sh\n#!/bin/sh\njq . > /srv/hook.out\n$ jq '.hooks = { \"createRuntime\": [ { \"path\": \"/srv/hook.sh\" } ] }' bundle/config.json > x; mv x bundle/config.json; runc run -d --bundle bundle notes-a > notes.log 2>&1; cat hook.out\n{\n  \"ociVersion\": \"1.2.1\",\n  \"id\": \"notes-a\",\n  \"status\": \"creating\",\n  \"pid\": 495,\n  \"bundle\": \"/srv/bundle\"\n}",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "createRuntime"
+            },
+            " 是这个口子的名字，它的时刻是：各类 Namespace 已经建好，根目录还没有换，程序更没有开始运行。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "拿到的信息里，最有用的是 ",
+            {
+              "code": "pid"
+            },
+            "。有了它，就能通过 ",
+            {
+              "code": "/proc/495/ns"
+            },
+            " 找到容器的每一张入场券，进到它的网络空间里去，装上网卡，配好地址。等程序醒来，网络已经通了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这又是那个熟悉的空档，在 fork 之后、exec 之前。只是现在，规范把它正式开放给了外人。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "留给别人插手的地方"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            {
+              "code": "box"
+            },
+            " 里写死的那些要求，都可以搬进一份公开格式的文件。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "一个 bundle，就是一个根目录加一份 ",
+            {
+              "code": "config.json"
+            },
+            "。根目录从镜像来，",
+            {
+              "code": "config.json"
+            },
+            " 由镜像的配置、你的要求、上层软件的默认值合在一起生成。运行时照着它办事，写了的一项不落，没写的一项不添。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "有了这份标准，runc 可以换成 crun，也可以换成一台小虚拟机，上层软件不用跟着改。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "不过，这份文件只说了「要成为什么样子」，没有说怎样变成那个样子。手工做 ",
+            {
+              "code": "box"
+            },
+            " 时我们已经领教过，次序错一步就会失败，还要让父子两个进程互相等待。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那么 runc 是按什么次序做的？hook 里那个 ",
+            {
+              "code": "status"
+            },
+            " 为什么叫 ",
+            {
+              "code": "creating"
+            },
+            "，难道创建和运行还是两回事？下一课，我们把 ",
+            {
+              "code": "runc run"
+            },
+            " 这一条命令拆成两半，让容器停在中间，进去看个究竟。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "bundle 由 config.json 和根目录组成",
+      "title": "OCI Runtime Specification：Filesystem Bundle",
+      "url": "https://github.com/opencontainers/runtime-spec/blob/v1.2.1/bundle.md"
+    },
+    {
+      "note": "process、mounts、hooks 各字段与执行时刻",
+      "title": "OCI Runtime Specification：Configuration",
+      "url": "https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md"
+    },
+    {
+      "note": "namespaces、resources、maskedPaths、readonlyPaths",
+      "title": "OCI Runtime Specification：Linux Configuration",
+      "url": "https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config-linux.md"
+    },
+    {
+      "note": "镜像配置怎样转成运行时配置",
+      "title": "OCI Image Specification：Conversion",
+      "url": "https://github.com/opencontainers/image-spec/blob/v1.1.1/conversion.md"
+    },
+    {
+      "note": "OCI 成立的时间与 Docker 捐出 runc",
+      "title": "About the Open Container Initiative",
+      "url": "https://opencontainers.org/about/overview/"
+    },
+    {
+      "note": "另一个遵守同一规范的运行时",
+      "title": "crun",
+      "url": "https://github.com/containers/crun"
+    }
+  ],
+  "summary": "手工写的 box 把要求写死在代码里，换一个容器就得重新编译。这一课把这些要求搬进一份公开格式的文件，从最小的一份写起，一项一项加回去，看它怎样描述出一个完整的容器。",
   "tags": [
     "OCI",
     "runc",
-    "rootfs",
-    "namespace",
-    "cgroup",
-    "config.json"
+    "crun",
+    "config.json",
+    "bundle",
+    "运行时规范",
+    "hooks",
+    "containerd"
   ],
-  "title": "没有镜像，只有一个程序，能让 runc 跑起来吗？"
+  "terms": [
+    "OCI",
+    "运行时",
+    "bundle",
+    "config.json",
+    "hook"
+  ],
+  "title": "运行标准：一个目录加一份 config.json，谁来跑都一样"
 }

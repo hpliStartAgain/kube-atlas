@@ -1,84 +1,64 @@
-// root-switch：新根只换了文件。动态程序还要在新根里找到加载器和库，系统调用仍由宿主内核实现。
+// root-switch：chroot 只挪根指针，pivot_root 把旧根从挂载表里拿掉。两种办法各走一遍逃逸程序。
 import { frame, css, txt } from './_kit.js';
 
-export const KERNEL = '4.9.99-31.el7.x86_64';
-export const OS = 'Ubuntu 18.04.5 LTS';
-export const init = () => ({ kind: 'dyn', ld: true, libc: true, ran: null });
-// execve("/app") 在新根里的结果
-export function exec(s) {
-  if (s.kind === 'static') return { ok: true, stop: null, out: 'hello' };
-  if (!s.ld) return { ok: false, stop: 'ld', out: 'execve: ENOENT (No such file or directory)' };
-  if (!s.libc) return { ok: false, stop: 'libc', out: 'error while loading shared libraries: libc.so.6, 退出码 127' };
-  return { ok: true, stop: null, out: 'hello' };
-}
-
-const FILES = [
-  ['app', '/app', '程序本身'],
-  ['ld', '/lib64/ld-linux-x86-64.so.2', '动态加载器'],
-  ['libc', '/lib/x86_64-linux-gnu/libc.so.6', 'C 库'],
-  ['os', '/etc/os-release', OS],
-];
+// 每一步的目录树。d 缩进层级；root / cwd 是进程的两个指针；mnt 表示它是挂载表里独立的一行
+const H = (o) => ({ id: 'host', name: '宿主机的 /', sub: 'RHEL 9.6', d: 0, mnt: true, ...o });
+const A = (o) => ({ id: 'alpine', name: 'alpine', sub: 'Alpine 3.22', d: 1, ...o });
+const X = (o) => ({ id: 'x', name: 'x', sub: '逃逸程序建的', d: 2, ...o });
+export const FLOW = {
+  chroot: [
+    { btn: '', t: [H({ root: 1 }), A({ cwd: 1 })], say: '开始时，根指针指着宿主机的 /，当前目录在 alpine 里。' },
+    { btn: 'chroot alpine', t: [H(), A({ root: 1, cwd: 1 })], say: 'chroot 只把根指针挪到 alpine。上面那棵树原封不动地留在挂载表里。' },
+    { btn: '逃逸：建 x，chroot x', t: [H(), A({ cwd: 1 }), X({ root: 1 })], say: '根往下挪了一层，当前目录没有跟着动。现在它站在了自己的根外面。' },
+    { btn: '一路 cd ..', t: [H({ cwd: 1 }), A(), X({ root: 1 })], say: '往上走的时候，只有踩到自己的根才会被拦。这条路上没有它的根，一直走到了宿主机的 /。' },
+    { btn: 'chroot .', t: [H({ root: 1, cwd: 1, bad: 1 }), A(), X()], say: '把根设在这里，就回到了宿主机。读到的是 RHEL 9.6。' },
+  ],
+  pivot: [
+    { btn: '', t: [H({ root: 1 }), A({ cwd: 1 })], say: '同样的起点，这次先有一张自己的挂载表，在里面动手不影响宿主机。' },
+    { btn: '把 alpine 挂到自己身上', t: [H({ root: 1 }), A({ cwd: 1, mnt: true })], say: 'alpine 在挂载表里有了自己的一行，pivot_root 才搬得动它。' },
+    { btn: 'pivot_root . old', t: [A({ d: 0, root: 1, cwd: 1, mnt: true, name: 'alpine，现在是 /' }), H({ d: 1, name: '宿主机的树，在 /old' })], say: '两个挂载对调。alpine 转到最上面，旧根接在 /old 下面，这时还走得过去。' },
+    { btn: 'umount -l /old', t: [A({ d: 0, root: 1, cwd: 1, mnt: true, name: 'alpine，现在是 /' }), H({ d: 1, name: '宿主机的树', gone: 1 })], say: '旧根从这张表里消失了。宿主机自己的表里，它还好好的。' },
+    { btn: '再运行逃逸程序', t: [A({ d: 0, root: 1, cwd: 1, mnt: true, name: 'alpine，现在是 /', ok: 1 }), X({ d: 1 }), H({ d: 1, name: '宿主机的树', gone: 1 })], say: '它照样能一路走到顶，可顶端就是 alpine。读到的是 Alpine 3.22。' },
+  ],
+};
+export const escaped = (mode) => !!FLOW[mode].at(-1).t.find((n) => n.id === 'host' && n.root);
 
 export default function mount(host, ctx = {}) {
   css('root-switch', '');
-  let s = init();
-  const f = frame(host, 'root-switch', { label: '新 rootfs 里的文件与宿主内核', tap, render: draw, onSay: ctx.onSay });
-  function tap(k) {
-    if (k !== 'ld' && k !== 'libc') return;
-    s[k] = !s[k];
-    s.ran = null;
-    f.say(`${k === 'ld' ? '动态加载器' : 'libc'}${s[k] ? '放回来了' : '从新根里拿掉了'}。再 exec 一次。`);
-    draw();
-  }
-  f.seg('程序', [['dyn', '动态链接'], ['static', '静态']], s.kind, (v) => { s.kind = v; s.ran = null; f.say(v === 'static' ? '静态程序自己带着库，不需要加载器。' : '动态程序的 ELF 头里写着 PT_INTERP，要先找到加载器。'); draw(); });
-  f.btn('exec /app', () => {
-    s.ran = exec(s);
-    const r = s.ran;
-    f.say(r.ok ? `跑起来了。它看到的 os-release 是 Ubuntu，uname -r 却是 ${KERNEL}，系统调用一直由宿主内核处理。` : r.stop === 'ld' ? '/app 明明在，execve 却说 ENOENT。内核找不到的是 PT_INTERP 指向的加载器，它也要在新根里找。' : '加载器起来了，可它在新根里找不到 libc.so.6，只能报错退出。');
-    draw();
-  });
+  let mode = 'chroot', k = 0;
+  const f = frame(host, 'root-switch', { label: '换根前后，进程能走到哪里', render: draw, onSay: ctx.onSay });
+  const seg = f.seg('办法', [['chroot', 'chroot'], ['pivot', 'pivot_root']], mode, (v) => { mode = v; k = 0; f.say(FLOW[mode][0].say); draw(); });
+  const next = f.btn('', () => { if (k < FLOW[mode].length - 1) k++; f.say(FLOW[mode][k].say); draw(true); });
+  const again = f.btn('重来', () => { k = 0; f.say(FLOW[mode][0].say); draw(); });
+  void seg;
 
-  function draw() {
-    const N = !f.wide, W = f.W, x0 = N ? 0 : 0, tw = N ? W - 26 : W * 0.52, top = 32, rh = N ? 48 : 44, r = s.ran;
-    let o = txt(0, 16, N ? '新根 /（只看这里面的文件）' : '新根 /，进程只看得见这里面的文件', 'h');
-    const rowY = (i) => top + 18 + i * rh;
-    FILES.forEach(([k, path, d], i) => {
-      const y = rowY(i), present = k === 'ld' || k === 'libc' ? s[k] : true, need = s.kind === 'dyn' || k === 'app' || k === 'os';
-      const stopHere = r && r.stop === k;
-      let g = `<rect class="fk-f" x="${x0 + 16}" y="${y}" width="${tw - 16}" height="${rh - 8}" rx="2" fill="${present ? 'var(--sea)' : 'none'}" stroke="${stopHere ? 'var(--bad)' : present ? 'var(--ink-3)' : 'var(--ink-3)'}"${present ? '' : ' stroke-dasharray="4 4"'} opacity="${need ? 1 : 0.45}"/>`;
-      g += txt(x0 + 28, y + (N ? 17 : 24), path, 'm', { z: N ? 11.5 : 13, f: present ? 'var(--ink)' : 'var(--ink-3)' });
-      g += txt(N ? x0 + 28 : tw - 12, y + (N ? 34 : 24), present ? d : '不在新根里', 't', N ? {} : { a: 'end' });
-      o += `<path d="M${x0 + 4} ${top + 4}V${y + rh / 2 - 4}H${x0 + 14}" fill="none" stroke="var(--ink-3)"/>`;
-      o += k === 'ld' || k === 'libc' ? f.hit(k, `${path}：${present ? '在' : '不在'}新根里，按下切换`, g, present) : g;
+  function draw(hot) {
+    const N = !f.wide, W = f.W, st = FLOW[mode][k], rh = N ? 78 : 74, top = 34, ind = N ? 18 : 48, bw = N ? 178 : 360;
+    let o = txt(0, 16, '这个进程的挂载表里有什么', 't') + (N ? '' : txt(W, 16, '登记表上的两个指针', 't', { a: 'end' }));
+    const rows = 3;
+    st.t.forEach((n, i) => {
+      const x = n.d * ind, y = top + i * rh, h = 54, c = n.bad ? 'var(--bad)' : n.ok ? 'var(--ok)' : n.root ? 'var(--route)' : 'var(--ink-3)';
+      if (n.d && !n.gone) {
+        const pi = st.t.slice(0, i).reduce((a, m, j) => (m.d < n.d ? j : a), 0);
+        o += `<path d="M${x - ind / 2 - 2} ${top + pi * rh + 54}V${y + 27}H${x}" fill="none" stroke="var(--ink-3)"/>`;
+      }
+      o += `<rect x="${x + 1}" y="${y}" width="${bw}" height="${h}" fill="${n.gone ? 'none' : n.root ? 'var(--route-wash)' : 'var(--sea)'}" stroke="${c}" stroke-width="${n.root ? 2 : 1.2}"${n.gone ? ' stroke-dasharray="4 5" opacity=".55"' : ''}/>`;
+      o += txt(x + 13, y + 23, n.name, 't', { f: n.gone ? 'var(--ink-3)' : 'var(--ink)', z: N ? 13 : 15, w: 600 }) + txt(x + 13, y + 43, n.gone ? '已经不在这张表里' : n.sub, 't', { f: n.gone ? 'var(--ink-3)' : undefined });
+      if (!N && !n.gone) o += txt(x + bw - 12, y + 23, n.mnt ? '挂载表里单独一行' : '一个普通目录', 't', { a: 'end' });
+      const tags = [n.root && '根目录', n.cwd && '当前目录'].filter(Boolean);
+      tags.forEach((t, j) => {
+        const tw = N ? 74 : 92, tx = W - tw - 1, ty = N ? y + j * 29 : y + 14, xx = N ? tx : W - (tags.length - j) * (tw + 10) + 9;
+        if (!j) o += `<path d="M${(N ? tx : W - tags.length * (tw + 10) + 9) - 3} ${y + 27}H${x + bw + 6}" stroke="var(--route)" stroke-width="1.6" marker-end="${f.arrow()}"/>`;
+        o += `<rect x="${xx}" y="${ty}" width="${tw}" height="25" fill="var(--sea)" stroke="var(--route)"/>` + txt(xx + tw / 2, ty + 17, t, 't', { a: 'middle', f: 'var(--ink)', z: N ? 12.5 : 13 });
+      });
     });
-    // 内核：在底下，所有进程共用
-    const ky = rowY(FILES.length) + 18, kh = 46;
-    o += `<rect x="0" y="${ky}" width="${W}" height="${kh}" fill="var(--land)" stroke="var(--land-line)"/>`;
-    o += txt(14, ky + 29, `宿主内核 ${KERNEL}`, 'm', { w: 500 }) + (N ? '' : txt(W - 14, ky + 29, '切根不换它', 't', { a: 'end' }));
-    // exec 的查找路线
-    if (r) {
-      const ax = x0 + 8;
-      const pts = [rowY(0) + rh / 2 - 4];
-      if (s.kind === 'dyn') { pts.push(rowY(1) + rh / 2 - 4); if (r.stop !== 'ld') pts.push(rowY(2) + rh / 2 - 4); }
-      const end = r.ok ? ky : pts[pts.length - 1];
-      const lx = N ? W - 10 : tw + 26;
-      o += `<path d="M${tw} ${pts[0]}H${lx}V${end}" fill="none" stroke="${r.ok ? 'var(--route)' : 'var(--bad)'}" stroke-width="2"${r.ok ? ` marker-end="${f.arrow()}"` : ''}/>`;
-      pts.forEach((y) => { o += `<circle cx="${lx}" cy="${y}" r="3.5" fill="${r.ok ? 'var(--route)' : 'var(--bad)'}"/>`; });
-      if (!r.ok) o += `<path d="M${lx - 7} ${end - 7}l14 14m0 -14l-14 14" stroke="var(--bad)" stroke-width="2.5"/>`;
-      void ax;
-    }
-    // 两个问题的答案从哪里来
-    const qx = N ? 0 : tw + 44, qy = N ? ky + kh + 30 : top + 30;
-    const lines = [
-      ['$ cat /etc/os-release', 'var(--ink)'], [`PRETTY_NAME="${OS}"`, 'var(--ink-2)'], ['', ''],
-      ['$ uname -r', 'var(--ink)'], [KERNEL, 'var(--ink-2)'], ['', ''],
-      ['$ /app', 'var(--ink)'], ...((r ? (N ? r.out.replace(' libraries: ', ' libraries:\n') : r.out) : '还没运行').split('\n').map((t) => [t, r ? (r.ok ? 'var(--ok)' : 'var(--bad)') : 'var(--ink-3)'])),
-    ];
-    lines.forEach(([t, c], i) => { if (t) o += txt(qx, qy + i * 20, t, 's', { f: c, z: N ? 11.5 : 12 }); });
-    if (!N) o += txt(qx, qy + lines.length * 20 + 8, '文件里的答案来自新根，uname 的答案来自内核', 't');
-    f.draw(o, N ? qy + lines.length * 20 : Math.max(ky + kh + 6, qy + lines.length * 20 + 16));
+    f.draw(o, top + rows * rh - 10);
+    if (hot) f.anim(f.svg, [{ opacity: 0.35 }, { opacity: 1 }], { duration: 380 });
+    const last = k === FLOW[mode].length - 1;
+    next.set({ text: last ? '到这里为止' : FLOW[mode][k + 1].btn, disabled: last });
+    again.set({ disabled: k === 0 });
   }
   draw();
-  f.say('/app 是个动态链接的程序。点新根里的加载器或 libc 把它拿掉，再 exec。');
+  f.say(FLOW.chroot[0].say);
   return { update() {}, destroy: () => f.destroy() };
 }

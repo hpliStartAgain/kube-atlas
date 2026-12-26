@@ -1,0 +1,62 @@
+{
+  "id": "etcd-watch",
+  "nodes": [
+    "控制器 informer",
+    "API Server",
+    "watch 缓存",
+    "etcd",
+    "备份与恢复"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "查请求的过期版本和历史压缩频率",
+      "重启 etcd 成员，释放内存和连接",
+      "删掉控制器 Pod，重新选主再全量列举",
+      "加大 etcd 配额，再解除 NOSPACE 告警"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl create namespace atlas-watch\nkubectl -n atlas-watch create configmap demo --from-literal=k=v\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v2\"}}'\nkubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}'",
+      "focus": 3,
+      "output": "12345\n12389\n（教学推演样例，数值为示意；客户端应把 resourceVersion 当作不透明串）",
+      "title": "改一次 ConfigMap，前后各读一次版本"
+    },
+    {
+      "command": "kubectl get --raw '/api/v1/namespaces/atlas-watch/pods?resourceVersion=1&watch=true' --request-timeout=5s",
+      "focus": 2,
+      "output": "Error from server (Gone): too old resource version: 1 (current revision is much newer)\n（教学推演样例，HTTP 状态为 410）",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "返回当前全部对象，相当于一次全量 LIST",
+          "连接一直挂着，等下一条新事件",
+          "返回 410 Gone，需要重新 LIST",
+          "返回 403，不让访问这个旧版本"
+        ]
+      },
+      "title": "拿一个很早的版本去 WATCH"
+    },
+    {
+      "command": "RV=$(kubectl -n atlas-watch get configmap demo -o jsonpath='{.metadata.resourceVersion}')\nkubectl get --raw \"/api/v1/namespaces/atlas-watch/configmaps?resourceVersion=$RV&watch=true\" --request-timeout=8s &\nkubectl -n atlas-watch patch configmap demo -p '{\"data\":{\"k\":\"v3\"}}'\nwait",
+      "focus": 1,
+      "output": "{\"type\":\"MODIFIED\",\"object\":{\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"demo\",\"resourceVersion\":\"12420\"},\"data\":{\"k\":\"v3\"}}}\n（教学推演样例）",
+      "title": "从刚读到的版本接着看，一改就有事件"
+    },
+    {
+      "command": "kubectl get --raw '/readyz?verbose'\n# 仅在获准登录 etcd 节点时执行（只读）：\n# etcdctl endpoint status --write-out=table\n# etcdctl alarm list",
+      "focus": 3,
+      "output": "readyz check passed\n（教学推演样例）\netcd endpoint: DB SIZE 约数十 MiB，RAFT TERM 一致，无 alarm\n（教学推演样例，数值以实际集群为准）",
+      "title": "410 和写不进去，查的不是一个地方"
+    },
+    {
+      "command": "# 只读核对成员与健康（获授权时）：\n# etcdctl member list --write-out=table\n# etcdctl endpoint health\nkubectl get --raw '/readyz?verbose'",
+      "focus": 4,
+      "output": "members: 3, healthy: 3（教学推演样例）",
+      "title": "API 就绪、成员健康、备份，各是各的事"
+    }
+  ]
+}

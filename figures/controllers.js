@@ -1,125 +1,71 @@
-// controllers：期望线与实际格子之间的差，被 ReplicaSet 一批批补上。
-import { frame, T, R, L, P, HATCH } from './_kit-cluster.js';
+// controllers：新建的 Pod 要过一会儿才出现在控制器的缓存里。不记一笔会多建，记一笔就会等。
+import { frame, css, txt } from './_kit.js';
 
-// 计算部分：从 (期望 d, 实际 a, 配额 q) 推出之后每一拍的记录。
-export function reconcile(d, a, q = null) {
-  const out = [];
-  let fails = 0;
-  for (let guard = 0; a !== d && guard < 8; guard++) {
-    if (a > d) {
-      out.push({ d, a: d, rm: a - d, note: `删 ${a - d}` });
-      a = d;
-      break;
-    }
-    let need = d - a, size = 1, failed = false;
-    while (need > 0) {
-      const b = Math.min(size, need), ok = q == null ? b : Math.max(0, Math.min(b, q - a));
-      a += ok;
-      need -= b;
-      if (ok < b) {
-        out.push({ d, a, add: ok, fail: b - ok, note: 'FailedCreate' });
-        failed = true;
-        break;
-      }
-      out.push({ d, a, add: b, note: `+${b}` });
-      size *= 2;
-    }
-    if (failed) {
-      out.push({ d, a, note: '退避' });
-      if (++fails >= 2) break;
-    }
-  }
-  return out;
+const WANT = 3;
+export const init = (note) => ({ note, step: 0, real: ['a', 'b', 'c'], cache: ['a', 'b', 'c'], owe: 0, n: 0, act: '' });
+const create = (s) => { const id = 'de'[s.n++]; s.real.push(id); if (s.note) s.owe++; return id; };
+// 控制器看一眼缓存，决定做什么：wait 还在等；add 补一个；del 删一个；ok 齐了
+export function look(s) {
+  if (s.owe > 0) return (s.act = 'wait');
+  const d = s.cache.length - WANT;
+  if (d < 0) { create(s); return (s.act = 'add'); }
+  if (d > 0) { const x = s.real.pop(); s.cache = s.cache.filter((e) => e !== x); return (s.act = 'del'); }
+  return (s.act = 'ok');
 }
-export const opening = () => [
-  { d: 2, a: 2 }, { d: 2, a: 1, gone: 1, note: '被删' }, ...reconcile(2, 1), { d: 2, a: 2 }, ...reconcile(5, 2), { d: 5, a: 5 },
-];
-
-const CSS = `.fig-controllers-new{stroke:var(--ink);stroke-width:1.6}`;
+export function arrive(s) { s.cache = [...s.real]; s.owe = 0; s.act = ''; }
+export const LAST = 5;
+export function next(s) {
+  s.step++;
+  if (s.step === 1) { s.real.shift(); s.cache.shift(); s.act = ''; return 'gone'; }
+  if (s.step === 4) { arrive(s); return 'arrive'; }
+  return look(s);
+}
 
 export default function mount(host, ctx = {}) {
-  let log = opening(), q = null;
-  const k = frame(host, 'controllers', CSS, draw, ctx);
-  const last = () => log[log.length - 1];
-  const push = (rows, msg) => {
-    k.seq(rows.map((r) => () => { log = [...log, r].slice(-24); draw(); }), 360, () => { k.say(msg()); draw(); });
-    draw();
-  };
-  const segD = k.seg('期望 replicas', [[2, '2'], [5, '5'], [8, '8']], 5, (v) => {
-    if (k.busy()) return;
-    const a = last().a, rows = reconcile(+v, a, q);
-    segD.set(v);
-    push(rows, () => {
-      const f = rows.some((r) => r.fail), end = last().a;
-      if (+v < a) return `期望降到 ${v}，多出来的 ${a - v} 个一次删掉，删除不分批。`;
-      if (f) return `有一批撞上配额，记一条 FailedCreate，这一轮剩下的批次直接跳过。控制器退避后再试，数量停在 ${end}。放开配额它会自己补齐。`;
-      if (+v === a) return '期望和实际本来就一样，控制器这一轮什么也不做。';
-      return `期望从 ${a} 改成 ${v}。ReplicaSet 一批批建：先 1 个，成了再翻倍。配额或准入一拦，后面的请求就不白发。`;
-    });
+  css('controllers', '');
+  let s = init(false);
+  const HELLO = () => `要 ${WANT} 个，有 ${WANT} 个，缓存也看到 ${WANT} 个。${s.note ? '这一次动手前先记一笔。' : '这一次不记。'}`;
+  const f = frame(host, 'controllers', { label: '真实的 Pod、路上的消息与控制器的缓存', render: () => draw(), onSay: ctx.onSay });
+  const sg = f.seg('动手前', [['no', '不记'], ['yes', '先记一笔']], 'no', (v) => { s = init(v === 'yes'); f.say(HELLO()); draw(); });
+  const bN = f.btn('下一步', () => {
+    const r = next(s), k = s.step;
+    f.say(r === 'gone' ? '一个 Pod 被删掉了，消息已经到了缓存。'
+      : r === 'arrive' ? `新 Pod 的消息送到了，缓存里也有了${s.note ? '，刚才记的那一笔划掉' : `，一共 ${s.cache.length} 个`}。`
+      : r === 'wait' ? '又被叫来看。缓存里只有 2 个，可是记着还有 1 个在路上，这一圈不动手。'
+      : r === 'add' ? (k === 2 ? `缓存里 2 个，差 1 个，建一个。消息还在路上${s.note ? '，先记着' : ''}。` : '又被叫来看。缓存里还是 2 个，以为没建，再建一个。')
+      : r === 'del' ? `看到 ${WANT + 1} 个，多了 1 个，只好再删掉一个。白忙一场。` : `看到 ${WANT} 个，齐了，没有事做。`);
+    draw(r);
   });
-  const segQ = k.seg('命名空间配额', [['none', '不限'], [3, 'pods 最多 3']], 'none', (v) => {
-    if (k.busy()) return;
-    q = v === 'none' ? null : +v;
-    segQ.set(v);
-    const { d, a } = last();
-    const rows = q != null && a > q ? [] : reconcile(d, a, q);
-    if (!rows.length) {
-      k.say(q == null ? '配额放开了。现在期望和实际一致，没有差额要补。' : '配额只管新建。已经在跑的 Pod 不会因此被删，下次扩容才会撞上。');
-      return draw();
-    }
-    push(rows, () => (q == null ? `配额放开，下一次重试就把差额补上了，现在是 ${last().a} 个。` : `配额卡住了，数量停在 ${last().a}。`));
-  });
-  const bDel = k.btn('删掉一个 Pod', () => {
-    if (k.busy()) return;
-    const { d, a } = last();
-    if (!a) return;
-    const rows = [{ d, a: a - 1, gone: 1, note: '被删' }, ...reconcile(d, a - 1, q)];
-    push(rows, () => rows.some((r) => r.fail)
-      ? '少了一个，控制器想补，却撞上配额。'
-      : '你删了一个，下一轮 ReplicaSet 发现少了，补了一个新的。新 Pod 换了名字和 UID，原来那个没有复活。');
-  });
+  const b0 = f.btn('重来', () => { s = init(s.note); f.say(HELLO()); draw(); });
 
-  function draw() {
-    const W = k.W(), n = W < 600, cols = n ? 10 : 18, x0 = n ? 26 : 140, x1 = W - (n ? 4 : 96);
-    const cw = (x1 - x0) / cols, sq = n ? 12 : 15, gap = 3, top = n ? 44 : 36, base = top + 8 * (sq + gap) + 4, H = base + (n ? 46 : 44);
-    const rows = [...Array(Math.max(0, cols - log.length)).fill({ d: log[0].d, a: log[0].a }), ...log].slice(-cols), y = (c) => base - c * (sq + gap);
-    let o = '';
-    o += n ? T(0, 16, 'Pod 数', 'h') + T(64, 16, '一列是一拍，时间为示意', 't3') : T(0, top + 14, 'Pod 数', 'h') + T(0, top + 34, '一列是一拍', 't3') + T(0, top + 52, '时间为示意', 't3');
-    for (let c = 0; c <= 8; c += 2) o += T(x0 - 8, y(c) + 4, c, 'e t3 m');
-    o += L(x0, base + 1, x1, base + 1, 'var(--rule)');
-    let path = '';
-    rows.forEach((r, i) => {
-      const cx = x0 + i * cw + (cw - sq) / 2;
-      // 期望线（阶梯）
-      const yy = y(r.d) - gap / 2;
-      path += `${i ? 'L' : 'M'}${x0 + i * cw} ${yy}H${x0 + (i + 1) * cw}`;
-      // 差额
-      if (r.a < r.d) o += R(cx - 2, y(r.d) + gap / 2, sq + 4, (r.d - r.a) * (sq + gap), HATCH);
-      for (let j = 0; j < r.a; j++) {
-        const fresh = r.add && j >= r.a - r.add;
-        o += R(cx, y(j + 1) + gap, sq, sq, 'var(--land)', fresh ? 'var(--ink)' : 'var(--land-line)', `rx="2"${fresh ? ' class="fig-controllers-new"' : ''}`);
-      }
-      for (let j = 0; j < (r.fail || 0); j++) o += R(cx, y(r.a + j + 1) + gap, sq, sq, 'none', 'var(--bad)', 'rx="2" stroke-dasharray="3 2"');
-      for (let j = 0; j < (r.gone || r.rm || 0); j++) o += R(cx + 2, y(r.a + j + 1) + gap + 2, sq - 4, sq - 4, 'none', 'var(--ink-3)', 'rx="2" stroke-dasharray="2 2"');
-      if (r.note) {
-        const cls = r.fail ? 'bad' : r.gone ? 'r' : r.note === '退避' ? 'warn' : 't2';
-        const t = n ? { FailedCreate: '失败', '被删': '删', '退避': '等' }[r.note] || r.note : r.note === 'FailedCreate' ? '失败' : r.note;
-        o += T(x0 + i * cw + cw / 2, base + 18, t, `c ${cls}`);
-      }
+  function draw(hot) {
+    const N = !f.wide, W = f.W, g = N ? 6 : 14, w = (W - 2 - g * 3) / 4, y1 = 32, y2 = 164, h = 44;
+    const slot = (arr, i) => 1 + i * (w + g);
+    const pod = (id, x, y, on, tag) => `<g data-p="${tag}${id}"><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${on ? 'var(--route-wash)' : 'var(--sea)'}" stroke="${on ? 'var(--route)' : 'var(--ink-3)'}"/>` + txt(x + w / 2, y + 28, `Pod ${id}`, 't', { a: 'middle', f: 'var(--ink)', w: 600 }) + '</g>';
+    let o = txt(1, 20, 'API Server 里的 Pod', 'h') + txt(W - 1, 20, `要 ${WANT} 个，有 ${s.real.length} 个`, 't', { a: 'end', f: s.real.length > WANT ? 'var(--bad)' : 'var(--ink)', w: 600 });
+    o += txt(1, y2 - 12, '控制器的缓存', 'h') + txt(W - 1, y2 - 12, `看到 ${s.cache.length} 个`, 't', { a: 'end', f: 'var(--ink)', w: 600 });
+    for (let i = 0; i < 4; i++) for (const y of [y1, y2]) o += `<rect x="${slot(0, i)}" y="${y}" width="${w}" height="${h}" fill="transparent" stroke="var(--rule)" stroke-dasharray="3 4"/>`;
+    s.real.forEach((id, i) => { o += pod(id, slot(0, i), y1, 'de'.includes(id), 'r'); });
+    s.cache.forEach((id, i) => { o += pod(id, slot(0, i), y2, 'de'.includes(id), 'c'); });
+    // 还在路上的消息
+    s.real.forEach((id, i) => {
+      if (s.cache.includes(id)) return;
+      const x = slot(0, i) + w / 2;
+      o += `<line x1="${x}" y1="${y1 + h}" x2="${x}" y2="${y2 - 34}" stroke="var(--route)" stroke-dasharray="4 4"/><circle data-m="${id}" cx="${x}" cy="${y1 + h + 20}" r="6" fill="var(--route)"/>` + txt(x + (N ? -12 : 12), y1 + h + 25, '在路上', 't', { a: N ? 'end' : 'start', f: 'var(--ink-2)', z: N ? 12 : 13 });
     });
-    o += P(path, 'var(--ink)', 'none', 'stroke-width="2"');
-    const lr = rows[rows.length - 1];
-    if (!n) o += T(x1 + 10, y(lr.d) + 4, '期望', 'b') + T(x1 + 10, y(lr.d) + 22, `replicas ${lr.d}`, 't2 m');
-    const ly = H - 8;
-    o += R(0, ly - 10, 12, 12, 'var(--land)', 'var(--land-line)', 'rx="2"') + T(18, ly, '实际 Pod', 't2');
-    o += R(n ? 92 : 100, ly - 10, 12, 12, HATCH) + T(n ? 110 : 118, ly, '差额', 't2');
-    o += L(n ? 160 : 176, ly - 4, n ? 180 : 200, ly - 4, 'var(--ink)', 'stroke-width="2"') + T(n ? 186 : 206, ly, '期望', 't2');
-    if (!n) o += R(260, ly - 10, 12, 12, 'none', 'var(--bad)', 'rx="2" stroke-dasharray="3 2"') + T(278, ly, '被拒的创建', 't2');
-    k.paint(W, H, o, `期望 ${lr.d} 个，实际 ${lr.a} 个`);
-    bDel.disabled = k.busy() || !lr.a;
-    segD.set(lr.d);
+    const y3 = y2 + h + 14;
+    o += `<rect x="1" y="${y3}" width="${W - 2}" height="42" fill="var(--sea)" stroke="${s.act === 'wait' ? 'var(--warn)' : 'var(--ink-3)'}"/>` + txt(14, y3 + 27, s.note ? (s.owe ? `记着：建了 ${s.owe} 个，还没看见` : '记着：没有在路上的') : '没有记', 't', { f: s.owe ? 'var(--warn)' : 'var(--ink)', w: 600 });
+    const a = { wait: '等', add: '补 1 个', del: '删 1 个', ok: '不用动' }[s.act];
+    if (a) o += txt(W - 14, y3 + 27, a, 't', { a: 'end', f: { wait: 'var(--warn)', add: 'var(--route)', del: 'var(--bad)', ok: 'var(--ok)' }[s.act], w: 600 });
+    f.draw(o, y3 + 56);
+    if (hot === 'add') {
+      const id = s.real.at(-1), p = f.svg.querySelector(`[data-p="r${id}"]`), m = f.svg.querySelector(`[data-m="${id}"]`);
+      if (p) f.anim(p, [{ opacity: 0, transform: 'translateY(-14px)' }, { opacity: 1, transform: 'none' }], { duration: 350 });
+      if (m) f.anim(m, [{ opacity: 0, transform: 'translateY(-20px)' }, { opacity: 0, transform: 'translateY(-20px)', offset: 0.4 }, { opacity: 1, transform: 'none' }], { duration: 700 });
+    }
+    if (hot === 'arrive') s.cache.filter((id) => 'de'.includes(id)).forEach((id) => { const p = f.svg.querySelector(`[data-p="c${id}"]`); if (p) f.anim(p, [{ opacity: 0.2, transform: `translateY(${y1 + 20 - y2}px)` }, { opacity: 1, transform: 'none' }], { duration: 600 }); });
+    bN.set({ disabled: s.step >= LAST }); b0.set({ disabled: !s.step });
   }
-  k.say('先是一个 Pod 被删，下一拍就补上。后来期望从 2 改成 5，ReplicaSet 先建 1 个，成了再建 2 个。改一下期望或配额，看差额怎样补。', false);
-  draw();
-  return { update() {}, destroy: k.destroy };
+  void sg; draw(); f.say(HELLO());
+  return { update() {}, destroy: () => f.destroy() };
 }

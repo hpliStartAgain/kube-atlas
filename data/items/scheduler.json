@@ -1,166 +1,904 @@
 {
-  "deep": [
+  "cases": [
+    "pending-fit"
+  ],
+  "evidence": "2026-12-26 实测。Kubernetes v1.34.10 独立控制面，节点由 kwok 模拟，每台报 4 核 CPU、8 GiB 内存，上面没有真正的进程。为了看日志，调度器只留一个，日志级别调到 10。全部命令取自一段会话，次序与课文相同。源码引自 Kubernetes v1.34.10，摘录中省略处用「// ……」标出。",
+  "group": "course",
+  "id": "scheduler",
+  "intro": [
     {
-      "body": "从 PodScheduled 和 nodeName 往实现里看，调度入口是 ScheduleOne（v1.34.0 pkg/scheduler/schedule_one.go 第 66 行）。它从队列里取出 Pod，经 schedulingCycle（同文件第 150 行）走 PreFilter、Filter、PostFilter、PreScore、Score、Reserve、Permit 这些扩展点，再进 bindingCycle（第 278 行），异步处理 PreBind、Bind、PostBind。PostFilter 这类步骤要看前面的结果才会进入，并不是每个 Pod 都走同一条直线。\n\n选节点和绑定分开，是因为绑定还要做一次 API 写入，这一步可能慢、也可能失败。等绑定的时候，调度器可以接着处理下一个 Pod。绑定失败就按对应的路径重试，打分选中的节点不等于已经写进去的绑定。默认插件 DefaultBinder 通过 pods/binding 子资源提交节点名，调用方要有对应权限。\n\n过滤完一个候选节点都没有时，PostFilter 可以尝试抢占。赶走低优先级 Pod，只有在能改变可调度条件时才有用。本课实测缺的是标签匹配，所以消息里明确说 not helpful。percentageOfNodesToScore 影响大集群里找够候选节点要扫多大范围，之后再给候选节点打分，并不要求每轮把所有节点都打一遍分。",
-      "title": "节点都选好了，绑定为什么还会失败？"
+      "text": [
+        "上一课的控制器建好了 Pod，可是没说建在哪里。",
+        {
+          "code": "nodeName"
+        },
+        " 这一栏空着。"
+      ],
+      "type": "text"
     },
     {
-      "body": "资源过滤看的是，节点 allocatable 扣掉已经计入的 Pod requests 以后，还装不装得下新 Pod 的 requests。allocatable 是 capacity 减去 kube-reserved、system-reserved 和驱逐预留等，所以监控上看着空闲，不代表调度账本里还有额度。limits 是给容器运行时做限流或内存限制用的，只把 limits 调小，资源过滤不会因此通过，节点上的相关行为见 cpu-quota 和 memory-oom。\n\nnodeSelector 和 required 节点亲和性是硬条件，preferred 亲和性只影响偏好打分。污点也要按效果分，NoSchedule 挡住没容忍它的新 Pod，NoExecute 还会影响已经在跑的 Pod。抢占能改变资源占用，但变不出标签，也不会自动去掉污点。\n\n归因 Pending 之前，先看 nodeName。没绑定的 Pod 不会被哪个节点的 kubelet 启动，也不算进那个节点已绑定 Pod 的 requests 总和。手写 spec.nodeName 能绕过调度器的过滤，但节点那边的检查不会全部取消，NoExecute 也照样起作用。\n\n本课实际观察到的范围是这样的：schedule-check 因为标签条件没绑上的时候，已有的 web 后端还是就绪的，客户端照样能通过 Service 拿到正文。别的调度失败会不会影响已有服务，要分别去看对应的后端、端点和请求。",
-      "title": "节点明明还有空闲，requests 怎么就放不进去？"
+      "text": [
+        "第五部分你已经知道，填这一栏的是调度器。它也有一双 Informer 的耳朵，听着所有还没有去处的 Pod，也听着所有的节点。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "它是怎么选的？几台机器都行的时候，凭什么是这一台？都不行的时候，它又会说什么？"
+      ],
+      "type": "text"
     }
   ],
-  "group": "cluster",
-  "id": "scheduler",
-  "lab": {
-    "cleanup": "看清 atlas-sched 的归属后，执行 kubectl delete namespace atlas-sched --wait=true，再执行 kubectl get namespace atlas-sched --ignore-not-found，应当没有输出。只删本课的 Namespace，节点标签、污点和已有对象都不动。",
-    "commands": [
-      "kubectl create namespace atlas-sched",
-      "kubectl -n atlas-sched run schedule-check --image=busybox:1.36.1 --restart=Never --command -- /bin/sh -ec 'exec sleep 600'",
-      "kubectl -n atlas-sched wait --for=condition=Ready pod/schedule-check --timeout=65s",
-      "kubectl -n atlas-sched get pod schedule-check -o jsonpath='{.metadata.uid} {.spec.nodeName} {.status.phase}'",
-      "kubectl -n atlas-sched delete pod schedule-check --wait=true",
-      "kubectl -n atlas-sched apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  nodeSelector:\n    atlas.example/zone: nonexistent\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF",
-      "kubectl -n atlas-sched get pod schedule-check -o jsonpath='{.status.phase} {.status.conditions[?(@.type==\"PodScheduled\")].reason}'",
-      "kubectl get nodes --show-labels",
-      "kubectl -n atlas-sched delete pod schedule-check --wait=true",
-      "kubectl -n atlas-sched run schedule-check --image=busybox:1.36.1 --restart=Never --command -- /bin/sh -ec 'exec sleep 600'",
-      "kubectl -n atlas-sched wait --for=condition=Ready pod/schedule-check --timeout=65s",
-      "kubectl -n atlas-sched exec schedule-check -- nslookup kubernetes.default"
+  "lead": [
+    "新建的 Pod 没有写要去哪里，由调度器来选。它看得见几百台机器，却不看它们现在忙不忙；它一次只挑一个 Pod，却能把几十个同时送出去。找不到的时候，它会留下一行很长的话，读懂它，多数 Pending 当场就有答案。这一课把调度器的日志开到最细，看它给每台机器打多少分。"
+  ],
+  "minutes": 21,
+  "order": 57,
+  "part": 8,
+  "predictions": [
+    {
+      "answer": 1,
+      "choices": [
+        [
+          "调度器是不是坏了，因为机器明明空着"
+        ],
+        [
+          "每台节点上所有 Pod 的 requests 加起来是多少"
+        ],
+        [
+          "等一会儿，用量降下来就能调度了"
+        ]
+      ],
+      "prompt": [
+        "一个 Pod 要 2 核，事件里写着 0/10 nodes are available: 10 Insufficient cpu。监控上看，这 10 台机器的 CPU 用量都不到 20%。最先该看什么？"
+      ],
+      "reason": [
+        "调度器不看用量，只看申请。用量 20%，申请却可能已经写到 95% 了。看 describe node 里 Allocated resources 那一段就清楚。等用量下降没有用，要么把虚高的申请改小，要么加机器。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      [
+        "调度器出了问题，它应该会定期把 Pod 挪到空的机器上"
+      ],
+      [
+        "调度器只管新来的 Pod，已经放好的不会动，要松下来，得让旧的 Pod 重新创建"
+      ],
+      [
+        "把打分的权重调大，老机器上的 Pod 就会被挪走"
+      ]
     ],
-    "expect": "基线应当是 Running 且已绑定。加上不存在的 nodeSelector 值重建以后，应当是 Pending、PodScheduled reason=Unschedulable，nodeName 为空，节点标签不变。去掉条件再重建，应当能跑起来，UID 和故障阶段的不一样，nslookup 应返回 kubernetes.default 的解析结果。下面的独立实验只验证这条 DNS 查询，正文里的 Service 请求来自配套的现场实验，两者不是同一次观察。",
-    "requires": "用可丢弃的测试集群，kubectl 要有权限建临时 Namespace atlas-sched 和独立 Pod。节点已经缓存了 busybox:1.36.1 或等价镜像，节点标签全程只读。Namespace 必须由本课独占创建。碰到这几种情况就先停下：同名 Namespace 不归本课，镜像拉不到，准入拒绝，或者 65 秒内没到预期状态。弄清归属以后再清理。"
+    "prompt": [
+      "集群有 50 台节点，管理员发现新 Pod 总是被放到刚加进来的几台空机器上，老机器上的 Pod 却一直很挤。他希望加了机器以后，老机器能自己松下来。应该怎样理解？"
+    ],
+    "reason": [
+      "打分默认喜欢空机器，所以新 Pod 去了新机器，这是正常的。调度只在 Pod 还没有去处的时候发生一次，之后不再重排，改权重也影响不到已经放好的。可以滚动重建工作负载，或者用专门的重排工具，由它驱逐一些 Pod，再由控制器补建、调度器重选。"
+    ]
   },
-  "minutes": 25,
-  "nodes": [
-    "API Server",
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "调度器选节点分两步。第一步叫过滤，把放不下、不允许放的划掉。第二步叫打分，给剩下的每台打一个分数，挑最高的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "为什么要分开？因为这是两类不同的问题。CPU 不够，就是放不下，差一点也不行。而放在哪台更好，只是个倾向，没有对错。混在一起算总分，就可能因为别的方面得分高，选中一台放不下的机器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "来看一次真的。lab 上有三台假节点，每台报自己有 4 核、8 GiB。我先在 fake-1 上放一个占地方的 Pod，叫 batch，要 2 核、1 GiB。再建一份 notes，要半核、1 GiB，半核在文件里写作 ",
+            {
+              "code": "500m"
+            },
+            "，也就是 500 毫核："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ tail -4 batch.yaml; kubectl apply -f batch.yaml\n  containers:\n  - name: batch\n    image: batch:v1\n    resources: {requests: {cpu: \"2\", memory: 1Gi}}\npod/batch created\n[lab]$ tail -4 notes.yaml\n      containers:\n      - name: notes\n        image: notes:v2\n        resources: {requests: {cpu: 500m, memory: 1Gi}}\n[lab]$ since=$(date +%T); sed 's/replicas: 3/replicas: 1/' notes.yaml | kubectl apply -f -\ndeployment.apps/notes created",
+          "type": "code"
+        },
+        {
+          "text": [
+            "batch 的文件里直接写了 ",
+            {
+              "code": "nodeName: fake-1"
+            },
+            "，所以它不经过调度器，这是手工指定的办法。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "调度器只剩一个在运行，日志开到了最细的一级。",
+            {
+              "code": "slog.sh"
+            },
+            " 是我写的，从它的日志里挑几行出来。看它给 notes 打分："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ bash slog.sh $since 'Attempting to schedule|Plugin scored|final score' | sed 's/ pod=[^ ]*//'\n02:52:54.544616 \"Attempting to schedule pod\"\n02:52:54.545471 \"Plugin scored node for pod\" plugin=\"TaintToleration\" node=\"fake-1\" score=300\n02:52:54.545485 \"Plugin scored node for pod\" plugin=\"NodeResourcesFit\" node=\"fake-1\" score=56\n02:52:54.545510 \"Plugin scored node for pod\" plugin=\"PodTopologySpread\" node=\"fake-1\" score=200\n02:52:54.545525 \"Plugin scored node for pod\" plugin=\"NodeResourcesBalancedAllocation\" node=\"fake-1\" score=81\n02:52:54.545533 \"Plugin scored node for pod\" plugin=\"ImageLocality\" node=\"fake-1\" score=0\n02:52:54.545567 \"Plugin scored node for pod\" plugin=\"TaintToleration\" node=\"fake-3\" score=300\n02:52:54.545575 \"Plugin scored node for pod\" plugin=\"NodeResourcesFit\" node=\"fake-3\" score=87\n02:52:54.545582 \"Plugin scored node for pod\" plugin=\"PodTopologySpread\" node=\"fake-3\" score=200\n02:52:54.545590 \"Plugin scored node for pod\" plugin=\"NodeResourcesBalancedAllocation\" node=\"fake-3\" score=100\n02:52:54.545599 \"Plugin scored node for pod\" plugin=\"ImageLocality\" node=\"fake-3\" score=0\n02:52:54.545606 \"Plugin scored node for pod\" plugin=\"TaintToleration\" node=\"fake-2\" score=300\n02:52:54.545615 \"Plugin scored node for pod\" plugin=\"NodeResourcesFit\" node=\"fake-2\" score=87\n02:52:54.545636 \"Plugin scored node for pod\" plugin=\"PodTopologySpread\" node=\"fake-2\" score=200\n02:52:54.545643 \"Plugin scored node for pod\" plugin=\"NodeResourcesBalancedAllocation\" node=\"fake-2\" score=100\n02:52:54.545651 \"Plugin scored node for pod\" plugin=\"ImageLocality\" node=\"fake-2\" score=0\n02:52:54.545662 \"Calculated node's final score for pod\" node=\"fake-1\" score=637\n02:52:54.545671 \"Calculated node's final score for pod\" node=\"fake-3\" score=687\n02:52:54.545679 \"Calculated node's final score for pod\" node=\"fake-2\" score=687",
+          "type": "code"
+        },
+        {
+          "text": [
+            "三台都通过了过滤，所以三台都有分。每一台被打了五次分，每次由一个插件来打，最后加起来。fake-2 和 fake-3 都是 687，fake-1 是 637。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "差的 50 分在哪里？全在 ",
+            {
+              "code": "NodeResourcesFit"
+            },
+            " 和 ",
+            {
+              "code": "NodeResourcesBalancedAllocation"
+            },
+            " 上，这两个和资源有关。其余三项，三台都一样。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "先划掉不行的，再给剩下的打分"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            {
+              "code": "NodeResourcesFit"
+            },
+            " 默认喜欢空的机器。它把这个 Pod 也算进去，看还剩多少，剩得越多，分越高。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "拿 fake-1 来算。batch 要了 2 核，加上 notes 的半核，一共 2.5 核。4 核还剩 1.5 核，占 37.5%，去掉小数，记 37 分。内存用了 2 GiB，还剩 6 GiB，占 75%，记 75 分。两项平均，56 分。正是日志里的那个数。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "fake-2 是空的，放上 notes 以后，CPU 和内存都剩 87.5%，所以是 87 分。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "另一个 ",
+            {
+              "code": "NodeResourcesBalancedAllocation"
+            },
+            "，看的是 CPU 和内存用得是否均匀。fake-1 的 CPU 用了六成多，内存只用了四分之一，偏得厉害，81 分。fake-2 两样都是 12.5%，一点不偏，100 分。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "为什么要在意这个？要是一台机器的 CPU 用光了，内存还空着一大半，那一半就谁也用不上了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "每个插件自己打出来的，都是 0 到 100 分，这叫归一化，免得有的插件用一万分制，把别人都淹没。然后再乘上权重，表示哪个更要紧。",
+            {
+              "code": "TaintToleration"
+            },
+            " 的权重是 3，所以满分是 300；",
+            {
+              "code": "PodTopologySpread"
+            },
+            " 的权重是 2，满分 200。这两个留到下一课讲。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "有两台同样是 687 分，选谁呢？在最高分里随机挑一台，这次是 fake-3。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "自己算一遍"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "刚才算 fake-1 的时候，说它已经用掉了 2 核。这 2 核从哪里来的？"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ kubectl describe node fake-1 | sed -n '/^Allocated/,/memory/p'\nAllocated resources:\n  (Total limits may be over 100 percent, i.e., overcommitted.)\n  Resource           Requests   Limits\n  --------           --------   ------\n  cpu                2 (50%)    0 (0%)\n  memory             1Gi (12%)  0 (0%)",
+          "type": "code"
+        },
+        {
+          "text": [
+            "2 核，占一半，正是 batch 文件里写的那个数。旁边的 ",
+            {
+              "code": "Limits"
+            },
+            " 是运行时的上限，调度器不看它。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "可是这些节点都是假的，上面没有任何程序在运行，真实的 CPU 用量是零。调度器却认为它已经用掉了一半。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "调度器只把各个 Pod 写在 requests 里的数字加起来，从来不看机器真正有多忙。"
+              ]
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这样做有道理。用量每一秒都在变，这一刻空闲，不等于下一刻也空闲。requests 是事先说好要给多少，加起来不超过机器的总量，每个人才都有保证。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "代价你也看得到。申请写得太大，机器明明闲着，新的 Pod 却放不进来。不写申请，调度器就以为它几乎不占地方，全往上堆，最后一起挤爆。所以排查放不下的时候，要看的是 ",
+            {
+              "code": "describe node"
+            },
+            " 里的这一段，看监控上的 CPU 曲线没有用。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "它看的是申请，不是用量"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "选好以后，要把结果写回去。看同一个 Pod 的时间："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ bash slog.sh $since 'Attempting|POST.*binding|Successfully'\n02:52:54.544616 \"Attempting to schedule pod\" pod=\"demo/notes-56668d4d87-gcxrf\"\n02:52:54.545828 \"Attempting to bind pod to node\" pod=\"demo/notes-56668d4d87-gcxrf\" node=\"fake-3\"\n02:52:54.550168 \"Response\" pod=\"demo/notes-56668d4d87-gcxrf\" verb=\"POST\" url=\".../pods/notes-56668d4d87-gcxrf/binding\" status=\"201 Created\"\n02:52:54.550362 \"Successfully bound pod to node\" pod=\"demo/notes-56668d4d87-gcxrf\" node=\"fake-3\" evaluatedNodes=3 feasibleNodes=3",
+          "type": "code"
+        },
+        {
+          "text": [
+            "从开始选到选好，用了 1.2 毫秒。可是从开始写到确认写好，又花了 4.5 毫秒，将近四倍。写入就是一次普通的 POST 请求，发到这个 Pod 的 ",
+            {
+              "code": "binding"
+            },
+            "，走的还是那三道门，还要等 etcd 的多数派落盘。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "要是每选一个，都等写完再选下一个，大部分时间就都花在等上面了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以调度器把这件事分成两半。选节点的一半叫调度周期，一次只做一个，因为后一个要在前一个的结果上再算。写回去的一半叫绑定周期，交给另一个线程去做，自己马上去选下一个："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/scheduler/schedule_one.go:117-136"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\tscheduleResult, assumedPodInfo, status := sched.schedulingCycle(schedulingCycleCtx, state, fwk, podInfo, start, podsToActivate)\n\tif !status.IsSuccess() {\n\t\tsched.FailureHandler(schedulingCycleCtx, fwk, assumedPodInfo, status, scheduleResult.nominatingInfo, start)\n\t\treturn\n\t}\n\n\t// bind the pod to its host asynchronously (we can do this b/c of the assumption step above).\n\tgo func() {\n\t\tbindingCycleCtx, cancel := context.WithCancel(ctx)\n\t\t// ……\n\t\tstatus := sched.bindingCycle(bindingCycleCtx, state, fwk, scheduleResult, assumedPodInfo, start, podsToActivate)\n\t\tif !status.IsSuccess() {\n\t\t\tsched.handleBindingCycleError(bindingCycleCtx, state, fwk, assumedPodInfo, start, scheduleResult, status)\n\t\t\treturn\n\t\t}\n\t}()",
+          "type": "code"
+        },
+        {
+          "text": [
+            "我把 notes 从 1 份扩到 4 份，来看它们怎样交错："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ since=$(date +%T); kubectl scale deploy notes --replicas=4\ndeployment.apps/notes scaled\n[lab]$ bash slog.sh $since 'Attempting|Successfully'\n02:52:57.780482 \"Attempting to schedule pod\" pod=\"demo/notes-56668d4d87-cbsgl\"\n02:52:57.782144 \"Attempting to bind pod to node\" pod=\"demo/notes-56668d4d87-cbsgl\" node=\"fake-2\"\n02:52:57.790357 \"Successfully bound pod to node\" pod=\"demo/notes-56668d4d87-cbsgl\" node=\"fake-2\" evaluatedNodes=3 feasibleNodes=3\n02:52:57.790875 \"Attempting to schedule pod\" pod=\"demo/notes-56668d4d87-4n2xc\"\n02:52:57.791575 \"Attempting to bind pod to node\" pod=\"demo/notes-56668d4d87-4n2xc\" node=\"fake-1\"\n02:52:57.796027 \"Attempting to schedule pod\" pod=\"demo/notes-56668d4d87-5jrjh\"\n02:52:57.796701 \"Attempting to bind pod to node\" pod=\"demo/notes-56668d4d87-5jrjh\" node=\"fake-3\"\n02:52:57.804942 \"Successfully bound pod to node\" pod=\"demo/notes-56668d4d87-5jrjh\" node=\"fake-3\" evaluatedNodes=3 feasibleNodes=3\n02:52:57.805356 \"Successfully bound pod to node\" pod=\"demo/notes-56668d4d87-4n2xc\" node=\"fake-1\" evaluatedNodes=3 feasibleNodes=3",
+          "type": "code"
+        },
+        {
+          "text": [
+            "看后两个 Pod。4n2xc 选了 fake-1，从 .791 开始写，到 .805 才写好。而 5jrjh 在 .796 就已经开始选了，没有等它，最后反而比它先写完。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这里有一个窟窿。4n2xc 还没有写进 API Server，听到的消息里也就没有它。那么给 5jrjh 算账的时候，不就漏了它占的半核吗？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "和上一课一样，也是自己的结果还在路上。调度器的办法是，选好的那一刻，先在自己的缓存里把它当成已经放好了，这一步叫 assume。后面的 Pod 算账时，就能看到它占了地方。万一写入失败，再把这一笔撤掉，重新排队。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "先记到自己的账上，再慢慢去写。"
+              ]
+            },
+            " 正是这一步，让选和写可以同时进行。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "把这几步连起来走一遍。下面的图只算 CPU 剩余这一项，另外多了一台不再接收 Pod 的 fake-4。从「过滤」一路点到「写回去」，留意选定时出现的虚线框；再换一个 4 核的 Pod，看它放不放得下："
+          ],
+          "type": "text"
+        },
+        {
+          "id": "scheduler",
+          "type": "figure"
+        }
+      ],
+      "title": [
+        "选得快，写得慢"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "现在来看都不行的时候。我把节点加到 6 台，然后给新来的三台各找一点麻烦：fake-4 设成不再接收 Pod，fake-5 打上一个维修的污点，除了 fake-6，都贴上标签 ",
+            {
+              "code": "disk=ssd"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再来一个叫 report 的 Pod，它要 4 核，还要求节点有 ",
+            {
+              "code": "disk=ssd"
+            },
+            "："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ kubectl cordon fake-4\nnode/fake-4 cordoned\n[lab]$ kubectl taint node fake-5 repair=yes:NoSchedule\nnode/fake-5 tainted\n[lab]$ kubectl label nodes fake-1 fake-2 fake-3 fake-4 fake-5 disk=ssd\nnode/fake-1 labeled\nnode/fake-2 labeled\nnode/fake-3 labeled\nnode/fake-4 labeled\nnode/fake-5 labeled\n[lab]$ sed -n '/^spec/,$p' report.yaml\nspec:\n  nodeSelector: {disk: ssd}\n  tolerations:\n  - {key: kwok.x-k8s.io/node, operator: Exists}\n  containers:\n  - name: report\n    image: report:v1\n    resources: {requests: {cpu: \"4\", memory: 1Gi}}\n[lab]$ since=$(date +%T); kubectl apply -f report.yaml\npod/report created\n[lab]$ kubectl get events --field-selector involvedObject.name=report -o jsonpath='{.items[*].message}'; echo\n0/6 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 node(s) had untolerated taint(s), 1 node(s) were unschedulable, 3 Insufficient cpu. no new claims to deallocate, preemption: 0/6 nodes are available: 3 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling.",
+          "type": "code"
+        },
+        {
+          "text": [
+            "污点就是贴在节点上的拒收牌子，第七部分 DaemonSet 那一课见过，下一课把它和容忍完整拆开，这里知道它会拦住 Pod 就够了。report 的文件里有一条 ",
+            {
+              "code": "tolerations"
+            },
+            "，只对得上模拟节点自带的污点，管不到 fake-5 上的 ",
+            {
+              "code": "repair=yes"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这一行很长，拆开来读。开头 ",
+            {
+              "code": "0/6"
+            },
+            "，6 台里 0 台可用。冒号后面，每一台归到一个原因下面，加起来正好 6 台："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "原文"
+            ],
+            [
+              "是哪一台"
+            ],
+            [
+              "意思"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "1 node(s) didn't match Pod's node affinity/selector"
+              ],
+              [
+                "fake-6"
+              ],
+              [
+                "没有 disk=ssd 这个标签"
+              ]
+            ],
+            [
+              [
+                "1 node(s) had untolerated taint(s)"
+              ],
+              [
+                "fake-5"
+              ],
+              [
+                "有污点，这个 Pod 没有说能忍"
+              ]
+            ],
+            [
+              [
+                "1 node(s) were unschedulable"
+              ],
+              [
+                "fake-4"
+              ],
+              [
+                "被设成了不再接收"
+              ]
+            ],
+            [
+              [
+                "3 Insufficient cpu"
+              ],
+              [
+                "fake-1、2、3"
+              ],
+              [
+                "剩下的 CPU 不到 4 核"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "读它的时候有一点要小心。过滤是一个插件接一个插件地问，有一个说不行，这台就不再往下问了。所以每台机器通常只露出第一个毛病。你把这个修好，它可能又冒出下一个。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "比如 fake-6，日志说它没有标签。要是它的 CPU 也不够，得等你补上标签以后，才会查到那一步。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "后半段 ",
+            {
+              "code": "preemption"
+            },
+            " 说的是另一件事：能不能赶走别人腾出地方来。这里的回答是不能，下一课会讲什么时候能。中间那句 ",
+            {
+              "code": "no new claims to deallocate"
+            },
+            " 与显卡一类的设备有关，这里用不到。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        }
+      ],
+      "title": [
+        "读懂那一行 Pending"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "report 找不到地方，调度器不会一直替它反复试。那它在哪里等，又是谁来叫它？"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ bash slog.sh $since 'report.*queue=' 160\n02:53:02.269457 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"UnschedulablePodAdd\" queue=\"Active\"\n02:53:02.270111 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"ScheduleAttemptFailure\" queue=\"Unschedulable\" schedulingCycle=5 hint=0 unsc",
+          "type": "code"
+        },
+        {
+          "text": [
+            "调度器里面有三个等的地方。",
+            {
+              "code": "Active"
+            },
+            " 是马上要试的，按优先级和先来后到排。试过不行的，放进 ",
+            {
+              "code": "Unschedulable"
+            },
+            "，在那里不会动，直到有事情发生。还有一个 ",
+            {
+              "code": "Backoff"
+            },
+            "，刚失败过的要在这里歇一歇，第一次 1 秒，以后翻倍，最多 10 秒。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "发生什么事才叫醒它？要是集群里随便一点动静都把所有等着的 Pod 叫起来试一遍，几千个 Pending 就能把调度器累死。来试两件无关的事，建一个 ConfigMap，给 fake-6 随便贴个标签："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ since=$(date +%T); kubectl create configmap color --from-literal=a=b; kubectl label node fake-6 color=red\nconfigmap/color created\nnode/fake-6 labeled\n[lab]$ bash slog.sh $since 'report'\n02:53:05.574201 \"node was created or updated, but the pod's NodeAffinity doesn't match\" pod=\"demo/report\" node=\"fake-6\"\n02:53:05.574228 \"Event is not making pod schedulable\" pod=\"demo/report\" event=\"NodeUpdateNodeLabel\"",
+          "type": "code"
+        },
+        {
+          "text": [
+            "ConfigMap 它根本不理会。节点的标签变了，倒是值得一看，因为 report 正是卡在标签上的。于是去问那个插件，插件说，这台还是没有 ",
+            {
+              "code": "disk=ssd"
+            },
+            "，叫醒它也没有用。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再来一件有用的，把 fake-4 重新打开："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ since=$(date +%T); kubectl uncordon fake-4\nnode/fake-4 uncordoned\n[lab]$ bash slog.sh $since 'report.*queue=|Unable|Successfully'\n02:53:07.688441 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"NodeUpdateNodeTaint\" queue=\"Active\"\n02:53:07.688458 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"NodeUpdateNodeTaint\" queue=\"Active\" hint=1\n02:53:07.688995 \"Unable to schedule pod; no fit; waiting\" pod=\"demo/report\" err=\"0/6 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 2 node(s) had untolerated taint(s), 3 Insufficient cpu. no new claims t\n02:53:07.689078 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"ScheduleAttemptFailure\" queue=\"Unschedulable\" schedulingCycle=6 hint=0 unschedulable plugins={\"NodeAffinity\":{},\"NodeResourcesFit\":{},\"TaintToler\n02:53:07.697652 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"NodeUpdateNodeTaint\" queue=\"Backoff\"\n02:53:07.697671 \"Pod moved to an internal scheduling queue\" pod=\"demo/report\" event=\"NodeUpdateNodeTaint\" queue=\"Backoff\" hint=1\n02:53:07.712058 \"Successfully bound pod to node\" pod=\"demo/report\" node=\"fake-4\" evaluatedNodes=6 feasibleNodes=1",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这回马上就叫醒了。有意思的是它试了两次。第一次还是不行，因为不再接收的节点上，除了那个开关，还另有一个污点，这时候还没有来得及撤。9 毫秒以后污点撤掉，又叫醒一次，这次成功了，落到了 fake-4。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "Pending 的 Pod 不用你去重试，把挡住它的东西挪开，调度器自己会来。"
+              ]
+            },
+            " 万一有哪件事漏了没叫，最多过五分钟，也会把它们全部拿出来再试一遍。"
+          ],
+          "type": "text"
+        },
+        {
+          "items": [
+            [
+              "第二次它进的是 Backoff，却没有等满 1 秒。从 Kubernetes 1.33 起，要是没有别的 Pod 在排队，调度器就会提前把歇着的拿出来试，闲着也是闲着。按失败原因精确叫醒的做法，则是从 1.32 起默认开启的。"
+            ]
+          ],
+          "type": "note"
+        }
+      ],
+      "title": [
+        "没找到，在哪里等"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "最后一个问题。三台机器，每台都问一遍很快。五千台呢？为了一个 Pod 问五千台，再给几千台打分，就太慢了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "其实不需要最好的那台，够好就行。所以找到的可用节点到了一定数目，就不再往下找了："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/scheduler/schedule_one.go:698-722"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\tif numAllNodes < minFeasibleNodesToFind {\n\t\treturn numAllNodes\n\t}\n\t// ……\n\tif percentage == 0 {\n\t\tpercentage = int32(50) - numAllNodes/125\n\t\tif percentage < minFeasibleNodesPercentageToFind {\n\t\t\tpercentage = minFeasibleNodesPercentageToFind\n\t\t}\n\t}\n\n\tnumNodes = numAllNodes * percentage / 100\n\tif numNodes < minFeasibleNodesToFind {\n\t\treturn minFeasibleNodesToFind\n\t}\n\n\treturn numNodes",
+          "type": "code"
+        },
+        {
+          "text": [
+            "不到 100 台，全看。超过 100 台，按比例看一部分，节点越多，比例越低，最低 5%，但是至少找 100 台。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我把假节点加到 300 台，再多要一份 notes。先自己算一下，300 除以 125，只取整数，得 2；50 减去 2，比例就是 48%；300 台的 48% 是 144："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[lab]$ cp-lab nodes 300 | grep -c created\n294\n[lab]$ since=$(date +%T); kubectl scale deploy notes --replicas=5\ndeployment.apps/notes scaled\n[lab]$ bash slog.sh $since 'Successfully'\n02:53:28.533838 \"Successfully bound pod to node\" pod=\"demo/notes-56668d4d87-k2xfw\" node=\"fake-122\" evaluatedNodes=145 feasibleNodes=144",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "feasibleNodes=144"
+            },
+            "，和算出来的一样。",
+            {
+              "code": "evaluatedNodes=145"
+            },
+            "，说明问到第 145 台就停手了，其中有一台没有通过。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "下一个 Pod 会从这次停下的地方接着往后问，这样每台机器轮得到的机会才差不多。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "机器太多，不必都看"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "前面出现过好几个插件的名字。调度器的骨架是固定的，每一步具体做什么，都由插件来做，这套骨架叫调度框架，可以插手的地方叫扩展点："
+          ],
+          "type": "text"
+        },
+        {
+          "head": [
+            [
+              "扩展点"
+            ],
+            [
+              "在问什么"
+            ],
+            [
+              "例子"
+            ]
+          ],
+          "rows": [
+            [
+              [
+                "PreEnqueue"
+              ],
+              [
+                "现在能不能进队列"
+              ],
+              [
+                "带着门闩（schedulingGates）的 Pod 先不进"
+              ]
+            ],
+            [
+              [
+                "PreFilter、Filter"
+              ],
+              [
+                "这台行不行"
+              ],
+              [
+                "资源够不够，标签对不对"
+              ]
+            ],
+            [
+              [
+                "PostFilter"
+              ],
+              [
+                "一台都不行，怎么办"
+              ],
+              [
+                "抢占"
+              ]
+            ],
+            [
+              [
+                "PreScore、Score"
+              ],
+              [
+                "这台打几分"
+              ],
+              [
+                "前面看到的五个插件"
+              ]
+            ],
+            [
+              [
+                "Reserve"
+              ],
+              [
+                "先占住，不成再退"
+              ],
+              [
+                "给存储卷留位置"
+              ]
+            ],
+            [
+              [
+                "Permit"
+              ],
+              [
+                "放行，还是再等等"
+              ],
+              [
+                "一组任务凑齐了再一起走"
+              ]
+            ],
+            [
+              [
+                "PreBind、Bind、PostBind"
+              ],
+              [
+                "写回去的前、中、后"
+              ],
+              [
+                "先把存储卷绑好，再写 nodeName"
+              ]
+            ]
+          ],
+          "type": "table"
+        },
+        {
+          "text": [
+            "有特别的需要，比如一组训练任务必须同时开始，或者要按显卡的位置来放，就写一个插件挂在相应的地方，不必重写调度器。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "每一步都能插手"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "调度器选节点，靠的是两步。先划掉不行的，再给剩下的打分，分数可以自己算出来。它只认 requests，不看用量。选得快、写得慢，所以先记到自己的账上，再同时去写。选不到的 Pod 在一旁等着，有用的事情发生了才会被叫醒。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "调度到这里就完了吗？对这个 Pod 来说，是的。写上 ",
+            {
+              "code": "nodeName"
+            },
+            " 以后，它一辈子都在这台机器上。哪怕后来别的机器空了出来，调度器也不会回头来挪它。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这一课里，所有的选择都是调度器自己做的。可是你常常有自己的打算：数据库要放在有固态盘的机器上，两个副本不能在同一台，三个可用区要放得均匀，重要的服务放不下时，该让别人让一让。这些怎样告诉它？下一课，我们来给它提要求。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "过滤与打分两步",
+      "title": "Kubernetes Scheduler",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/"
+    },
+    {
+      "note": "调度周期、绑定周期和各个扩展点",
+      "title": "Scheduling Framework",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/"
+    },
+    {
+      "note": "节点采样的比例与轮转",
+      "title": "Scheduler Performance Tuning",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/scheduling-eviction/scheduler-perf-tuning/"
+    },
+    {
+      "note": "选与写分开、assume、采样的算法",
+      "title": "Kubernetes v1.34.10 schedule_one.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/scheduler/schedule_one.go#L66-L722"
+    },
+    {
+      "note": "默认插件的次序与权重",
+      "title": "Kubernetes v1.34.10 default_plugins.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/scheduler/apis/config/v1/default_plugins.go#L30-L55"
+    },
+    {
+      "note": "剩得越多分越高的算法",
+      "title": "Kubernetes v1.34.10 least_allocated.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/scheduler/framework/plugins/noderesources/least_allocated.go#L29-L61"
+    },
+    {
+      "note": "三个等待的地方、退避时间和五分钟兜底",
+      "title": "Kubernetes v1.34.10 scheduling_queue.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/scheduler/backend/queue/scheduling_queue.go#L58-L90"
+    },
+    {
+      "note": "提前取出和按原因叫醒从哪个版本起默认开启",
+      "title": "Kubernetes v1.34.10 kube_features.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/features/kube_features.go#L1696-L1703"
+    }
+  ],
+  "summary": "新建的 Pod 没有写要去哪里，由调度器来选。它看得见几百台机器，却不看它们现在忙不忙；它一次只挑一个 Pod，却能把几十个同时送出去。找不到的时候，它会留下一行很长的话，读懂它，多数 Pending 当场就有答案。这一课把调度器的日志开到最细，看它给每台机器打多少分。",
+  "tags": [
+    "调度器",
+    "kube-scheduler",
+    "Filter",
+    "Score",
     "调度队列",
+    "assume",
+    "绑定",
+    "Pending"
+  ],
+  "terms": [
     "过滤",
     "打分",
-    "绑定",
-    "kubelet"
+    "调度框架",
+    "扩展点",
+    "调度周期",
+    "绑定周期",
+    "assume",
+    "调度队列",
+    "节点采样"
   ],
-  "order": 5,
-  "question": "schedule-check 原本能跑。重建时只多加了一个 nodeSelector 条件，接下来该看哪些字段判断它走到了哪一步？",
-  "quiz": {
-    "answer": 2,
-    "choices": [
-      "重启目标节点的 kubelet，重新上报容量",
-      "把 imagePullPolicy 改为 IfNotPresent",
-      "降低 Pod 的 CPU requests，或释放已有 requests 额度",
-      "调低容器 CPU limits，减少资源占用"
-    ],
-    "prompt": "Pod 一直 Pending，事件是 0/3 nodes are available: 3 Insufficient cpu。哪项动作最可能改变调度结果？",
-    "reason": "Insufficient cpu 指的是资源过滤，allocatable 扣掉已有 Pod 的 requests 以后，放不下新 Pod 的 CPU requests。降低请求量，或者释放已经占着的请求额度，直接改的就是这个判定的输入，当然还得符合应用真实的资源需要。\n\n调低 limits 改不了调度账本，资源过滤只认 requests，limits 的影响要到实际限流这类运行行为里去看。重启 kubelet 一般改不了这份账本，除非另有租约过期、容量上报异常或 NodeReady 异常，那才去查节点状态。imagePullPolicy 影响的是拉镜像阶段，要结合 ErrImagePull 这类事件来判断。"
-  },
-  "related": [
-    "pending-fit",
-    "pod-journey",
-    "kubelet-sync",
-    "node-pressure",
-    "cpu-quota"
-  ],
-  "revision": 1,
-  "scene": "schedule",
-  "source": {
-    "factDate": "2026-12-15",
-    "kind": "现场实测",
-    "links": [
-      {
-        "title": "Kubernetes 文档：kube-scheduler",
-        "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/"
-      },
-      {
-        "title": "Kubernetes 文档：将 Pod 指派给节点",
-        "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/"
-      },
-      {
-        "title": "Kubernetes 文档：污点与容忍",
-        "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/"
-      },
-      {
-        "title": "Kubernetes 文档：Pod 优先级与抢占",
-        "url": "https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/"
-      },
-      {
-        "title": "v1.34.0 源码：调度循环 ScheduleOne",
-        "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/scheduler/schedule_one.go#L66"
-      }
-    ],
-    "note": "步骤 1–4 取自公开实验观察《Pending 时，先确认 Pod 绑定了吗》（k8s-pending-selector），事实日期为 2026-12-15。输出保留实际 JSON 的字段投影，真实 Namespace、地址与 UID 已省略或作教学映射。调度条件通过删除重建作对照，各阶段 Pod UID 不同，节点标签只读。\n\n步骤 5 的事件与节点资源数据为教学推演，未在现场采集，不属于恢复后新 UID 的实测状态。实验使用 API 直接创建的独立 Pod，未创建 Deployment，也不是静态 Pod。下面的独立 lab 使用 atlas-sched，复现与正文公开实验的 Service 请求范围不同。",
-    "testedEnvironment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点可丢弃测试集群"
-  },
-  "steps": [
-    {
-      "command": "kubectl -n atlas-lab get pod schedule-check -o json",
-      "evidence": "公开实验观察 k8s-pending-selector 第 1 步，采于 2026-12-15。环境是 Kubernetes v1.34.10、containerd 1.7.29、单节点测试集群。这里保留实际观察到的字段投影，真实 Namespace 和 UID 已省略。",
-      "explain": "投影里 phase=Running、bound=true，这次基线已经绑定并运行。完整的 JSON 里，绑定要看 spec.nodeName 和 PodScheduled 条件，光看 phase 不够。\n\nschedule-check 是从 API 直接创建的独立 Pod，没有控制器管它。后面删了它，不会有 ReplicaSet 自动补一个，方便比较每次重建的结果。",
-      "focus": 4,
-      "note": "这里展示的是公开实测的字段投影。",
-      "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true\n}",
-      "title": "先记下能跑时的绑定状态",
-      "why": "先看没有额外调度限制的 schedule-check 有没有绑定、有没有在跑，再用同样的规格重建，只改后面的节点选择条件。"
-    },
-    {
-      "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  nodeSelector:\n    atlas.example/zone: nonexistent\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab get pod schedule-check -o json",
-      "evidence": "公开实验观察 k8s-pending-selector 第 2 步，采于 2026-12-15。条件消息保留实测原文。实验脚本靠删除重建来改条件，每个阶段的 Pod UID 都不同。",
-      "explain": "先找 PodScheduled，status=False，reason=Unschedulable。再看 bound=false，对应的 spec.nodeName 是空的。message 说唯一的节点不匹配 node affinity/selector，过滤阶段一个候选节点都没找到，所以还没走到启动容器那一步。\n\n同一条消息里还写着 Preemption is not helpful。这里缺的是标签匹配，把低优先级 Pod 赶走也变不出标签来。实验没动节点标签，新条件来自重建后的 Pod，它的 UID 和基线也不一样。",
-      "focus": 2,
-      "output": "{\n  \"phase\": \"Pending\",\n  \"bound\": false,\n  \"condition\": {\n    \"type\": \"PodScheduled\",\n    \"status\": \"False\",\n    \"reason\": \"Unschedulable\",\n    \"message\": \"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\"\n  }\n}",
-      "predict": {
-        "answer": 2,
-        "choices": [
-          "调度器给某个节点补上标签，然后绑定 Pod",
-          "Pod 已绑定，但容器启动失败并进入 CrashLoopBackOff",
-          "Pod 保持 Pending，原因是 Unschedulable，未绑定节点",
-          "等待超时后，强制绑定到负载最低的节点"
-        ],
-        "prompt": "重建 schedule-check 时，加了一个集群里不存在的节点标签值，节点标签本身没动。接下来会看到什么？",
-        "reason": "过滤阶段找不到匹配的节点，调度器就不会接着给这个 Pod 选节点、做绑定。它会一直 Pending，PodScheduled=False、reason=Unschedulable，nodeName 是空的，容器也还没开始启动。实测消息也写明了抢占没用，腾出资源补不上节点标签。\n\n选 CrashLoopBackOff 的，是把「没调度上」和「起不来」混到了一起。CrashLoopBackOff 要先绑定、容器启动过才会出现，用 nodeName 和容器状态就能分开。调度器也不会替 Pod 改节点标签。可以对比实验前后的 kubectl get nodes --show-labels，标签要是变了，就去查外部操作者或管理组件。调度器也不会等到超时就无视条件硬绑。Pod 要是已经到了节点上，就看它是不是指定了 nodeName，或者是个静态 Pod。"
-      },
-      "title": "只加一个不存在的 nodeSelector 值",
-      "why": "普通 Pod 的这项调度条件，在这个实验里没法原地改，所以先删再建。新对象只多一个 nodeSelector，节点标签始终只读。"
-    },
-    {
-      "command": "kubectl -n atlas-lab get pods -o wide\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/",
-      "evidence": "公开实验观察 k8s-pending-selector 第 3 步，采于 2026-12-15。端点计数、Ready 状态和请求正文是实测值，展示的地址做了教学映射。",
-      "explain": "同一次对照里，schedule-check 是 Pending，web-a、web-b 还是 Ready，端点也是 ready=true。客户端拿到了 atlas-web-b 的正文，这次 Service 请求是成功的。\n\n从这些读数看，影响只落在 schedule-check 的调度上。已绑定 Pod 的 kubelet 调谐、现有的端点和转发，都不用等它绑定。一个 Pod 在 Pending，不代表整个 Service 都断了。",
-      "focus": 0,
-      "note": "这里是实测投影，IP 用的是教学映射。",
-      "output": "web-a   1/1   Running   192.0.2.11\nweb-b   1/1   Running   192.0.2.12\nschedule-check   0/1   Pending   <none>\nendpointslice: web-a(ready=true), web-b(ready=true)\n\natlas-web-b",
-      "title": "这一个 Pod 在等，别的请求怎么样？",
-      "why": "schedule-check 和已经绑定的 web 后端分开查，再发一次 Service 请求，看这次实验真正影响到了哪些。"
-    },
-    {
-      "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab wait --for=condition=Ready pod/schedule-check --timeout=65s\nkubectl -n atlas-lab exec schedule-check -- wget -T 2 -q -O - http://atlas-web/",
-      "evidence": "公开实验观察 k8s-pending-selector 第 4 步，采于 2026-12-15。Running、绑定结果和正文 atlas-web-a 都是实际观察。",
-      "explain": "这次 phase=Running、bound=true，随后请求的 rc=0、body=atlas-web-a。去掉 nodeSelector 以后，新 Pod 过了调度、起来了，从它访问 Service 也成功了。\n\n故障阶段和恢复阶段用的是不同的 UID。这里验证的是删除重建之后的恢复，不是把一个已绑定的 Pod 原地挪到别的节点上。",
-      "focus": 4,
-      "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true,\n  \"rc\": 0,\n  \"body\": \"atlas-web-a\"\n}",
-      "title": "去掉条件再重建，从新 Pod 发请求",
-      "why": "先看新对象绑定、启动完成，再从它去访问 Service。状态恢复了，和一次实际请求成功了，是两份证据。"
-    },
-    {
-      "command": "kubectl -n atlas-lab describe pod schedule-check\nkubectl describe node <node-name>\nkubectl get node <node-name> -o jsonpath='{.status.allocatable}'",
-      "explain": "FailedScheduling 是调度器发的。Insufficient cpu/memory 指向资源过滤，didn't match node affinity/selector 指向标签或亲和性，had untolerated taint 指向没被容忍的污点。\n\nallocatable 是容量扣掉 kube-reserved、system-reserved 和驱逐预留等以后能分配的量。资源过滤比的是已有 Pod 占掉的 requests 账本和新 Pod 的 requests，看的不是 limits，也不是当前的 CPU 使用率。",
-      "focus": 2,
-      "note": "本步的事件、cpu 1900m、memory 3Gi 和 Taints <none>，都是独立教学推演里的读数，实际排查时要读目标 Pod UID 对应的事件和节点字段。",
-      "output": "Events: Warning  FailedScheduling  0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.\nnode: Taints <none>（教学样例）\nallocatable: cpu 1900m, memory 3Gi（教学样例，以实际节点为准）",
-      "title": "用事件分清是标签、资源还是污点",
-      "why": "上一步的 schedule-check 已经恢复运行了。这一步换成一份独立的教学样例，把 FailedScheduling 事件和节点的 allocatable、污点放在一起读，练习碰到别的 Pending 时怎么分原因。样例里的失败事件不属于上一步恢复后的那个 Pod。"
-    }
-  ],
-  "summary": "把一个独立 Pod 删掉重建，只多加一个不存在的节点标签条件。先读 PodScheduled 和 nodeName，再顺着事件区分标签、资源和污点，最后看绑定这一步是怎么做的。",
-  "tags": [
-    "调度",
-    "Pending",
-    "Unschedulable",
-    "nodeSelector",
-    "亲和性",
-    "污点",
-    "requests",
-    "可分配资源",
-    "绑定",
-    "抢占"
-  ],
-  "title": "Pod 一直 Pending，先看它绑没绑上节点"
+  "title": "调度器：给 Pod 找一台机器"
 }

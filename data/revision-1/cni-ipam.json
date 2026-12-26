@@ -1,0 +1,63 @@
+{
+  "contrast": true,
+  "id": "cni-ipam",
+  "nodes": [
+    "运行时",
+    "插件",
+    "IPAM",
+    "netns",
+    "接口"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "插件版本、CNI_PATH 和执行权限",
+      "分配记录、DEL 回执和存活对象",
+      "CIDR 掩码、网关和默认路由",
+      "ADD 结果、接口地址和 Pod IP"
+    ]
+  },
+  "revision": 1,
+  "scene": "network",
+  "steps": [
+    {
+      "command": "# 教学调用形态；只在已定义独占资源的实验中才可执行\nCNI_COMMAND=ADD CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CONFIG\"",
+      "focus": 0,
+      "output": "教学推演：stdin 为网络 JSON；CNI_CONTAINERID=本次附件身份；CNI_NETNS=已存在的 netns 句柄；CNI_IFNAME=eth0。",
+      "title": "先认准这次调用是哪个附件"
+    },
+    {
+      "command": "# 阅读教学配置，不执行插件\n# cniVersion=1.0.0, name=atlas-net, type=bridge\n# bridge=br-atlas, ipam.type=host-local\n# ipam.ranges=[[{subnet:192.0.2.0/24}]]",
+      "focus": 2,
+      "output": "教学推演：bridge 插件创建 veth 并接桥；host-local 分配 192.0.2.10/24 与网关信息；插件把地址和路由配置到接口。",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "靠 containerID 全局唯一就够了",
+          "靠 CHECK 的附件检查就够了",
+          "靠分配目录的本地加锁就够了",
+          "还得跨节点规划地址池或协调分配"
+        ]
+      },
+      "title": "配置里谁管接口，谁管地址"
+    },
+    {
+      "command": "# 查看本次 ADD 返回的 result，再与空间内观察比较\nnsenter --net=\"$NETNS\" -- ip -j addr show dev eth0\nnsenter --net=\"$NETNS\" -- ip -j route",
+      "focus": 4,
+      "output": "教学推演：result.interfaces 含桥端与容器端；ips[].interface 指向容器端下标；ips[].address=192.0.2.10/24；routes 含约定路由。",
+      "title": "拿 result 和 netns 里的实际配置对一对"
+    },
+    {
+      "command": "CNI_COMMAND=CHECK CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_CHECK_CONFIG\"",
+      "focus": 1,
+      "output": "教学推演：检查接口、地址、路由及 IPAM 状态；CHECK 使用上次完整结果的 prevResult。错误说明附件检查失败。",
+      "title": "CHECK 能查什么"
+    },
+    {
+      "command": "CNI_COMMAND=DEL CNI_CONTAINERID=\"$SANDBOX_ID\" CNI_NETNS=\"$NETNS\" CNI_IFNAME=eth0 CNI_PATH=\"$PLUGINS\" \"$PLUGINS/bridge\" < \"$OWN_DELETE_CONFIG\"\n# 读取自有 IPAM 记录与接口，确认已释放",
+      "focus": 2,
+      "output": "教学推演：同一附件 DEL 成功；再次 DEL 对已不存在的资源仍成功。netns 已消失时，IPAM 仍应按身份释放可释放记录。",
+      "title": "用原来的身份 DEL，再读回来"
+    }
+  ]
+}

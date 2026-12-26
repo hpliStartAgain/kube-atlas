@@ -1,0 +1,61 @@
+{
+  "contrast": true,
+  "id": "root-switch",
+  "nodes": [
+    "原根挂载",
+    "新 rootfs",
+    "根目录切换",
+    "旧根引用",
+    "共享内核"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "这个架构的 syscall 编号、内核实现和配置",
+      "动态程序 PT_INTERP 和共享库的查找路径",
+      "新 rootfs 的发行版标签和镜像构建日期"
+    ]
+  },
+  "revision": 1,
+  "scene": "overlay",
+  "steps": [
+    {
+      "command": "head -n 4 /etc/os-release\nuname -r",
+      "focus": 4,
+      "output": "旧实验新根中：\nNAME=\"Ubuntu\"\nVERSION=\"18.04.5 LTS (Bionic Beaver)\"\nID=ubuntu\nID_LIKE=debian\n内核：4.9.99-31.el7.x86_64",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "应用调用了内核还没实现的系统调用",
+          "内核去打开 ELF 解释器的路径失败",
+          "动态加载器起来后找不到共享库"
+        ]
+      },
+      "title": "同一个终端，问文件和问内核，答案不一样"
+    },
+    {
+      "command": "# 历史私有 mount namespace 内的切根准备，仅回放\nmount --bind \"$ROOTFS\" \"$ROOTFS\"\ncd \"$ROOTFS\"\n# ROOTFS 内已准备 put_old 目录",
+      "focus": 1,
+      "output": "历史 ROOTFS 是导出的可信 Ubuntu 用户态\nnew_root 通过 bind 成为挂载点\n外层 Mount Namespace 保持原状",
+      "title": "新根得先是个挂载点"
+    },
+    {
+      "command": "# 历史私有子空间片段，不作为宿主终端可执行教程\npivot_root . .old_root\n# 进入新根后重挂 procfs，解除旧根挂载，再检查视图",
+      "focus": 2,
+      "output": "历史结果：my_pid=1\n/proc 数字条目节选：/proc/1\n新用户态与旧内核同时可见",
+      "title": "根切过去了，旧的引用还在吗"
+    },
+    {
+      "command": "# 公开固定包建立独立 bundle，程序仅打印自身字段\nrunc --root \"$STATE\" create --bundle \"$BUNDLE\" \"$ID\"\nrunc --root \"$STATE\" start \"$ID\"",
+      "focus": 1,
+      "output": "runc=1.3.3\nrootReadonly=true\nhostKernelShared=true\ninit pid=1 ppid=0\n程序 3 秒后自行退出，state=stopped",
+      "title": "一个只有一个程序的 rootfs"
+    },
+    {
+      "command": "# 仅读取本进程与自己创建的实验进程\nreadlink /proc/self/root\nreadlink /proc/self/cwd\ncat /proc/self/mountinfo\n# 对目标 P 可在有权读取时使用 /proc/$P/root、cwd、fd",
+      "focus": 3,
+      "output": "教学检查清单：根路径、当前工作目录、挂载列表、继承 FD、运行身份\n它们并非同一个字段",
+      "title": "root、cwd、fd 一起看"
+    }
+  ]
+}

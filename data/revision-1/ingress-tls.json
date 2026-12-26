@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "ingress-tls",
+  "nodes": [
+    "客户端",
+    "Ingress 控制器",
+    "Ingress 对象",
+    "TLS Secret",
+    "后端 Service",
+    "后端 Pod"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "查控制器到后端的可达性与端口映射",
+      "更换 TLS 证书",
+      "修改 Ingress host 规则",
+      "重启 CoreDNS"
+    ]
+  },
+  "revision": 1,
+  "scene": "network",
+  "steps": [
+    {
+      "command": "kubectl get ingressclass\nkubectl get pods -A -l app.kubernetes.io/name=ingress-nginx",
+      "focus": 1,
+      "output": "NAME    CONTROLLER             PARAMETERS   AGE\nnginx   k8s.io/ingress-nginx   <none>       10d\n（教学推演样例；控制器标签因实现而异，以实际集群为准）",
+      "title": "先找是谁在接这个 Ingress"
+    },
+    {
+      "command": "kubectl -n atlas-ingress get ingress atlas-web -o yaml\nkubectl -n atlas-ingress describe ingress atlas-web",
+      "focus": 2,
+      "output": "spec:\n  ingressClassName: nginx\n  tls:\n  - hosts: [atlas.example.com]\n    secretName: atlas-tls\n  rules:\n  - host: atlas.example.com\n    http:\n      paths:\n      - path: /\n        pathType: Prefix\n        backend:\n          service:\n            name: atlas-web\n            port:\n              number: 80\n（教学推演样例）",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "进入默认后端处理，或返回 404",
+          "TLS 握手失败",
+          "返回 502 Bad Gateway",
+          "随机转发到某个业务后端"
+        ]
+      },
+      "title": "把 host、path 和证书引用分开读"
+    },
+    {
+      "command": "kubectl -n atlas-ingress get secret atlas-tls -o jsonpath='{.type} {.data.tls\\.crt}' | cut -c1-40\nkubectl -n atlas-ingress get secret atlas-tls -o jsonpath='{.type}'",
+      "focus": 3,
+      "output": "kubernetes.io/tls\n（教学推演样例；仅确认类型与 tls.crt 键存在，不输出私钥）",
+      "title": "只读查证书对象和公开证书"
+    },
+    {
+      "command": "kubectl -n atlas-ingress exec client -- wget -T 2 -q -O - http://atlas-web/\nkubectl -n atlas-ingress exec client -- sh -c 'wget -T 2 -q -O - --no-check-certificate https://atlas.example.com/ --header \"Host: atlas.example.com\"'\n# 或从可访问入口的机器：curl -vk --resolve atlas.example.com:443:<入口地址> https://atlas.example.com/",
+      "focus": 1,
+      "output": "直连后端 Service：返回 atlas-web 正文\n经入口 HTTPS：握手完成，返回 200 与正文\n（教学推演样例；--no-check-certificate/-k 仅用于隔离证书校验，不代表生产可接受）",
+      "title": "先打后端，再打 HTTPS 入口"
+    },
+    {
+      "command": "kubectl get gatewayclass\nkubectl get gateway,httproute -A",
+      "focus": 2,
+      "output": "（教学推演样例：未安装 Gateway API CRD 时命令返回 No resources found 或资源类型不存在）",
+      "title": "换成 Gateway API，同样分段看"
+    }
+  ]
+}
