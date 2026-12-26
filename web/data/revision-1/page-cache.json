@@ -1,0 +1,85 @@
+{
+  "contrast": true,
+  "id": "page-cache",
+  "nodes": [
+    "文件写入",
+    "脏页缓存",
+    "回写存储",
+    "回收旧页",
+    "内存统计"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "dirty/writeback、块设备写延迟和 PSI",
+      "anon、匿名缺页和应用内存分配速率",
+      "file、inactive_file 和文件读取命中情况"
+    ]
+  },
+  "revision": 1,
+  "scene": "memory",
+  "steps": [
+    {
+      "command": "# 历史组 52428800 字节，文件写入 bs=1M count=80\npython3 -c \"print(52428800/2**20, 83886080/2**20)\"",
+      "focus": 0,
+      "output": "50.0 80.0\n历史 dd：83886080 bytes copied\nexit_code=0",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "超出上限的那部分文件页不再记账",
+          "旧文件页回写后可回收，新文件页照常记账",
+          "文件页虽然记账，但不受这个上限约束"
+        ]
+      },
+      "title": "先把两个数换成同一个单位"
+    },
+    {
+      "command": "# 历史采样：dd 已退出，再读取 memory.stat 与 usage\ncat \"$CG/memory.usage_in_bytes\"\ngrep -E '^(cache|rss|inactive_file|active_file) ' \"$CG/memory.stat\"",
+      "focus": 1,
+      "output": "usage=51138560\ncache 50720768\nrss 0\ninactive_file 50716672\nactive_file 4096",
+      "title": "写完以后，内存里还剩什么"
+    },
+    {
+      "command": "python3 -c \"print(51138560-50716672); print((51138560-50716672)/2**20)\"",
+      "focus": 4,
+      "output": "421888\n0.40234375",
+      "title": "减出一个 working set，看它能说明什么"
+    },
+    {
+      "command": "# 历史摘录；不要复位现用组计数器\ncat \"$CG/memory.failcnt\" \"$CG/memory.memsw.failcnt\"",
+      "focus": 3,
+      "output": "memory.failcnt=0\nmemory.memsw.failcnt=2513",
+      "title": "memory.failcnt 是 0，memsw 那边却有 2513"
+    },
+    {
+      "command": "allocation.close()\n# 组外在固定有限窗口内读取 memory.stat",
+      "focus": 4,
+      "output": "阶段=关闭匿名映射\nanon=7692288\nfile=0\nshmem=0\nmemory.current=8003584",
+      "title": "换到新实验，从映射释放后开始读"
+    },
+    {
+      "command": "# 全新独有普通文件，固定 64 KiB 块写入共 8 MiB\nfd = os.open(str(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n# resource-lab.py 的固定块写入循环\nos.fsync(fd)\nos.close(fd)\n# 组外采样",
+      "focus": 1,
+      "output": "阶段=8 MiB 文件写入并 fsync 后\nanon=7753728\nfile=8388608\nshmem=0\nmemory.current=16654336\n相对映射释放阶段：Δanon=61440，Δfile=8388608，Δshmem=0",
+      "title": "fsync 都做完了，file 怎么还在"
+    },
+    {
+      "command": "file.unlink()\n# 固定 resource-lab.py 在组外读取阶段快照",
+      "focus": 3,
+      "output": "anon=7753728\nfile=0\nshmem=0\nmemory.current=7999488",
+      "title": "把这个文件删了，file 回到多少"
+    },
+    {
+      "command": "# 受测进程完成 exit 握手后，组外 wait 并读回\nself.proc.wait(timeout=3)\n# 读取 memory.stat、memory.current 与事件增量",
+      "focus": 4,
+      "output": "workerExitCode=0\n任务数=0\nanon=0，file=0，shmem=0\nmemory.current=57344\n所有 memory.events 与 pids.events 增量=0",
+      "title": "进程退出以后，账清干净了吗"
+    },
+    {
+      "command": "# 只读实际实验目录的文件系统类型；D 是自己选择的临时目录\nfindmnt -T \"$D\" -o FSTYPE,OPTIONS\n# v2 有条件时只读 memory.stat、memory.pressure",
+      "focus": 2,
+      "output": "教学分支：ext4/xfs 普通文件 ≠ tmpfs/shmem\n高 dirty/writeback 或压力等待也可能拖慢写入",
+      "title": "换成 tmpfs，这套结论还能照搬吗"
+    }
+  ]
+}

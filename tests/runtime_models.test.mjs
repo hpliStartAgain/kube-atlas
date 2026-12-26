@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { earlier } from './helpers/lessons.mjs';
 import shim, { shimTaskModel } from '../web/models/shim-task.js';
 import image, { imageSnapshotModel } from '../web/models/image-snapshot.js';
 import cri, { criSandboxModel } from '../web/models/cri-sandbox.js';
@@ -310,7 +311,7 @@ test('三个模型：可序列化存档重放、独立实例和有限记录不�
 
 const courses = [shim, image, cri].map((def) => ({
   def,
-  lesson: JSON.parse(readFileSync(new URL(`../content/runtime/${def.kind}.json`, import.meta.url), 'utf8')),
+  lesson: earlier(def.kind),
 }));
 // 断言锚定实际课文输出，防止步骤重排或课文修订后图仍停在旧位置。
 const classroom = {

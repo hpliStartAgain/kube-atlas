@@ -168,8 +168,8 @@ kubectl -n "$NS" exec schedule-check -- wget -T 2 -q -O - "http://$SERVICE_IP:80
 ## 关联阅读
 
 - [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [apply 成功后，Pod 还在等谁？](pod-journey.md)
+- [调度器：给 Pod 找一台机器](scheduler.md)
+- [一次 apply 的全程](pod-journey.md)
 
 ---
 

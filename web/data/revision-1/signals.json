@@ -1,0 +1,61 @@
+{
+  "contrast": true,
+  "id": "signals",
+  "nodes": [
+    "启动脚本",
+    "应用 PID 1",
+    "业务子进程",
+    "wait 回收",
+    "运行时"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "包装进程转发 TERM，子进程状态交给运行时回收",
+      "包装进程转发 TERM，并循环 wait 回收子进程",
+      "包装进程等业务自然退出，再回收退出状态"
+    ]
+  },
+  "revision": 1,
+  "scene": "pid",
+  "steps": [
+    {
+      "command": "# 历史实验子空间内\n/bin/bash -c 'hostname atlas-init; exec sleep 300'",
+      "focus": 1,
+      "output": "替换主机名后的历史摘录：\nPID PPID CMD\n1   0    sleep 300",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "应用 PID 为 1，后台子进程的 PPID 为 1",
+          "应用 PID 变了，后台子进程归外层 init",
+          "应用 PID 为 1，后台子进程已被 exec 回收"
+        ]
+      },
+      "title": "exec 之后，PID 换没换"
+    },
+    {
+      "command": "# P 必须是本次自建隔离 init 的外层 PID；历史片段\nnsenter -t \"$P\" -u -p -m /bin/bash -c 'echo \"my_pid=$$\"; ps -ef'",
+      "focus": 4,
+      "output": "my_pid=3\nPID PPID CMD\n1   0    sleep 300\n3   0    /bin/bash -c ...\n6   3    ps -ef",
+      "title": "进到空间里，PPID 为什么是 0"
+    },
+    {
+      "command": "# 仅回放旧笔记；信号对象是该实验自建 PID 1\nkill -TERM \"$P\"\nps -p \"$P\" -o pid,ppid,stat,cmd\n# 随后由祖先 PID 空间发 SIGKILL，并 wait 本次启动器",
+      "focus": 1,
+      "output": "SIGTERM 后：sleep 300 仍在\n祖先空间 SIGKILL 后：该实验进程消失",
+      "title": "TERM 不管用，KILL 管用"
+    },
+    {
+      "command": "# 对自己有权观察的实验子进程\nps -o pid,ppid,stat,comm -p \"$P\"\ngrep -E '^(State|PPid|SigCgt|SigIgn):' \"/proc/$P/status\"",
+      "focus": 3,
+      "output": "教学对照：State: Z (zombie)\nPPid: <living-parent>\nSigCgt/SigIgn 为十六进制信号位图",
+      "title": "从 Z 状态追到 wait"
+    },
+    {
+      "command": "# 教学只读：在有权读取的集群，POD/NS 取自实验对象\nkubectl -n \"$NS\" get pod \"$POD\" -o jsonpath='{.spec.shareProcessNamespace}{\"\\n\"}{.spec.terminationGracePeriodSeconds}{\"\\n\"}'",
+      "focus": 4,
+      "output": "教学配置：shareProcessNamespace=false\nterminationGracePeriodSeconds=30",
+      "title": "放到 Pod 里，谁是 PID 1"
+    }
+  ]
+}

@@ -2,8 +2,8 @@
 import {el,button,link,prose,disclosure} from './dom.js';
 import {prepareSimulation} from '../data.js';
 import {tide,mapView,clock} from './graph.js';
-import {splitCommands} from './commands.js?v=4';
-import {source,related} from './lesson.js';
+import {splitCommands} from './commands.js?v=5';
+import {source,itemLinks} from './source.js';
 export async function mount(ctx,item){
  const {engine,scenario}=await prepareSimulation(item);
  let attempt=ctx.active(item),state=ctx.replay(attempt),draftTimer,historyIndex=0,savedDraft=state.conclusion,dead=false,tabCompleted=false,tabEscaped=false;
@@ -74,13 +74,16 @@ export async function mount(ctx,item){
  pins.textContent=state.evidence.length?`${state.evidence.length} 条输出支持这个判断。`:'从输出下面点「当作依据」，留住支持判断的读数。';
  }
  let debriefRevision=-1;
+ // Lessons name their cases; the reverse list is read from the same field.
+ const used=[...ctx.catalog.values()].filter(i=>i.group==='course'&&i.cases.includes(item.id)).sort((a,b)=>a.order-b.order);
+ const similar=item.related.filter(id=>ctx.catalog.get(id)?.group==='incidents');
  function renderDebrief(){
  debrief.hidden=!state.complete;if(!state.complete)return;if(debriefRevision===attempt.events.length)return;debriefRevision=attempt.events.length;
  const commandList=rows=>el('ol',{class:'command-route'},rows.map(({o,i})=>el('li',{value:i+1},el('code',{},o.command))));
  const commands=state.observations.map((o,i)=>({o,i})),brief=commands.filter(({o,i})=>i===0||i===commands.length-1||o.changed);
  const commandHistory=commands.length>12?el('div',{},commandList(brief),disclosure(`展开全部 ${commands.length} 条命令`,commandList(commands))):commandList(commands);
  const missing=item.probes.filter(p=>item.verify.includes(p.id)&&!state.verified.includes(p.id));
- debrief.replaceChildren(el('h2',{},'收工以后，再看一遍'),prose(item.wrap??item.debrief.cause),...(missing.length?[el('p',{class:'muted'},'这次没有再看：'+missing.map(p=>p.label).join('、')+'。')]:[]),el('h3',{},'你是这样查的'),commandHistory,...(state.hints?[el('p',{},`问过同事 ${state.hints} 次。`)]:[]),el('h3',{},'同事会怎么查'),...item.probes.filter(p=>item.required.includes(p.id)).map(p=>el('div',{},el('h4',{},p.label),el('pre',{},p.command),prose(p.interpret))),el('h3',{},'为什么会这样'),prose(item.debrief.mechanism),el('h3',{},'容易想岔的地方'),...item.hypotheses.map(h=>el('div',{class:'wrong-turn'},el('h4',{},h.label),prose(h.reason))),el('h3',{},'这些处置会怎样'),...item.fixes.map(f=>el('div',{class:'wrong-turn'},el('h4',{},f.label),prose(f.reason))),prose(item.debrief.prevention),disclosure('适用范围与补充说明',prose(item.debrief.boundary),item.debrief.note?el('div',{class:'debrief-notes'},prose(item.debrief.note)):null),source(item,scenario.metric.derived),related(ctx,item));
+ debrief.replaceChildren(el('h2',{},'收工以后，再看一遍'),prose(item.wrap??item.debrief.cause),...(missing.length?[el('p',{class:'muted'},'这次没有再看：'+missing.map(p=>p.label).join('、')+'。')]:[]),el('h3',{},'你是这样查的'),commandHistory,...(state.hints?[el('p',{},`问过同事 ${state.hints} 次。`)]:[]),el('h3',{},'同事会怎么查'),...item.probes.filter(p=>item.required.includes(p.id)).map(p=>el('div',{},el('h4',{},p.label),el('pre',{},p.command),prose(p.interpret))),el('h3',{},'为什么会这样'),prose(item.debrief.mechanism),el('h3',{},'容易想岔的地方'),...item.hypotheses.map(h=>el('div',{class:'wrong-turn'},el('h4',{},h.label),prose(h.reason))),el('h3',{},'这些处置会怎样'),...item.fixes.map(f=>el('div',{class:'wrong-turn'},el('h4',{},f.label),prose(f.reason))),prose(item.debrief.prevention),disclosure('适用范围与补充说明',prose(item.debrief.boundary),item.debrief.note?el('div',{class:'debrief-notes'},prose(item.debrief.note)):null),source(item,scenario.metric.derived),...(used.length?[el('h3',{},'这起事故用到的课'),itemLinks(ctx,used.map(i=>i.id))]:[]),...(similar.length?[el('h3',{},'相近的值班'),itemLinks(ctx,similar)]:[]));
  }
  function update(){const top=log.scrollTop;renderLog();log.scrollTop=top;updateReadings();completions();renderDebrief()}
  const resize=()=>{if(!dead){updateReadings();fitDesk()}};narrow.addEventListener('change',resize);

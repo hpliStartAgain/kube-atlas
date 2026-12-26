@@ -1,327 +1,437 @@
+# 控制循环：看一眼，补一点，再看一眼
+
 <a id="控制器调谐"></a>
-
-# 删掉一个 Pod，怎么又冒出来一个？
-
-在 atlas-web 上做删除和扩缩容，对照 DESIRED、CURRENT、READY 和对象身份。再顺着事件、工作队列和缓存，跟一次期望变更是怎么被处理的。
-
-## 本课问题
-
-期望写的是 2，眼前的 Pod 数却对不上。控制器什么时候动手，现在处理到哪一步了？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/controllers) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1建立期望与实际的基线"></a>
-
-## 步骤 1：先把三列副本数读明白
-
-删除或扩容之前，先记下期望数、已观察到的副本数和就绪数，后面变了才有得比。
-
-### 操作
-
-```bash
-kubectl create namespace atlas-ctrl
-kubectl -n atlas-ctrl apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","exec httpd -f -p 8080 -h /tmp"]
-EOF
-kubectl -n atlas-ctrl wait --for=condition=Available deployment/atlas-web --timeout=90s
-kubectl -n atlas-ctrl get replicaset -o wide
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-NAME                    DESIRED   CURRENT   READY   AGE
-atlas-web-6f7d9c8b5f    2         2         2       30s
-（教学推演样例，哈希为示意）
-```
-
-DESIRED、CURRENT、READY 都是 2，数量和期望一致，两个副本也就绪了。DESIRED 来自 spec.replicas，CURRENT 是控制器在状态里记下的、它看到的副本数，READY 是已经就绪的副本。
-
-这份 manifest 没配就绪探针，所以 READY=2 不代表业务探测过了两次。配了探针以后，探针结果才会参与就绪判定。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-哈希、数值和等待时间都是教学推演。
-
-</details>
-
 <a id="步骤-2删除一个-pod观察事件驱动补位"></a>
-
-## 步骤 2：删掉以后，盯住对象和事件
-
-先看清命令会选中哪些对象再删，删完记下 Pod 名、UID 和事件，前后对比。这条命令会选中所有匹配且 Running 的 Pod。
-
-### 先预测
-
-ReplicaSet 的期望副本数不变，它管着的一个 Pod 被删了。控制器下一步会怎么做？
-
-1. 把原 Pod 恢复回来，沿用原来的名字和 UID
-2. 等到固定周期的全量同步之后才处理
-3. 把 Deployment 的期望副本数减掉 1
-4. 新建一个 Pod 补上数量，新对象换了 UID
-
-### 操作
-
-```bash
-kubectl -n atlas-ctrl delete pod -l app=web --field-selector=status.phase=Running --wait=false
-kubectl -n atlas-ctrl get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,STATUS:.status.phase'
-kubectl -n atlas-ctrl get events --sort-by=.lastTimestamp
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-原 Pod Terminating；新 Pod atlas-web-6f7d9c8b5f-<新后缀> ContainerCreating，UID 不同
-Events: SuccessfulCreate  Created pod: atlas-web-6f7d9c8b5f-<新后缀>
-（教学推演样例）
-```
-
-旧 Pod 在 Terminating，新对象在 ContainerCreating，名字后缀和 UID 都不一样。控制器是补了一个新对象，原来那个并没有活过来。命令按标签选中了全部 Running 的 Pod，实际可能两个副本一起删了，补几个要按实际删了几个来算。
-
-过程是这样的。Pod 删除事件经 informer 把对应 ReplicaSet 的 key 放进工作队列，调谐时发现活跃副本不够，就发起创建。事件驱动是主要的触发方式，周期性 resync 也能促成再调谐一次。
-
-答案：第 4 项。
-
-删除事件就能触发调谐。期望 2、活着 1，ReplicaSet 就建一个新 Pod，新对象有新的 UID。只是中间还要过队列和 API，事件触发不等于没有等待。
-
-只有原 Pod 里的容器重启，Pod UID 才不变，这是最常和「恢复原 Pod」搞混的地方。resync 确实能触发再调谐，但控制器一般不用等它就会响应删除。控制器只按期望补数量，不会因为你删了一个就把期望减 1，改期望是用户或 HPA 这类上层的事。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-实际快慢受队列、API 请求和节点启动影响，这段输出没有实测时延。
-
-</details>
-
 <a id="步骤-3扩容观察慢启动批量创建"></a>
-
-## 步骤 3：扩到 5，看数量怎么跟上来
-
-把期望从 2 改成 5，对照副本读数和创建事件，再往深里看控制器为什么分批创建。
-
-### 操作
-
-```bash
-kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=5
-kubectl -n atlas-ctrl get replicaset -o wide
-kubectl -n atlas-ctrl get events --sort-by=.lastTimestamp
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-DESIRED 5，CURRENT 逐步 2→3→5，READY 随后跟上
-Events: 多条 SuccessfulCreate
-（教学推演样例）
-```
-
-DESIRED 先变成 5，CURRENT 从 2 往 5 涨，READY 随着启动进度跟上。查询的时机可能让你错过某些中间值，别指望每次都看到 2→3→5。
-
-ReplicaSet 用的是慢启动分批创建，从 1 个开始，一批全成功了下一批翻倍，1、2、4 这样往上。某一批失败了，后面的批次就不发了，碰到配额不足或者准入拒绝时，能少发很多注定失败的请求。对象建出来和 READY 是两个阶段，中间还隔着拉镜像、启动，配了探针的话还有探测等待。
-
-</details>
-
 <a id="步骤-4读失败事件与重试退避"></a>
-
-## 步骤 4：看到 FailedCreate，再决定要不要重试
-
-数量长期跟不上时，先看 Warning 事件和 ReplicaSet 的条件，分清是创建被拒了，还是对象建了但还没就绪。
-
-### 操作
-
-```bash
-kubectl -n atlas-ctrl get events --field-selector type=Warning
-kubectl -n atlas-ctrl get replicaset -o jsonpath='{.status.conditions}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-（健康时无 Warning 事件；教学推演样例：若配额不足会出现 FailedCreate，消息含 exceeded quota）
-ReplicaSet 条件：ReplicaFailure 仅在持续失败时出现
-```
-
-健康时可能一条 Warning 都没有。要是出现 FailedCreate，消息里带 exceeded quota，那是创建请求被配额拒了，不能据此说控制器没在干活。ReplicaFailure 条件会记下对应的失败，出不出现要读实际的 status。
-
-失败的 key 会重新进工作队列。client-go v0.34.0 默认的限速器把每个 key 的指数退避和整体的令牌桶组合起来，从 5 毫秒开始，单个 key 最多退到 1000 秒，整体 10 qps、突发 100。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这些是所引源码的默认参数，不是对一次故障恢复时间的保证。
-
-</details>
-
 <a id="步骤-5核对状态字段与已观测代次"></a>
-
-## 步骤 5：GET 和 scale 谁先谁后，按记录读
-
-上一段把期望扩到了 5。这一步先读字段、再缩回 2，旁边那六个 2 是一份独立的状态样例。先看当前对象和代次，缩容后再读同一组字段，看哪些记录能说明进度。
-
-### 操作
-
-```bash
-kubectl -n atlas-ctrl get deployment atlas-web -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.spec.replicas} {.status.replicas} {.status.readyReplicas} {.status.availableReplicas}'
-kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=2
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-2 2 2 2 2 2
-（教学推演样例）
-```
-
-样例里前两个 2 是 generation 和 observedGeneration，后面四个依次是期望、当前、就绪、可用副本。代次相同，说明控制器已经看到并处理了对应的期望。Ready 和 Available 还要分别看，后者还受 minReadySeconds 这些条件影响。
-
-把这份样例放回命令的时间线上看。上一段已经扩到 5，这里的 GET 发生在 scale 回 2 之前，所以先读到的记录证明不了后面那次缩容做完了。先把那一刻的实际读数留下。缩容之后，再读一次同一个 Deployment 的同一组字段，看代次和副本都跟上了没有。
-
-代次短暂落后可能只是异步处理还没轮到，长期不动再去查队列、事件和权限。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这是一道按记录对时序的练习，六个 2 不是这个命令顺序下必然立刻得到的输出。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="syncreplicaset工作队列慢启动与-expectations"></a>
-
-### 刚建的 Pod 还没进缓存，为什么不会再建一批？
-
-ReplicaSet 的调谐入口是 syncReplicaSet（v1.34.0 pkg/controller/replicaset/replica\_set.go 第 702 行）。它从 informer 缓存里取出 ReplicaSet，按 selector 列出 Pod，筛掉不活跃的，再按期望和实际的差值去创建或删除对象。
-
-创建走 slowStartBatch（同文件第 815 行，SlowStartInitialBatchSize=1）。一批全成功就翻倍，1、2、4 往上，任何一批失败就跳过后面的批次。这样配额或准入拦着创建时，不会把剩下的请求一口气全发出去。
-
-缓存里暂时少一个 Pod，不一定是没建成。API 已经接受了创建，informer 可能还没收到对应的事件。UIDTrackingControllerExpectations（pkg/controller/controller\_utils.go 第 343 行）记着已经发出去、但还没观察到的创建和删除数量。收到 Pod 创建事件时，CreationObserved 把待观察数减一。expectations 没满足之前，控制器不会按旧缓存再调一次数量，免得重复创建。
-
-队列会把同一个 key 去重合并。调谐失败时，client-go v0.34.0 的 DefaultTypedControllerRateLimiter（util/workqueue/default\_rate\_limiters.go 第 50 行）把每个 key 的指数退避和整体令牌桶组合起来，5 毫秒起、1000 秒封顶，整体 10 qps、突发 100。反复调谐应当把对象带向同一个期望结果。有了这种幂等，失败重试才行得通。
-
 <a id="期望当前已观测代次与常见反例"></a>
 
-### 副本数够了，为什么还不算服务恢复
+第八部分 控制面与节点深潜
 
-spec.replicas 是期望数，status.replicas 是控制器看到的当前副本数。readyReplicas 数的是就绪副本，有就绪探针时要看探针结果。availableReplicas 还要满足 Deployment 的 minReadySeconds 这类可用条件。generation 和 observedGeneration 比的是期望的代次和处理进度，短暂不等可能是异步造成的，长期落后才要接着查控制器或权限。
+删掉一个 Pod，马上有新的补上，这件事你已经见过很多次。可是控制器的缓存总慢半拍，它刚建好的 Pod 自己还看不到，凭什么不会多建？配额满了，它会不会一口气撞墙十几次？删一个 Deployment，底下那些 Pod 又是谁去收拾的？这一课打开日志，跟着 ReplicaSet 控制器走完一圈。
 
-控制循环由 informer 的 LIST/WATCH 维护缓存，事件把 key 放进队列，worker 读缓存算差值，再写 API 去调对象。失败了退避重试，周期性 resync 再给一次调谐的机会。期望和当前数量相等，不等于业务请求成功。READY 也要结合探针到底覆盖了什么来看。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/controllers) · 约 24 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-想停掉受控的 Pod，得改上层的期望，或者删掉对应的控制器。只删 Pod 会被补回来，直接 scale 一个由 Deployment 管着的 ReplicaSet，也可能被 Deployment 调回去。看到积压先查队列和 FailedCreate。重启控制器可能带来一次重新列举，让创建失败的那个条件却不会自动修好。
+上一课我们给控制器装上了耳朵。变化来了，它拿到一个名字，去缓存里看这个对象现在的样子。
 
-控制器用各自的 ServiceAccount 经 RBAC 访问资源。FailedCreate 的消息里带 forbidden 的话，先按用户、动词、资源去查授权，别把权限缺口算到调谐逻辑头上。
+看完以后呢？该动手了。第五部分已经从外面看过 ReplicaSet 控制器做的事：少了就补，多了就删，标签对不上就放走。这一课从里面再看一遍，看它每次动手之前想了些什么。
 
-</details>
+最要防的，是上一课末尾说的那件事。缓存慢半拍，自己刚建好的 Pod，回头一看还没有，于是又建一个。
 
-<details>
-<summary>看系统对象与关系</summary>
+## 一圈走下来做了什么
 
-## 系统对象与关系
+每一个控制器的核心，都是一个函数，拿到一个名字，把这个对象对齐一次。大家习惯叫它 Reconcile，意思就是对账。ReplicaSet 控制器的这个函数叫 `syncReplicaSet`，去掉错误处理，骨架是这样的：
 
-- informer 缓存
-- 工作队列
-- ReplicaSet 控制器
-- API Server
-- Pod
+`pkg/controller/replicaset/replica_set.go:702-768`（Kubernetes v1.34.10）
 
-</details>
+```go
+func (rsc *ReplicaSetController) syncReplicaSet(ctx context.Context, key string) error {
+	// …… 把 key 拆成命名空间和名字
+	rs, err := rsc.rsLister.ReplicaSets(namespace).Get(name)
+	// …… 找不到，说明已经删了，直接返回
+	rsNeedsSync := rsc.expectations.SatisfiedExpectations(logger, key)
+	// ……
+	allRSPods, err := controller.FilterPodsByOwner(rsc.podIndexer, &rs.ObjectMeta, rsc.Kind, true)
+	// ……
+	activePods, err := rsc.claimPods(ctx, rs, selector, allActivePods)
+	// ……
+	if rsNeedsSync && rs.DeletionTimestamp == nil {
+		manageReplicasErr = rsc.manageReplicas(ctx, activePods, rs)
+	}
+	// ……
+	newStatus := calculateStatus(rs, activePods, terminatingPods, manageReplicasErr, rsc.controllerFeatures, now)
+	// ……
+	updatedRS, err := updateReplicaSetStatus(logger, rsc.kubeClient.AppsV1().ReplicaSets(rs.Namespace), rs, newStatus, rsc.controllerFeatures)
+```
 
-## 迁移练习
+顺着读，一共五步。从缓存里取出 ReplicaSet；找出和它有关的 Pod；`claimPods` 决定哪些算自己的，这就是第五部分讲过的认领和放走；`manageReplicas` 数一数，补上或者删掉；最后把数到的结果写进 status。
 
-换一个场景，再用刚才的机制判断一次。
+函数的参数里没有一句话提到发生了什么。它不知道自己是因为 Pod 被删才被叫来的，还是因为有人改了份数，也不关心。
 
-ReplicaSet 的期望和当前副本都是 3，readyReplicas 却一直只有 1。先查哪项最能解释这个差距？
+中间那个 `rsNeedsSync` 有点奇怪。它是假的时候，补和删这一步会整个跳过。先记着它，马上就用得上。旁边的 `rs.DeletionTimestamp == nil`，是确认这个 ReplicaSet 自己没有正在被删。
 
-1. 把期望扩到 5，冲淡未就绪副本的影响
-2. 查另外两个 Pod 的就绪探针和容器状态
-3. 删掉 ReplicaSet，让 Deployment 重建
-4. 重启 kube-controller-manager
+## 跟着日志走一圈
+
+来看真的一次。我把两个 controller-manager 停掉一个，剩下的那个让它多打些日志。`rslog.sh` 是我写的小脚本，从日志里挑出 ReplicaSet 控制器做的事。然后删掉一个 Pod：
+
+```console
+[lab]$ since=$(date +%T); kubectl delete $(kubectl get pods -o name | head -1)
+pod "notes-5488944ddb-76czb" deleted from demo namespace
+[lab]$ bash rslog.sh $since
+02:41:54.609462 "Pod deleted" pod="demo/notes-5488944ddb-76czb"
+02:41:54.609695 "Setting expectations"
+02:41:54.609749 "Too few replicas" need=3 creating=1
+02:41:54.621796 "Pod deleted" pod="demo/notes-5488944ddb-76czb"
+02:41:54.626767 "Pod deleted" pod="demo/notes-5488944ddb-76czb"
+02:41:54.634282 "Lowered expectations"
+02:41:54.634027 "Controller created pod" pod="demo/notes-5488944ddb-d25vl"
+02:41:54.634435 "Updating status for : demo/notes-5488944ddb, replicas 3->2 (need 3), fullyLabeledReplicas 3->2, readyReplicas 3->2, availab
+02:41:54.645011 "Finished syncing" duration="35.409349ms"
+02:41:54.645145 "Updating status for : demo/notes-5488944ddb, replicas 2->3 (need 3), fullyLabeledReplicas 2->3, readyReplicas 2->2, availab
+02:41:54.654272 "Finished syncing" duration="9.229258ms"
+02:41:54.654383 "Updating status for : demo/notes-5488944ddb, replicas 3->3 (need 3), fullyLabeledReplicas 3->3, readyReplicas 2->3, availab
+02:41:54.659473 "Finished syncing" duration="5.160158ms"
+02:41:54.659599 "Finished syncing" duration="74.618µs"
+```
+
+第一行是听到了消息，这个 Pod 被打上了删除的记号，控制器从这时起就不再算它。同一个 Pod 后面又报了两次，一次是收尾时又变了一下，一次是真的没有了，它们都只会让控制器再来看一眼。
+
+第三行，要 3 个，差 1 个，建一个。从听到消息到决定动手，不到 1 毫秒。
+
+往下看，这一圈做完，写了一次 status，从 3 变成 2，写的是动手之前数到的数。紧接着又走了三圈：新 Pod 出现在缓存里，2 变成 3；新 Pod 就绪了，就绪数也变成 3；最后一圈什么都没有变，花了 74 微秒就回来了。
+
+中间有两行的时间前后颠倒了一点，因为听消息和建 Pod 是同时进行的，各打各的日志。
+
+控制器就是这样，一圈一圈地看，直到某一圈发现没有事可做。
+
+最后那一圈看似白跑，其实很便宜，它只读了自己的内存。所以多叫它几次没有关系，怕的是漏叫。
+
+## 动手之前，先记一笔
+
+现在回到第二行，`Setting expectations`。它出现在建 Pod 之前。
+
+我们来推演一下，没有它会怎样。控制器看到差一个，建了一个，API Server 说成功了。这时候消息还在路上，它的缓存里仍然只有两个。
+
+偏偏这时，另一个 Pod 的状态变了一下，又把它叫来看。它一看缓存，还是两个，差一个，于是再建一个。等两个新 Pod 的消息都到了，就成了四个。
+
+上一课量过，刚写完就去看缓存，四次里大约有一次看到的是旧的。集群大了、忙了，这个比例还会更高。
+
+办法是在动手之前先记一笔：我正要建 1 个，还没看见。每从消息里看到一个，就划掉一个。日志里的 `Lowered expectations` 就是划掉的那一下。
+
+没划完之前又被叫来看，怎么办？
+
+`pkg/controller/controller_utils.go:195-206`（Kubernetes v1.34.10）
+
+```go
+func (r *ControllerExpectations) SatisfiedExpectations(logger klog.Logger, controllerKey string) bool {
+	if exp, exists, err := r.GetExpectations(controllerKey); exists {
+		if exp.Fulfilled() {
+			logger.V(4).Info("Controller expectations fulfilled", "expectations", exp)
+			return true
+		} else if exp.isExpired() {
+			logger.V(4).Info("Controller expectations expired", "expectations", exp)
+			return true
+		} else {
+			logger.V(4).Info("Controller still waiting on expectations", "expectations", exp)
+			return false
+		}
+```
+
+划完了，回答真，可以动手。没划完，回答假，这一圈就只写 status，不补也不删。前面那个 `rsNeedsSync`，就是它的回答。
+
+<strong>看得见的加上还在路上的，才是真正有的。</strong> 这一笔叫 expectations，意思是我预料会看到什么。
+
+万一那个消息永远不来呢？记下的这一笔，过了五分钟就作废。
+
+它只记在内存里，没有写进 etcd。那控制器重启以后，账不就丢了吗？丢了没关系，因为重启后要先 List 一遍，把缓存装满才开工，路上已经没有东西了。
+
+你来按一遍，先选不记，再选记：
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/controllers)
+
+先猜一下：ReplicaSet 要 10 个 Pod，控制器刚发出创建 10 个的请求，消息只回来 4 个。这时有人把份数改成了 8。控制器被叫来，会怎么做？
+
+1. 马上删掉 2 个
+2. 现在先不动，等另外 6 个的消息也到了，再决定删哪 2 个
+3. 缓存里只有 4 个，所以再建 4 个
 
 <details>
 <summary>看答案与理由</summary>
 
 答案：第 2 项。
 
-数量已经到 3 了，差在就绪上。先看另外两个 Pod 的容器起没起来、是不是在反复重启，以及配好的 readiness 探针为什么失败，这能直接解释 READY 缺的那两个。
-
-扩容要有容量不够的证据，不然只是多加几个同样不就绪的副本。删 ReplicaSet 会重新创建、重新调度，现场没了，就绪问题也未必解决。要重启控制器，得先有队列积压、observedGeneration 长期落后这类证据。这里数量已经对上了，不用先往这边查。
+还有 6 个没有划掉，这一圈不补也不删，只写 status。等 10 个都看到了，再被叫来，这时才看到要 8 个、有 10 个，删 2 个。如果只看缓存就动手，会以为还差 4 个，越补越多。
 
 </details>
 
-## 独立复现与预检
+## 一批一批地建
 
-用可以丢的测试集群，kubectl 要有权限建临时 Namespace atlas-ctrl 以及里面的 Deployment 和 Pod。节点要能拉到 busybox:1.36.1，或者已经有等价的镜像缓存。先看这个 Namespace 是不是本课独占新建的。碰到这几种情况就先停下：同名 Namespace 不归本课，镜像拉不到，准入拒了，或者 90 秒还没 Available。弄清归属以后再清理。
+要补的不止一个时，怎样建也有讲究。
 
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
+假如要补 17 个，一口气发 17 个创建请求最快。可要是配额已经满了，或者准入那一关不让过，这 17 个会全部失败，还留下 17 条一样的事件。
 
-```bash
-kubectl create namespace atlas-ctrl
-kubectl -n atlas-ctrl apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","exec httpd -f -p 8080 -h /tmp"]
-EOF
-kubectl -n atlas-ctrl wait --for=condition=Available deployment/atlas-web --timeout=90s
-kubectl -n atlas-ctrl get replicaset -o wide
-kubectl -n atlas-ctrl delete pod -l app=web --field-selector=status.phase=Running --wait=false
-kubectl -n atlas-ctrl get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,STATUS:.status.phase'
-kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=5
-kubectl -n atlas-ctrl get events --sort-by=.lastTimestamp
-kubectl -n atlas-ctrl get deployment atlas-web -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.replicas} {.status.readyReplicas}'
-kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=2
+我来造这个场面。先建一个配额，它在 Kubernetes 里叫 ResourceQuota，给一个命名空间的总量设上限，细节留到讲申请与上限的那一课。这里只限一样，demo 里最多 8 个 Pod。
+
+再把 notes 从 3 份扩到 20 份。`rslog.sh` 后面的 125，是每行最多留多少个字：
+
+```console
+[lab]$ since=$(date +%T); kubectl create quota small --hard=pods=8
+resourcequota/small created
+[lab]$ kubectl scale deploy notes --replicas=20
+deployment.apps/notes scaled
+[lab]$ bash rslog.sh $since 125 | grep -E "Too|created|Slow|Failed"
+02:41:58.913821 "Too few replicas" need=20 creating=17
+02:41:58.922586 "Controller created pod" pod="demo/notes-5488944ddb-k7rn8"
+02:41:58.943066 "Controller created pod" pod="demo/notes-5488944ddb-mlb4v"
+02:41:58.946330 "Controller created pod" pod="demo/notes-5488944ddb-cnnfl"
+02:41:58.970062 "Controller created pod" pod="demo/notes-5488944ddb-7trkr"
+02:41:58.975445 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-rb56f\" is forbidden:
+02:41:58.975767 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-4j5hl\" is forbidden:
+02:41:58.977773 "Controller created pod" pod="demo/notes-5488944ddb-dxz4w"
+02:41:58.977804 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:41:58.993619 "Too few replicas" need=20 creating=12
+02:41:59.001049 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:41:59.001188 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-5lx55\" is forbidden:
+02:41:59.007875 "Too few replicas" need=20 creating=12
+02:41:59.009714 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:41:59.009855 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-99tzc\" is forbidden:
+...
 ```
 
-预期与验证：删掉受控 Pod 后，会出现新名字、新 UID 的补位对象。删除命令会选中所有匹配且 Running 的 Pod，可能不止一个，按实际数量来对。扩到 5 以后 CURRENT 会慢慢跟上，能看到多条 SuccessfulCreate，但不保证一次查询能抓到每个中间值。缩回 2 以后，再看副本收敛、generation 和 observedGeneration 最终一致。
+看它建的节奏。先建 1 个，成功。再建 2 个，也成功。下一批是 4 个，这时已经有 6 个 Pod 了，配额只剩两个位置，所以 4 个里成了 2 个，败了 2 个。
 
+本来下一批是 8 个，但是这一批里有失败，它就停手了，后面 10 个连试都没有试。加上败掉的 2 个，一共 12 个没有建成，日志记作 `podsSkipped=12`。
 
-## 清理
+`pkg/controller/replicaset/replica_set.go:815-839`（Kubernetes v1.34.10）
 
-确认 atlas-ctrl 归本课以后，执行 kubectl delete namespace atlas-ctrl --wait=true，再用 kubectl get namespace atlas-ctrl --ignore-not-found 看一眼，没有输出就清干净了。只删本课的 Namespace，不重启控制面组件。
+```go
+func slowStartBatch(count int, initialBatchSize int, fn func() error) (int, error) {
+	remaining := count
+	successes := 0
+	for batchSize := min(remaining, initialBatchSize); batchSize > 0; batchSize = min(2*batchSize, remaining) {
+		errCh := make(chan error, batchSize)
+		var wg sync.WaitGroup
+		wg.Add(batchSize)
+		// …… 同时发出这一批，等它们都回来
+		curSuccesses := batchSize - len(errCh)
+		successes += curSuccesses
+		if len(errCh) > 0 {
+			return successes, <-errCh
+		}
+		remaining -= batchSize
+	}
+	return successes, nil
+}
+```
+
+从 1 开始，一批成功，下一批就翻倍；有一个失败，后面全部不做。这叫慢启动。顺利的时候，500 个也只要 9 批；撞墙的时候，只撞一两下。
+
+没建成的这 12 个，要从刚才记的那一笔里划掉，因为它们的消息永远不会来，日志里的 `decrementing expectations` 就是这件事。
+
+失败以后，这个名字按上一课的办法重新排队，越等越久。后面几次的时间是这样的：
+
+```console
+...
+02:41:59.221737 "Too few replicas" need=20 creating=12
+02:41:59.224307 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:41:59.224327 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-bpblp\" is forbidden:
+02:41:59.545441 "Too few replicas" need=20 creating=12
+02:41:59.548360 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:41:59.548525 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-hsdfx\" is forbidden:
+02:42:00.189258 "Too few replicas" need=20 creating=12
+02:42:00.191871 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:42:00.191900 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-z4bwl\" is forbidden:
+02:42:01.472403 "Too few replicas" need=20 creating=12
+02:42:01.474962 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:42:01.474983 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-tp8mf\" is forbidden:
+02:42:04.036123 "Too few replicas" need=20 creating=12
+02:42:04.038612 "Slow-start failure. Skipping creation of pods, decrementing expectations" podsSkipped=12
+02:42:04.038662 "Event occurred" reason="FailedCreate" message="Error creating: pods \"notes-5488944ddb-tvtdb\" is forbidden:
+```
+
+每一次都只试 1 个，不行就回去。间隔从 0.3 秒翻到了 2.5 秒。
+
+`kubectl get` 看到的就是 8/20，它会一直停在那里。这时去查 Deployment，看不出原因，原因写在 ReplicaSet 的事件里。然后我删掉配额，过了十几秒再看：
+
+```console
+[lab]$ kubectl get deploy notes
+NAME    READY   UP-TO-DATE   AVAILABLE   AGE
+notes   8/20    8            8           40s
+[lab]$ kubectl delete quota small
+resourcequota "small" deleted from demo namespace
+[lab]$ kubectl get deploy notes
+NAME    READY   UP-TO-DATE   AVAILABLE   AGE
+notes   20/20   20           20          54s
+[lab]$ kubectl scale deploy notes --replicas=3
+deployment.apps/notes scaled
+```
+
+没有人去通知它配额删了，是下一次重试的时候自己发现可以了，剩下的 12 个也就补齐了。看完我又把份数改回了 3。
+
+## 写回去的时候，被人抢了先
+
+控制器除了建和删 Pod，还要把结果写进 status。写的时候会遇到第五部分讲过的 409：你手里的对象是旧的，别人已经改过了。
+
+这在控制器身上是家常便饭。我把 notes 的份数来回改了八次，看 Deployment 控制器的日志：
+
+```console
+[lab]$ since=$(date +%T); for n in 6 3 6 3 6 3 6 3; do kubectl scale deploy notes --replicas=$n; done > /dev/null
+[lab]$ journalctl -u kac-controller-manager-1 -o cat --since $since | grep -A1 'Error syncing deployment' | head -2 | cut -c 1-260
+I1226 02:42:23.559787   57193 deployment_controller.go:512] "Error syncing deployment" logger="deployment-controller" deployment="demo/notes" err="Operation cannot be fulfilled on deployments.apps \"notes\": the object has been modified; please apply your chan
+I1226 02:42:23.559815   57193 deployment_controller.go:599] "Started syncing deployment" logger="deployment-controller" deployment="demo/notes" startTime="2026-12-26 02:42:23.559811412 +0800 CST m=+51.147117452"
+```
+
+第一行说同步出错，对象已经被改过了。第二行，28 微秒以后，又开始同步同一个对象。
+
+它没有去想办法合并，也没有报警。返回一个错误，让这个名字重新排队，下一圈从头看过就是了。能这么省事，是因为它做的事情本来就是对账，重做一次不会多出什么。
+
+从头看过，也就是说它不记得从前。我把一个 Pod 的标签从 `app=notes` 改成 `app=debug`，过两秒又改了回去，再看它这段时间做了什么：
+
+```console
+[lab]$ pod=$(kubectl get pods -o name | head -1); echo $pod
+pod/notes-5488944ddb-4xcsw
+[lab]$ since=$(date +%T); kubectl label $pod app=debug --overwrite
+pod/notes-5488944ddb-4xcsw labeled
+...
+[lab]$ kubectl label $pod app=notes --overwrite
+pod/notes-5488944ddb-4xcsw labeled
+...
+[lab]$ bash rslog.sh $since 125 | grep -E "Too|created|Slow|Failed"
+02:42:28.526107 "Too few replicas" need=3 creating=1
+02:42:28.533354 "Controller created pod" pod="demo/notes-5488944ddb-ppm6q"
+02:42:30.709143 "Too many replicas" need=3 deleting=1
+```
+
+标签一改，它数到的只有 2 个，补了 1 个。标签改回来，它数到了 4 个，又删掉 1 个。它没有想过，多出来的那个就是刚才走掉的。每一圈，它只看眼下。
+
+那要是 status 被别人写错了呢？我用管理员的身份，硬把 notes 的 status 改成有 99 份：
+
+```console
+[lab]$ kubectl patch deploy notes --subresource=status --type=merge -p '{"status":{"replicas":99}}' -o jsonpath='{.status.replicas}'; echo
+99
+[lab]$ kubectl get deploy notes -o jsonpath='{.status.replicas}'; echo
+3
+```
+
+改成功了，回答的确是 99。紧接着再读，已经是 3。我的修改也是一次变化，把控制器叫来了，它数了一遍，写了回去。
+
+<strong>status 是数出来的，每一圈都重新数。</strong> 它从来不在旧的数字上加一减一。所以想靠改 status 骗过系统，是骗不长的。
+
+## 主人没了，底下的谁来收
+
+删掉一个 Deployment，它的 ReplicaSet 和 Pod 都会跟着消失。这不是 Deployment 控制器做的，它的代码里没有这一段。
+
+做这件事的是另一个控制器，叫垃圾回收器。它听着集群里几乎所有的对象，只看每个对象的 `ownerReferences`，也就是主人是谁，在内存里连成一张图。哪个对象的主人不在了，就把它删掉。认主人认的是 uid，所以重新建一个同名的也不算。
+
+不想让底下的一起走，可以在删的时候说明。我照着 notes 又建了一个 temp，两个副本，然后这样删：
+
+```console
+[lab]$ kubectl delete deploy temp --cascade=orphan
+deployment.apps "temp" deleted from demo namespace
+[lab]$ kubectl get rs,pods -l app=temp -o custom-columns='KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].name'
+KIND         NAME                    OWNER
+ReplicaSet   temp-85d7cb7fcc         <none>
+Pod          temp-85d7cb7fcc-mz6nm   temp-85d7cb7fcc
+Pod          temp-85d7cb7fcc-sqq76   temp-85d7cb7fcc
+```
+
+`--cascade=orphan` 的意思是把底下的留作孤儿。Deployment 没了，ReplicaSet 还在，主人那一栏被清空了。两个 Pod 的主人是 ReplicaSet，没有受影响，业务一直在跑。
+
+想换掉一个 Deployment，又不想动正在运行的 Pod，就可以用这一招。
+
+剩下的两种方式都会把底下的带走，差别在于次序。为了看清次序，先要认识一样东西。
+
+## 删不掉的对象
+
+有些对象，删之前必须先做一件事。比如删一个存储卷，得先去把远处的磁盘释放掉。要是对象先没了，就再没有人记得有那块磁盘了。
+
+所以 Kubernetes 允许在对象上挂一个名单，写着谁还有事没办完，叫 finalizer。来试一试，建一个 ConfigMap，给它挂上一个，再删：
+
+```console
+[lab]$ kubectl create configmap ledger --from-literal=pages=12
+configmap/ledger created
+[lab]$ kubectl patch configmap ledger -p '{"metadata":{"finalizers":["example.com/backup"]}}'
+configmap/ledger patched
+[lab]$ kubectl delete configmap ledger --timeout=5s
+configmap "ledger" deleted from demo namespace
+error: timed out waiting for the condition on configmaps/ledger
+[lab]$ kubectl get configmap ledger -o json | jq -c '{data, metadata: (.metadata | {deletionTimestamp, finalizers})}'
+{"data":{"pages":"12"},"metadata":{"deletionTimestamp":"2026-12-25T18:42:39Z","finalizers":["example.com/backup"]}}
+[lab]$ kubectl patch configmap ledger --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+configmap/ledger patched
+[lab]$ kubectl get configmap ledger
+Error from server (NotFound): configmaps "ledger" not found
+```
+
+`example.com/backup` 是我随便起的名字，意思是有个备份程序还没办完事。
+
+`kubectl` 说 deleted，却一直不返回，我让它最多等 5 秒，它就超时了。再看这个对象，数据都还在，只是多了一个 `deletionTimestamp`，记着是什么时候要求删的，用的是世界时，比北京时间晚 8 小时。
+
+API Server 看到名单不空，就只打记号，不真删。谁办完了自己的事，就把自己的名字从名单上划掉。最后一个名字划掉的时候，对象才真的消失。
+
+我最后那条命令就是在划名字，划完再查，已经没有了。
+
+<strong>一个对象怎么也删不掉，就去看它的 finalizers，那里写着在等谁。</strong> 多半是那个该来划名字的程序已经被卸载了，再没有人会来。
+
+手工划掉当然能立刻删掉，但那件没办完的事也就没有人办了。先弄清楚它原来要做什么，再动手。
+
+## 先删主人，还是先删底下的
+
+现在可以看那两种次序了。temp 的 ReplicaSet 和两个 Pod 还留着，我在其中一个 Pod 上挂了 finalizer，让它走不掉，然后用默认的方式删掉 ReplicaSet：
+
+```console
+[lab]$ pod=$(kubectl get pods -l app=temp -o name | head -1); kubectl patch $pod -p '{"metadata":{"finalizers":["example.com/backup"]}}'
+pod/temp-85d7cb7fcc-mz6nm patched
+[lab]$ kubectl delete rs -l app=temp
+replicaset.apps "temp-85d7cb7fcc" deleted from demo namespace
+[lab]$ kubectl get deploy,rs,pods -o custom-columns='KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].name,DELETING:.metadata.deletionTimestamp,FINALIZERS:.metadata.finalizers' | grep -E 'KIND|temp'
+KIND         NAME                     OWNER              DELETING               FINALIZERS
+Pod          temp-85d7cb7fcc-mz6nm    temp-85d7cb7fcc    2026-12-25T18:42:45Z   [example.com/backup]
+```
+
+ReplicaSet 已经不在了，没挂 finalizer 的那个 Pod 也不在了。剩下的这个 Pod，主人那一栏还写着一个已经不存在的 ReplicaSet，它正在被删，只是走不掉。
+
+这是默认的方式，叫后台删除：主人马上删，底下的随后由垃圾回收器去收。命令很快就返回，你却不能因此认为底下都干净了。
+
+我划掉 finalizer，放走它，再建一个新的 temp，同样卡住一个 Pod，这次换成 `--cascade=foreground`：
+
+```console
+[lab]$ pod=$(kubectl get pods -l app=temp -o name | head -1); kubectl patch $pod -p '{"metadata":{"finalizers":["example.com/backup"]}}'
+pod/temp-85d7cb7fcc-b2tww patched
+[lab]$ kubectl delete deploy temp --cascade=foreground --wait=false
+deployment.apps "temp" deleted from demo namespace
+[lab]$ kubectl get deploy,rs,pods -o custom-columns='KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[*].name,DELETING:.metadata.deletionTimestamp,FINALIZERS:.metadata.finalizers' | grep -E 'KIND|temp'
+KIND         NAME                     OWNER              DELETING               FINALIZERS
+Deployment   temp                     <none>             2026-12-25T18:42:53Z   [foregroundDeletion]
+ReplicaSet   temp-85d7cb7fcc          temp               2026-12-25T18:42:53Z   [foregroundDeletion]
+Pod          temp-85d7cb7fcc-b2tww    temp-85d7cb7fcc    2026-12-25T18:42:53Z   [example.com/backup]
+[lab]$ kubectl patch $pod --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+pod/temp-85d7cb7fcc-b2tww patched
+[lab]$ kubectl get deploy,rs,pods -o name
+deployment.apps/notes
+replicaset.apps/notes-5488944ddb
+pod/notes-5488944ddb-4xcsw
+pod/notes-5488944ddb-7nmfv
+pod/notes-5488944ddb-vcqkj
+```
+
+三层都还在。Deployment 和 ReplicaSet 上都打了删除的记号，并且多了一个 finalizer，叫 `foregroundDeletion`。这一种叫前台删除：底下的没走完，主人就不能走。它要等的办法，用的正是 finalizer。
+
+我把最底下那个 Pod 放走，三层就依次都没有了，只剩下原来的 notes。
+
+| 方式 | 主人什么时候没 | 底下的怎么办 | 什么时候用 |
+| --- | --- | --- | --- |
+| 后台，默认 | 马上 | 随后自动删 | 平常删东西 |
+| 前台 | 底下的都没了以后 | 先删 | 后面的步骤要求全部删干净 |
+| 留作孤儿 | 马上 | 留着，主人一栏清空 | 换控制器，不动正在跑的 Pod |
+
+## 总结
+
+跟着 ReplicaSet 控制器走了这么多圈，你会发现每一圈都一样：看要什么，看有什么，补上差的，写回数到的。因为做的是对账，所以出了错重来一圈就行，被多叫几次也不怕。
+
+为了不被慢半拍的缓存骗到，它动手前先记一笔；为了不撞墙，它从一个开始，成一批再翻倍；要等别人办完事才能删，就靠 finalizer。这些都不是 ReplicaSet 独有的，换一个控制器，你还会遇到。
+
+不过有一件事它始终没管。日志里建 Pod 的时候，只说建一个，没有说建在哪里。新 Pod 的 `nodeName` 是空的。几百台机器，这个 Pod 该去哪一台，由另一个组件来决定。下一课，我们打开调度器。
+
+## 换个地方想一想
+
+有人删除一个命名空间，过了一小时它还是 Terminating。查下来，里面有一种自定义对象删不掉，而管理这种对象的控制器，在删命名空间之前就先被卸载了。最稳妥的处理办法是什么？
+
+1. 重启 API Server，让它重新执行删除
+2. 把控制器装回来，让它办完事、划掉自己的 finalizer
+3. 直接把这些对象的 finalizers 全部清空
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+对象在等那个控制器来划名字，控制器不在，就永远等下去。装回来，它会把该收拾的外部资源收拾掉，再放行。直接清空也能删掉，但那些外部资源就没有人管了，应当在弄清楚留下什么以后，才当作最后的办法。重启 API Server 没有用，finalizers 是对象里的数据，重启不会改变。
+
+</details>
 
 ## 关联实测
 
@@ -330,32 +440,16 @@ kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=2
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测。Kubernetes v1.34.10 独立控制面，节点和 Pod 由 kwok 模拟。为了看日志，controller-manager 只留一个，日志级别调到 4。全部命令取自一段会话，次序与课文相同。源码引自 Kubernetes v1.34.10，摘录中省略处用「// ……」标出。
 
-教学推演：本课的哈希、事件与状态数值均为教学推演样例，未在真实集群执行。syncReplicaSet、慢启动批次、expectations 和工作队列退避参数依据 v1.34.0、client-go v0.34.0 源码，控制循环依据官方概念文档。
+- [Kubernetes v1.34.10 replica\_set.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/replicaset/replica_set.go#L593-L839>)：ReplicaSet 控制器的一圈与慢启动
+- [Kubernetes v1.34.10 controller\_utils.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/controller_utils.go#L60-L260>)：expectations 的记账、作废时间和慢启动的初始批量
+- [Kubernetes v1.34.10 garbagecollector.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/garbagecollector/garbagecollector.go#L498-L646>)：垃圾回收器怎样判断主人还在不在
+- [Garbage Collection](<https://v1-34.docs.kubernetes.io/docs/concepts/architecture/garbage-collection/>)：后台删除、前台删除和留作孤儿
+- [Finalizers](<https://v1-34.docs.kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/>)：对象删除的两个阶段
+- [Controllers](<https://v1-34.docs.kubernetes.io/docs/concepts/architecture/controller/>)：控制循环的官方说明
 
-配套现场实验使用独立 Pod，未创建 Deployment，不能证明本课的补位与扩缩容过程。步骤 5 的全为 2 输出也不是前述扩到 5 后立即读取的实测结果，复现时以实际命令顺序与采样为准。
-
-内容修订：1。
-
-- [Kubernetes 文档：控制器](<https://kubernetes.io/docs/concepts/architecture/controller/>)
-- [Kubernetes 文档：ReplicaSet](<https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/>)
-- [v1.34.0 源码：ReplicaSet 控制器 syncReplicaSet](<https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/replicaset/replica_set.go#L702>)
-- [v1.34.0 源码：慢启动批量创建 slowStartBatch](<https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/replicaset/replica_set.go#L815>)
-- [client-go v0.34.0 源码：默认工作队列限速器](<https://github.com/kubernetes/client-go/blob/v0.34.0/util/workqueue/default_rate_limiters.go#L50>)
-
-</details>
-
-## 关联课程与演练
-
-- [apply 成功后，Pod 还在等谁？](pod-journey.md)
-- [请求一直成功，发布却卡住了](rollout.md)
-- [CPU 早就超了目标，HPA 怎么一动不动？](hpa-pdb.md)
-- [断线回来，拿旧的 resourceVersion 还接得上吗？](etcd-watch.md)
-- [发布 3.8.0 后，订单服务一直在重启](probe-loop.md)
-
-上一篇：[断线回来，拿旧的 resourceVersion 还接得上吗？](etcd-watch.md) · 下一篇：[Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
+上一篇：[Informer：控制器的耳朵](informer.md) · 下一篇：[调度器：给 Pod 找一台机器](scheduler.md)
 
 ---
 

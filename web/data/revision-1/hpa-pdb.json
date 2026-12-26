@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "hpa-pdb",
+  "nodes": [
+    "HPA 控制器",
+    "metrics API",
+    "scale 子资源",
+    "Deployment 与 RS",
+    "PDB",
+    "Eviction API"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "手动扩到预计的副本数再观察",
+      "把目标利用率提到 90%",
+      "删掉 HPA 再重新创建",
+      "查 HPA 的事件和指标状态"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl get --raw /apis/metrics.k8s.io/v1beta1/namespaces/atlas-hpa/pods\nkubectl -n atlas-hpa top pods",
+      "focus": 1,
+      "output": "（教学推演样例：metrics-server 正常时返回 Pod 指标 JSON；缺失时返回 404 或 ServiceUnavailable）",
+      "title": "先看资源指标读不读得到"
+    },
+    {
+      "command": "python3 - <<'EOF'\nimport math\ncurrent, usage, target = 4, 200, 100\nratio = usage/target\ndesired = math.ceil(current*ratio)\nprint('ratio =', ratio, 'desiredReplicas =', desired)\nprint('tolerance skip?', 0.9 <= ratio <= 1.1)\nEOF",
+      "focus": 0,
+      "output": "ratio = 2.0 desiredReplicas = 8\ntolerance skip? False",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "保持 4，比值接近 1 时才会动",
+          "扩到 8",
+          "缩到 2",
+          "扩到 6"
+        ]
+      },
+      "title": "用当前值和目标值，算出原始推荐"
+    },
+    {
+      "command": "kubectl -n atlas-hpa get deployment atlas-web -o jsonpath='{.spec.template.spec.containers[0].resources.requests}'\nkubectl -n atlas-hpa describe hpa atlas-web\nkubectl -n atlas-hpa get pods",
+      "focus": 1,
+      "output": "requests: cpu 100m\nHPA events: 正常时 ScalingActive；指标缺失时 FailedGetResourceMetric\n（教学推演样例）",
+      "title": "CPU 用量对上 requests 这个分母"
+    },
+    {
+      "command": "kubectl -n atlas-hpa get hpa atlas-web -o yaml\nkubectl -n atlas-hpa get hpa atlas-web -o jsonpath='{.status.conditions}'",
+      "focus": 0,
+      "output": "behavior: scaleDown.stabilizationWindowSeconds 默认 300\nconditions: AbleToScale=True, ScalingActive=True\n（教学推演样例）",
+      "title": "原始推荐之后，还有窗口和限制"
+    },
+    {
+      "command": "kubectl -n atlas-hpa get pdb atlas-web -o wide\nkubectl -n atlas-hpa get pdb atlas-web -o jsonpath='{.status.disruptionsAllowed} {.status.currentHealthy} {.status.desiredHealthy}'",
+      "focus": 4,
+      "output": "MIN AVAILABLE 1, ALLOWED DISRUPTIONS 1（示例，副本 2 时）\ndisruptionsAllowed=1, currentHealthy=2, desiredHealthy=1\n（教学推演样例）",
+      "title": "用健康数算一次能驱逐几个"
+    }
+  ]
+}

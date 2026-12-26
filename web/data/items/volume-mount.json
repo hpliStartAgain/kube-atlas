@@ -1,187 +1,893 @@
 {
-  "contrast": {
-    "axes": [
-      {
-        "choices": [
-          "emptyDir",
-          "同一 PVC"
-        ],
-        "label": "卷类型"
-      },
-      {
-        "choices": [
-          "只重建容器",
-          "换成新 Pod UID"
-        ],
-        "label": "生命周期事件"
-      }
-    ],
-    "cells": [
-      {
-        "check": "对照 Pod UID、容器 ID、卷名和实际挂载，再把文件内容读回来。",
-        "signal": "还能读到原 Pod 卷里的文件",
-        "why": "容器实例换了，Pod UID 没变，同一个 emptyDir 不会因为业务容器崩溃重建而被重新初始化。"
-      },
-      {
-        "check": "比较前后的 Pod UID 和 emptyDir 来源，弄清读的是新卷还是原 Pod 的卷。",
-        "signal": "新的 emptyDir 里没有原文件",
-        "why": "新 Pod UID 开启了一个新的临时卷生命周期。就算节点相同、目录名也像，旧的 emptyDir 也不保证数据还在。"
-      },
-      {
-        "check": "对同一个 PVC、PV 和挂载来源，再比较文件内容和容器实例。",
-        "signal": "还能读到原 PVC 后端的文件",
-        "why": "容器重建没动那个一直绑着的外部卷。数据还是要实际读回来，光凭容器在跑判断不了文件在不在。"
-      },
-      {
-        "check": "看新 Pod 的 claimName、PV 身份和实际读写结果，只看 Running 不够。",
-        "signal": "新 Pod 读到同一个后端的文件",
-        "why": "这里 PVC、PV 和后端数据都没换，重新挂载也成功了。文件能留下，靠的是卷的生命周期，跟前后路径名一样没关系。"
-      }
-    ],
-    "cues": [
-      "这个路径的初始内容在哪",
-      "写入实际改了哪个对象",
-      "挂载盖住了哪个路径",
-      "前后用的后端是不是同一个",
-      "这次替换换掉了哪种身份"
-    ],
-    "fixed": "标记文件已经写进卷并读回，挂载路径不变，替换后没有初始化复制，应用也没再写。同一个 PVC 一直绑着同一个 PV，后端数据保留，挂载成功。",
-    "question": "只换容器，或者换成新 Pod，原来的文件还在哪儿？"
-  },
-  "deep": [
-    {
-      "body": "Linux 进程沿着挂载树解析路径。bind mount 把已有的目录或文件放到另一个挂载点上显示，mount namespace 决定能看到哪些挂载，OverlayFS 给根层一个合并视图，卷还可以盖住其中的子路径。排查时把 source、mountPath、subPath 和实际的 mountinfo 一起看。\n\nunlink 文件、卸载挂载、删容器快照、删远端卷，动的是四个不同的对象。来源目录还在、容器路径里却看不到，可能只是没挂上，或者挂失败了。",
-      "title": "路径查找碰到挂载点时"
-    },
-    {
-      "body": "本课把「容器重启」限定为同一个 Pod UID 下业务容器实例的替换，把「Pod 替换」限定为出现了新的 UID。Kubernetes v1.34 的卷文档说，emptyDir 在容器崩溃后保留，Pod 生命周期结束后不保证还在。\n\nPVC 表达的是对持久卷的请求，数据还受 PV 回收策略和后端的保留、快照、备份影响。emptyDir.medium=Memory 用的是内存型文件系统，写进去的东西占对应的内存，分析 OOM 时别因为它叫「卷」就把它漏了。",
-      "title": "先用身份说清是哪一种「重启」"
-    }
-  ],
-  "group": "runtime",
-  "id": "volume-mount",
-  "lab": {
-    "cleanup": "只读查询不用回收，离线阅读也不会建 PVC。另外搭临时存储实验时，先按精确身份结束自己的 Pod，再看卸载和 PV 回收策略。备份和后端归属没弄清之前，别删 PVC、PV 或来源目录。",
-    "commands": [
-      "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml",
-      "# 已获准的自有容器内：cat /proc/self/mountinfo",
-      "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml"
-    ],
-    "expect": "把要查的路径一个个归到根层或者具体的卷上，再结合 Pod UID、容器 ID 和卷类型说清保存范围。能不能持久留下，还要联系后端条件和实际读写结果。",
-    "requires": "本课的文件和生命周期场景都是教学推演，没有真做容器重建、Pod 替换或 PVC 实验。可以离线读自己脱过敏的 Pod YAML，也可以在获准的教学 Pod 里只读 mountinfo。只查自己的对象，缺权限、卷归属或后端保留信息时就停。"
-  },
-  "minutes": 27,
-  "nodes": [
-    "镜像",
-    "可写层",
-    "挂载点",
-    "卷",
-    "Pod"
-  ],
-  "order": 11,
-  "question": "文件留不留得下，取决于它写在了哪儿，还是取决于这次换掉的是什么？",
-  "quiz": {
-    "answer": 3,
-    "choices": [
-      "镜像 tag、应用版本和启动参数",
-      "节点空闲磁盘、inode 和目录权限",
-      "CPU limit、重启间隔和探针参数",
-      "Pod UID、卷类型和实际挂载来源"
-    ],
-    "prompt": "应用容器 ID 变了，/data 里的文件也没了。先查哪组信息，能分清是容器重建还是 Pod 替换造成的？",
-    "reason": "先用新旧 Pod UID 判断是哪种替换，再用卷类型和实际挂载确定文件落在哪个对象上。\n\n文件没了，很多人第一反应是磁盘满了或者权限不对，可那查的是写入失败。镜像和启动参数解释的是初始内容为什么变了。这题要先弄清身份和保存范围。"
-  },
-  "related": [
-    "image-snapshot",
-    "pvc-csi",
-    "mount-propagation",
+  "cases": [
     "mount-fail"
   ],
-  "revision": 1,
-  "scene": "storage",
-  "source": {
-    "kind": "教学推演",
-    "links": [
-      {
-        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/volumes.md",
-        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/volumes.md"
-      },
-      {
-        "title": "kubernetes/website release-1.34: content/en/docs/concepts/storage/persistent-volumes.md",
-        "url": "https://raw.githubusercontent.com/kubernetes/website/release-1.34/content/en/docs/concepts/storage/persistent-volumes.md"
-      },
-      {
-        "title": "opencontainers/runtime-spec v1.2.1: config.md",
-        "url": "https://raw.githubusercontent.com/opencontainers/runtime-spec/v1.2.1/config.md"
-      },
-      {
-        "title": "containerd/containerd v1.7.29: docs/content-flow.md",
-        "url": "https://raw.githubusercontent.com/containerd/containerd/v1.7.29/docs/content-flow.md"
-      }
-    ],
-    "note": "机制依据 Kubernetes release-1.34 的卷和持久卷文档，以及 OCI、containerd 固定版本解释。文件覆盖、容器重建、Pod 替换、bind 与 PVC 都是教学对照，没有执行持久性实验。"
-  },
-  "steps": [
+  "evidence": "2026-12-26 实测，同一次会话（02:28:47 至 02:30:24）；Kubernetes v1.34.10，除一处换到 node-3 外均固定在 node-2，全部路径与进程输出为实测原值。",
+  "group": "course",
+  "id": "volume-mount",
+  "intro": [
     {
-      "command": "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml\n# 读取同一容器内 /proc/self/mountinfo",
-      "explain": "镜像里本来有 /data/default.txt，运行配置把一个 emptyDir 挂到了 /data，容器里一开始看到的是空目录。路径查找一进挂载点，就改看卷里的内容，镜像里的文件用不着先删。\n\n查的时候，先读 volumeMounts 的 name、mountPath、readOnly、subPath，再去 volumes 里找对应的类型。mountinfo 能看到当前的挂载点和文件系统来源，光翻镜像层列表，判断不了 /data 实际落在哪儿。",
-      "focus": 2,
-      "output": "教学推演：镜像原含 /data/default.txt；运行配置将 emptyDir 挂到 /data，容器内最初看到空目录。",
-      "predict": {
-        "answer": 1,
-        "choices": [
-          "可写层已经把镜像里的原文件删了",
-          "挂载以后这个路径改为显示卷的内容",
-          "kubelet 把镜像里的原文件搬到了卷里"
+      "text": [
+        "上一课我们把配置和密钥从镜像里拆了出来。它们都是「外部写好、程序只读」的东西。但只要应用一上线，就会产生另一类文件：用户发来的笔记、上传的附件、数据库写入的记录。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "在第二部分讲 OverlayFS 时我们见过，容器运行期写出来的文件落在最顶上的可写层里，容器一旦换掉，那一层随之消失。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "在 Kubernetes 里，一个容器随时可能崩溃重启，一个 Pod 也随时可能因为发布、驱逐或节点故障被删掉重建。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "要想让数据活得比容器久，办法是把容器外面的目录接进容器，这个接进来的目录在 Kubernetes 里叫做卷（Volume）。但同样叫卷，不同种类的卷寿命完全不同。"
+      ],
+      "type": "text"
+    },
+    {
+      "text": [
+        "为了把差别看清楚，我们在 node-2 上同时建三个 Pod，跑同一份 notes 镜像（v2），区别只在 notes.txt 写到哪里："
+      ],
+      "type": "text"
+    },
+    {
+      "items": [
+        [
+          "in-layer：不挂卷，直接写进容器自己的可写层；"
         ],
-        "prompt": "镜像里有 /data/default.txt，给 /data 挂上一个空卷以后，容器里看不到这个文件了。为什么？",
-        "reason": "挂载改的是路径解析，原文件还好好地待在镜像下层。\n\n「被删了」是把它和 OverlayFS 的 whiteout 混了，那才是删除的语义。kubelet 也不会因为挂了卷，就自动把镜像里随便哪个目录拷进 emptyDir。真需要拷，得专门安排一个初始化动作。"
-      },
-      "title": "先看 /data 实际挂的是什么",
-      "why": "把 Pod 配置和容器里的 mountinfo 对照，弄清这个路径此刻指向哪个存储对象。"
+        [
+          "in-empty：挂一个 emptyDir 卷到 ",
+          {
+            "code": "/data"
+          },
+          "，由 kubelet 在节点上随 Pod 新建一个空目录；"
+        ],
+        [
+          "in-host：挂一个 hostPath 卷，直接把 node-2 上的 ",
+          {
+            "code": "/var/tmp/notes-lab"
+          },
+          " 目录接进 ",
+          {
+            "code": "/data"
+          },
+          "。"
+        ]
+      ],
+      "type": "list"
     },
     {
-      "command": "# 仅在自有可丢弃实验中记录两个路径\n# /tmp/root-marker：未挂卷的根层路径\n# /data/volume-marker：emptyDir 挂载内路径",
-      "explain": "/tmp/root-marker 写进了容器的 active snapshot，/data/volume-marker 写进了 Pod 卷。两个文件名字差不多，归属和寿命完全不一样。\n\n重建容器一般会换一个新的可写层，所以在 Kubernetes 里，别指望写进根层的文件能一直留着。卷把数据和单个容器实例分开了，但能不能跨 Pod 留下来，还要看卷的类型。readOnlyRootFilesystem 只管根文件系统，不会顺手把所有 volumeMounts 都变成只读。",
-      "focus": 1,
-      "note": "场景是教学推演。",
-      "output": "教学推演：本次写入分别进入容器 active snapshot 与 Pod 卷；两个文件名相近，所有者和生命周期不同。",
-      "title": "两次写入，各归谁",
-      "why": "根层路径和挂载里的路径各留一个标记，再看它们分别属于哪个对象。"
+      "language": "yaml",
+      "text": "# 三份 notes，都在 node-2，区别只在 notes.txt 写到哪\napiVersion: v1\nkind: Pod\nmetadata: {name: in-layer, namespace: demo}\nspec:\n  nodeName: node-2\n  containers: [{name: in-layer, image: \"docker.io/library/notes:v2\"}]                 # 写进容器自己的可写层\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: in-empty, namespace: demo}\nspec:\n  nodeName: node-2\n  containers:\n  - name: in-empty\n    image: docker.io/library/notes:v2\n    env: [{name: NOTES_DIR, value: /data}]\n    volumeMounts: [{name: data, mountPath: /data}]\n  volumes: [{name: data, emptyDir: {}}]                                               # 跟着 Pod 走\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: in-host, namespace: demo}\nspec:\n  nodeName: node-2\n  containers:\n  - name: in-host\n    image: docker.io/library/notes:v2\n    env: [{name: NOTES_DIR, value: /data}]\n    volumeMounts: [{name: data, mountPath: /data}]\n  volumes: [{name: data, hostPath: {path: /var/tmp/notes-lab, type: DirectoryOrCreate}}]   # 机器上的目录，跟着机器走",
+      "type": "code"
     },
     {
-      "command": "# 阅读替换前后 Pod UID、容器 ID、restartCount 与文件检查结果\nkubectl -n \"$NS\" get pod \"$OWN_POD\" -o json",
-      "explain": "Pod UID 一样，容器 ID 变了。根层的 marker 不再保证还在，同一个 emptyDir 里的 volume-marker 还在。\n\n普通的应用崩溃，kubelet 会重建业务容器，不会连 Pod 卷一起重建。Pod UID 也变了的话，那就是换了一个 Pod，两件事别都叫「重启」。前后对文件时，还要看挂载路径变没变。",
-      "focus": 4,
-      "output": "教学推演：Pod UID 相同，容器 ID 改变；根层 marker 不再保证存在；同一 emptyDir 的 volume-marker 仍在。",
-      "title": "Pod UID 没变，只换了容器",
-      "why": "这一步只比较同一个 Pod 里业务容器实例换掉的情况，先把范围圈清楚。"
+      "text": [
+        "这里用 ",
+        {
+          "code": "nodeName"
+        },
+        " 固定节点纯粹是为了做对照实验，生产环境不要用它绕过调度器。"
+      ],
+      "type": "text"
     },
     {
-      "command": "# 阅读新旧 Pod 的 UID、volumes 与 PVC claimName\n# 不在真实集群中为本课删除 Pod",
-      "explain": "新 Pod 拿到新的 UID，新的 emptyDir 一开始是空的。新 Pod 引用的如果还是那个一直绑定着的 PVC，数据可以接着在，前提是卷还在、也挂成功了。\n\nemptyDir 跟着 Pod 的生命周期走，新 Pod 就算还在同一个节点，也别指望按旧目录名找回来。PVC 的数据能留多久，还要看声明和后端存储的生命周期、访问模式、拓扑和回收策略。新 Pod Running 了，不代表里面的数据验过了。",
-      "focus": 3,
-      "output": "教学推演：新 Pod UID；新 emptyDir 初始为空。新 Pod 引用仍绑定的同一 PVC 时，数据可继续存在，前提是卷仍在且挂载成功。",
-      "title": "换成了一个新 Pod UID",
-      "why": "把新旧 UID、emptyDir 和 PVC 的引用放在一起读，看这次还是不是用的原来的存储。"
-    },
-    {
-      "command": "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml\nkubectl get pv \"$OWN_PV\" -o yaml\n# 只读检查 reclaimPolicy、claimRef 与挂载事件",
-      "explain": "存储释放以后怎么回收，Retain 和 Delete 的意思不一样。卸载容器的 bind mount，本身不会删它的来源目录。\n\nbind 是挂载手段，不管数据保存策略。hostPath 用的是节点上的来源，带着节点依赖和权限风险；PVC 由控制面和 CSI 这些组件管。想验保存范围，先查归属、备份、回收策略和读写证据，别拿删声明或删后端目录来做实验。",
-      "focus": 3,
-      "output": "教学推演：Retain 与 Delete 对释放后的回收有不同含义；卸载容器 bind mount 本身不删除其来源目录。",
-      "title": "卸载和后端回收，分开查",
-      "why": "进程结束了，接着看卷和来源目录归谁管，别把一次卸载当成数据删除。"
+      "text": [
+        "我们还准备了一个辅助脚本 ask.sh，用来给三个 Pod 各写一条内容，或者同时读出三个 Pod 的重启次数和保存的笔记。"
+      ],
+      "type": "text"
     }
   ],
-  "summary": "先看同一个路径实际挂的是什么，再对照容器 ID、Pod UID 和卷归谁，判断一个文件能活多久。",
-  "tags": [
-    "mount",
-    "bind",
-    "emptyDir",
-    "PVC",
-    "rootfs",
-    "生命周期"
+  "lead": [
+    "容器里的文件重启一次就消失，把外面的目录挂进容器就能保住数据吗？目录归 Pod 还是归节点，寿命差多远，为什么目录挂上了却写不进去？"
   ],
-  "title": "容器重启以后，/data 里的文件有时还在、有时没了"
+  "minutes": 28,
+  "order": 43,
+  "part": 7,
+  "predictions": [
+    {
+      "answer": 1,
+      "choices": [
+        [
+          {
+            "code": "in-empty"
+          },
+          " 和 ",
+          {
+            "code": "in-host"
+          },
+          " 都能读出来，因为还在同一台机器上、Pod 名字也没变"
+        ],
+        [
+          "只有 ",
+          {
+            "code": "in-host"
+          },
+          " 能读出来，",
+          {
+            "code": "in-empty"
+          },
+          " 的目录已经随着旧 Pod 被删掉了"
+        ],
+        [
+          "三个全都空了，删 Pod 会清空一切挂载目录"
+        ]
+      ],
+      "prompt": [
+        "把三个 Pod 删掉，立即在原来的 node-2 上用同一份 YAML 重新创建。此时谁还能读出「周三开会」？"
+      ],
+      "reason": [
+        "名字相同不代表是同一个 Pod，新 Pod 有全新的 UID。",
+        {
+          "code": "emptyDir"
+        },
+        " 的寿命绑定在 Pod 上，旧 Pod 删除时 kubelet 会清掉它的卷目录；只有归节点管辖的 ",
+        {
+          "code": "hostPath"
+        },
+        " 留了下来。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      [
+        "业务进程内存溢出被内核 OOM Kill，kubelet 在同一个 Pod 内把容器重启了一次"
+      ],
+      [
+        "执行了一次 Deployment 滚动更新，新 Pod 恰好被调度到了同一台节点上"
+      ],
+      [
+        "使用 ",
+        {
+          "code": "kubectl delete pod"
+        },
+        " 删掉该 Pod，由 ReplicaSet 在同一台节点上重建一个新 Pod"
+      ]
+    ],
+    "prompt": [
+      "应用把上传的文件写进了挂载为 ",
+      {
+        "code": "emptyDir"
+      },
+      " 的 ",
+      {
+        "code": "/data"
+      },
+      " 目录。下面哪种操作之后，",
+      {
+        "code": "/data"
+      },
+      " 里已写好的文件",
+      {
+        "strong": [
+          "不会"
+        ]
+      },
+      "丢失？"
+    ],
+    "reason": [
+      {
+        "code": "emptyDir"
+      },
+      " 的生命周期绑定在 Pod 上，而不是容器上。容器崩溃原地重启时 Pod 没有换，目录和文件都在；而滚动更新或删 Pod 重建都会创建拥有全新 UID 的新 Pod，旧的 ",
+      {
+        "code": "emptyDir"
+      },
+      " 随之清除。"
+    ]
+  },
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "先看第一次打击：程序进程崩溃，容器原地重启。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们往三个 Pod 里各写入一条「周三开会」，确认都读得出来，然后到 node-2 上直接用 ",
+            {
+              "code": "kill -KILL"
+            },
+            " 杀掉三个 notes 进程（进程号 122201、122264、122219），等 kubelet 原地拉起新容器再读一次："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl apply -f pods.yaml; kubectl wait --for=condition=Ready pod --all --timeout=60s >/dev/null; ./ask.sh write \"周三开会\"; ./ask.sh read\npod/in-layer created\npod/in-empty created\npod/in-host created\nin-layer  重启 0 次：周三开会 \nin-empty  重启 0 次：周三开会 \nin-host  重启 0 次：周三开会 \n[node-2]$ kill -KILL 122201 122264 122219\n[node-1]$ kubectl get pods; ./ask.sh read\nNAME       READY   STATUS    RESTARTS     AGE\nin-empty   1/1     Running   1 (6s ago)   10s\nin-host    1/1     Running   1 (6s ago)   10s\nin-layer   1/1     Running   1 (6s ago)   10s\nin-layer  重启 1 次：\nin-empty  重启 1 次：周三开会 \nin-host  重启 1 次：周三开会 ",
+          "type": "code"
+        },
+        {
+          "text": [
+            "三个 Pod 的 RESTARTS 都变成了 1，但 Pod 本身没换。in-layer 的笔记空了，因为新容器从镜像重新起步，旧容器的可写层被丢弃。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "in-empty 和 in-host 的目录在容器外面，新容器起来后重新接上同一个目录，笔记安然无恙。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看第二次打击：把三个 Pod 删掉，在原来的 node-2 上按同一份清单重建。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        },
+        {
+          "text": [
+            "执行删除再重建，立刻读一次三个 Pod："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl delete -f pods.yaml; kubectl apply -f pods.yaml; kubectl wait --for=condition=Ready pod --all --timeout=60s >/dev/null; ./ask.sh read\npod \"in-layer\" deleted from demo namespace\npod \"in-empty\" deleted from demo namespace\npod \"in-host\" deleted from demo namespace\npod/in-layer created\npod/in-empty created\npod/in-host created\nin-layer  重启 0 次：\nin-empty  重启 0 次：\nin-host  重启 0 次：周三开会 ",
+          "type": "code"
+        },
+        {
+          "text": [
+            "in-empty 也空了。",
+            {
+              "strong": [
+                "容器重启和 Pod 重建是两件完全不同的事"
+              ]
+            },
+            "：容器重启时 Pod 还在，emptyDir 跟着活下来，适合放临时缓存或同 Pod 内多个容器共享的中转文件。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "而滚动发布、节点排空、控制器补位全都是「换新 Pod」，emptyDir 一定会随之清空。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那是不是改用 hostPath 把数据存在机器目录里就稳妥了？看第三次打击：把三个 Pod 再删一次，这一次调度到 node-3 上重建，再去 node-2 和 node-3 上看目录："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl delete -f pods.yaml; sed s/node-2/node-3/ pods.yaml | kubectl apply -f -; kubectl wait --for=condition=Ready pod --all --timeout=60s >/dev/null; ./ask.sh read\npod \"in-layer\" deleted from demo namespace\npod \"in-empty\" deleted from demo namespace\npod \"in-host\" deleted from demo namespace\npod/in-layer created\npod/in-empty created\npod/in-host created\nin-layer  重启 0 次：\nin-empty  重启 0 次：\nin-host  重启 0 次：\n[node-2]$ ls -l /var/tmp/notes-lab; cat /var/tmp/notes-lab/notes.txt\ntotal 4\n-rw-r--r-- 1 root root 13 Dec 26 02:28 notes.txt\n周三开会\n[node-3]$ ls -l /var/tmp/notes-lab\ntotal 0",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这一回三个全空。笔记并没有丢，它还好端端躺在 node-2 的 ",
+            {
+              "code": "/var/tmp/notes-lab/notes.txt"
+            },
+            " 里，只是新 Pod 落到了 node-3。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "更棘手的是，DirectoryOrCreate 顺手在 node-3 上自动建了一个空目录，应用照常启动，没有任何报错。如果是数据库换台机器起来看到空目录，可能直接重新初始化一份空库，比报错更危险。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "此外，hostPath 把宿主机目录直接交给容器，路径一旦写宽（比如 ",
+            {
+              "code": "/"
+            },
+            "），容器就拿到了整台机器的文件系统。因此 hostPath 只适合日志采集这类本来就要读宿主机文件的系统组件，不适合存业务数据。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "下面这张互动图演示了这三次打击里三份数据的去留，先点「下一步」依次经过容器重启、同机重建和换机重建，重点观察最后一步 node-2 与 node-3 的目录差别。"
+          ],
+          "type": "text"
+        },
+        {
+          "id": "volume-mount",
+          "type": "figure"
+        }
+      ],
+      "title": [
+        "三次打击：容器重启、同机重建、换机重建"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "刚才我们一直在说「把外面的目录接进容器」，在 Linux 上到底是怎么接的？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们在 node-2 上建一个名为 kinds 的 Pod，一次放进四种卷用法：普通磁盘 emptyDir（",
+            {
+              "code": "/disk"
+            },
+            "）、内存型 emptyDir（",
+            {
+              "code": "/memory"
+            },
+            "，",
+            {
+              "code": "medium: Memory"
+            },
+            "，上限 16Mi）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "此外还有复用了 disk 卷但只挂其中 sub 子目录的 subPath（",
+            {
+              "code": "/only-one"
+            },
+            "），以及一个把 ConfigMap、Pod 标签和 ServiceAccount 令牌拼进同一目录的投影卷 projected（",
+            {
+              "code": "/mixed"
+            },
+            "）。"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "yaml",
+          "text": "# 一个 Pod 里放几种卷，看它们各是怎么挂上来的\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: conf, namespace: demo}\ndata: {a.txt: \"aaa\", b.txt: \"bbb\"}\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: kinds, namespace: demo, labels: {app: kinds}}\nspec:\n  nodeName: node-2\n  containers:\n  - name: kinds\n    image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1\n    command: [sleep, \"86400\"]\n    volumeMounts:\n    - {name: disk, mountPath: /disk}\n    - {name: memory, mountPath: /memory}\n    - {name: disk, mountPath: /only-one, subPath: sub}\n    - {name: mixed, mountPath: /mixed}\n  volumes:\n  - {name: disk, emptyDir: {}}\n  - {name: memory, emptyDir: {medium: Memory, sizeLimit: 16Mi}}\n  - name: mixed                      # 投影卷：把几个来源拼进同一个目录\n    projected:\n      sources:\n      - {configMap: {name: conf, items: [{key: a.txt, path: a.txt}]}}\n      - {downwardAPI: {items: [{path: labels, fieldRef: {fieldPath: metadata.labels}}]}}\n      - {serviceAccountToken: {path: token, expirationSeconds: 3600}}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "我们在容器里分别往 ",
+            {
+              "code": "/disk/x"
+            },
+            " 和 ",
+            {
+              "code": "/only-one/y"
+            },
+            " 写字，看容器内的目录结果，再到 node-2 上查 kubelet 为这个 Pod（UID ",
+            {
+              "code": "8f58e813-..."
+            },
+            "，容器进程号 124163）建好的宿主机目录、宿主机挂载表和容器内的 ",
+            {
+              "code": "/proc/124163/mountinfo"
+            },
+            "："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl apply -f kinds.yaml; kubectl wait --for=condition=Ready pod kinds --timeout=60s; kubectl exec kinds -- sh -c \"echo hello > /disk/x; echo hello > /only-one/y; ls -l /disk /disk/sub /only-one; ls /mixed; cat /mixed/labels; echo\"\nconfigmap/conf created\npod/kinds created\npod/kinds condition met\n/disk:\ntotal 4\ndrwxrwxrwx    2 root     root            15 Dec 25 18:29 sub\n-rw-r--r--    1 root     root             6 Dec 25 18:29 x\n\n/disk/sub:\ntotal 4\n-rw-r--r--    1 root     root             6 Dec 25 18:29 y\n\n/only-one:\ntotal 4\n-rw-r--r--    1 root     root             6 Dec 25 18:29 y\na.txt\nlabels\ntoken\napp=\"kinds\"\n[node-2]$ ls /var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes /var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/*\n/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes:\nkubernetes.io~empty-dir\nkubernetes.io~projected\n\n/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~empty-dir:\ndisk\nmemory\n\n/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~projected:\nkube-api-access-x7ksg\nmixed\n[node-2]$ findmnt -o TARGET,FSTYPE,SIZE | grep 8f58e813-441c-4367-8ab4-909a79c4e592\n├─/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~empty-dir/memory                              tmpfs          16M\n├─/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~projected/kube-api-access-x7ksg               tmpfs         2.3G\n├─/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~projected/mixed                               tmpfs         2.3G\n└─/var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volume-subpaths/disk/kinds/2                                        xfs          18.9G\n[node-2]$ awk '$5 ~ \"^/(disk|memory|only-one|mixed)\" {print $5, \"←\", $4, \"（\" $(NF-2) \"）\"}' /proc/124163/mountinfo\n/disk ← /var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~empty-dir/disk （xfs）\n/memory ← / （tmpfs）\n/only-one ← /var/lib/kubelet/pods/8f58e813-441c-4367-8ab4-909a79c4e592/volumes/kubernetes.io~empty-dir/disk/sub （xfs）\n/mixed ← / （tmpfs）",
+          "type": "code"
+        },
+        {
+          "text": [
+            "把这四段输出合在一起读，整条挂载链路就看得清了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "在宿主机上，kubelet 给每个 Pod 按 UID 建了一套私有目录 ",
+            {
+              "code": "/var/lib/kubelet/pods/<UID>/volumes/"
+            },
+            "，按插件种类把各个卷准备好。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "先看四种卷的底座。disk 甚至没有出现在 findmnt 列表里，它只是宿主机 xfs 分区上的一个普通目录（默认 emptyDir 在磁盘上，不是内存里）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "memory 显式写了 ",
+            {
+              "code": "medium: Memory"
+            },
+            "，kubelet 才专门挂了一块 16M 的 tmpfs 内存盘，注意往里面写的数据会计入容器的内存用量。mountinfo 里 ",
+            {
+              "code": "/memory"
+            },
+            " 和 ",
+            {
+              "code": "/mixed"
+            },
+            " 的来源都写着 ",
+            {
+              "code": "/"
+            },
+            "，因为 tmpfs 本身就是独立的内存文件系统，直接从自己的根目录挂进容器。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看 ",
+            {
+              "code": "/only-one"
+            },
+            "：往 ",
+            {
+              "code": "/only-one/y"
+            },
+            " 写的文件，从 ",
+            {
+              "code": "/disk/sub/y"
+            },
+            " 一样能看见。mountinfo 显示，",
+            {
+              "code": "/only-one"
+            },
+            " 其实就是把 disk 目录里的 sub 子目录通过第一部分讲过的 bind mount 单独接了出来（findmnt 末尾那行 ",
+            {
+              "code": "volume-subpaths/disk/kinds/2"
+            },
+            " 是 kubelet 为 subPath 准备的中转挂载点）。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这正是 subPath 的常见用途：多份用途共用同一块盘，各占各的子目录，互不干扰。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看 ",
+            {
+              "code": "/mixed"
+            },
+            "：投影卷把 ConfigMap 里的 a.txt、Pod 自身的元数据标签 labels（Downward API）以及访问 API Server 用的短期令牌 token 合并进同一个 tmpfs 目录里。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "列表里另一个自动冒出来的 kube-api-access-x7ksg 也是投影卷，每个 Pod 默认都会挂上它来和 API Server 通信，具体结构留到第八部分认证一课拆解。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "至于这些动作发生的时机，翻开 kubelet 同步 Pod 的源码，在 ",
+            {
+              "code": "pkg/kubelet/kubelet.go"
+            },
+            " 中紧挨着容器创建之前写得很清楚："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/kubelet/kubelet.go:2071-2072"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\t// Wait for volumes to attach/mount\n\tif err := kl.volumeManager.WaitForAttachAndMount(ctx, pod); err != nil {",
+          "type": "code"
+        },
+        {
+          "text": [
+            "kubelet 必须先等所有卷在宿主机上准备并挂载妥当，才会接着把路径交给容器运行时去创建容器。这个次序，直接决定了后面卷挂不上时会看到什么。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "卷在宿主机上长什么样：tmpfs、bind mount 与投影卷"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "在安全规范稍严的集群里，应用容器通常不允许用 root（UID 0）运行，而是指定一个普通用户，比如 1000。这时候经常会遇到「卷明明挂上去了，程序一写就报 permission denied」。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们在 node-2 上同时建三个以 ",
+            {
+              "code": "runAsUser: 1000, runAsGroup: 1000"
+            },
+            " 运行的 Pod："
+          ],
+          "type": "text"
+        },
+        {
+          "items": [
+            [
+              "host-dir：挂刚才那几次打击之后留在 node-2 上的 ",
+              {
+                "code": "/var/tmp/notes-lab"
+              },
+              "；"
+            ],
+            [
+              "no-group：挂一个普通 emptyDir；"
+            ],
+            [
+              "with-group：同样挂 emptyDir，但在 Pod 的 ",
+              {
+                "code": "securityContext"
+              },
+              " 里多加一行 ",
+              {
+                "code": "fsGroup: 2000"
+              },
+              "。"
+            ]
+          ],
+          "type": "list"
+        },
+        {
+          "language": "yaml",
+          "text": "# 程序不用 root 身份运行（用户 1000），卷还能写吗\napiVersion: v1\nkind: Pod\nmetadata: {name: host-dir, namespace: demo}\nspec:\n  nodeName: node-2\n  securityContext: {runAsUser: 1000, runAsGroup: 1000}\n  containers: [{name: host-dir, image: \"docker.io/library/notes:v2\", env: [{name: NOTES_DIR, value: /data}], volumeMounts: [{name: data, mountPath: /data}]}]\n  volumes: [{name: data, hostPath: {path: /var/tmp/notes-lab}}]\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: no-group, namespace: demo}\nspec:\n  nodeName: node-2\n  securityContext: {runAsUser: 1000, runAsGroup: 1000}\n  containers: [{name: no-group, image: \"docker.io/library/notes:v2\", env: [{name: NOTES_DIR, value: /data}], volumeMounts: [{name: data, mountPath: /data}]}]\n  volumes: [{name: data, emptyDir: {}}]\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: with-group, namespace: demo}\nspec:\n  nodeName: node-2\n  securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 2000}      # 只多了 fsGroup\n  containers: [{name: with-group, image: \"docker.io/library/notes:v2\", env: [{name: NOTES_DIR, value: /data}], volumeMounts: [{name: data, mountPath: /data}]}]\n  volumes: [{name: data, emptyDir: {}}]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "往三个 Pod 各发一次写入请求，然后到 node-2 上核对三个目录的属主权限（两个 Pod UID 里，",
+            {
+              "code": "f7edffff-..."
+            },
+            " 是 no-group，",
+            {
+              "code": "eebbf9cd-..."
+            },
+            " 是 with-group），以及 ",
+            {
+              "code": "with-group"
+            },
+            " 进程（124747）的组列表："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl apply -f user.yaml; kubectl wait --for=condition=Ready pod host-dir no-group with-group --timeout=60s >/dev/null; for p in host-dir no-group with-group; do echo \"$p：$(curl -s -d 你好 -w \"[%{http_code}]\" http://$(kubectl get pod $p -o jsonpath=\"{.status.podIP}\"):8080/)\"; done\npod/host-dir created\npod/no-group created\npod/with-group created\nhost-dir：open /data/notes.txt: permission denied\n[500]\nno-group：[200]\nwith-group：[200]\n[node-2]$ ls -ldn /var/tmp/notes-lab; for u in f7edffff-0324-4abc-af8e-afc9d486ae80 eebbf9cd-c03f-48e6-ab66-f48eb2ac995a; do ls -lan /var/lib/kubelet/pods/$u/volumes/kubernetes.io~empty-dir/data | grep -v '\\.\\.'; done; grep -E '^(Uid|Gid|Groups)' /proc/124747/status\ndrwxr-xr-x 2 0 0 23 Dec 26 02:28 /var/tmp/notes-lab\ntotal 4\ndrwxrwxrwx 2    0    0 23 Dec 26 02:29 .\n-rw-r--r-- 1 1000 1000  7 Dec 26 02:29 notes.txt\ntotal 4\ndrwxrwsrwx 2    0 2000 23 Dec 26 02:29 .\n-rw-r--r-- 1 1000 2000  7 Dec 26 02:29 notes.txt\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t1000 2000 ",
+          "type": "code"
+        },
+        {
+          "text": [
+            "逐个拆开看。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "host-dir 报了 500 ",
+            {
+              "code": "permission denied"
+            },
+            "。因为 ",
+            {
+              "code": "/var/tmp/notes-lab"
+            },
+            " 的属主是 0:0（root），权限是 ",
+            {
+              "code": "drwxr-xr-x"
+            },
+            "，其他用户只有读和进入权限，不能写。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "把目录挂进容器不会改变它原本的属主和权限，而且 fsGroup 对 hostPath 不生效。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "no-group 能写成功，是因为 emptyDir 创建出来权限就是 ",
+            {
+              "code": "drwxrwxrwx"
+            },
+            "，所有人都能写。所以在这里 no-group 与 with-group 都能成功，还看不出「非 fsGroup 不可」的场景。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "真正非它不可的是默认属主为 root 且其他用户不可写的持久云盘，下一课会拿同一块盘，做加与不加 fsGroup 的直接对照。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "但这里可以清楚地看到 ",
+            {
+              "code": "fsGroup: 2000"
+            },
+            " 实际改了什么：目录属组从 0 变成了 2000，权限多了一个 ",
+            {
+              "code": "s"
+            },
+            " 位（",
+            {
+              "code": "drwxrwsrwx"
+            },
+            "），容器进程多了附加组 2000，之后在里面新建的 notes.txt 自动继承了 2000 组。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "对照 kubelet 源码 ",
+            {
+              "code": "pkg/volume/volume_linux.go"
+            },
+            "，它做的正是这两件事：把目录和文件 ",
+            {
+              "code": "Lchown"
+            },
+            " 改属组，再给目录加上 setgid（",
+            {
+              "code": "s"
+            },
+            " 位）与组写权限："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/volume/volume_linux.go:149-150"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "func changeFilePermission(filename string, fsGroup *int64, readonly bool, info os.FileInfo) error {\n\terr := os.Lchown(filename, -1, int(*fsGroup))",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/volume/volume_linux.go:166-176"
+            },
+            "（Kubernetes v1.34.10）"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\tmask := rwMask\n\tif readonly {\n\t\tmask = roMask\n\t}\n\n\tif info.IsDir() {\n\t\tmask |= os.ModeSetgid\n\t\tmask |= execMask\n\t}\n\n\terr = os.Chmod(filename, info.Mode()|mask)",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这样不管目录原本属于哪个用户，只要把卷交给一个公共组、再让容器进程加入这个组，非 root 程序就能顺利读写。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "挂上去了，为什么写不进去：非 root 与 fsGroup"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "最后来看值班演练 mount-fail 里最常见的一幕：如果 Pod 引用的卷并不存在，会卡在哪里，又该怎么排？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我们在 node-2 上建两个注定挂不上的 Pod：no-config 挂载一个不存在的 ConfigMap not-exist；no-dir 挂载一个不存在的宿主机目录 ",
+            {
+              "code": "/var/tmp/not-exist"
+            },
+            "，并且明确要求 ",
+            {
+              "code": "type: Directory"
+            },
+            "（不存在不许自动建）。"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "yaml",
+          "text": "# 两种挂不上的情况\napiVersion: v1\nkind: Pod\nmetadata: {name: no-config, namespace: demo}\nspec:\n  nodeName: node-2\n  containers: [{name: notes, image: \"docker.io/library/notes:v2\", volumeMounts: [{name: c, mountPath: /etc/notes}]}]\n  volumes: [{name: c, configMap: {name: not-exist}}]\n---\napiVersion: v1\nkind: Pod\nmetadata: {name: no-dir, namespace: demo}\nspec:\n  nodeName: node-2\n  containers: [{name: notes, image: \"docker.io/library/notes:v2\", volumeMounts: [{name: d, mountPath: /data}]}]\n  volumes: [{name: d, hostPath: {path: /var/tmp/not-exist, type: Directory}}]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "提交后等 12 秒看状态和 ",
+            {
+              "code": "FailedMount"
+            },
+            " 事件，然后再把缺的 ",
+            {
+              "code": "not-exist"
+            },
+            " ConfigMap 补上，看 ",
+            {
+              "code": "no-config"
+            },
+            " 要不要重建："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl apply -f broken.yaml; sleep 12; kubectl get pods no-config no-dir; kubectl get events --field-selector reason=FailedMount -o custom-columns=POD:.involvedObject.name,次数:.count,内容:.message\npod/no-config created\npod/no-dir created\nNAME        READY   STATUS              RESTARTS   AGE\nno-config   0/1     ContainerCreating   0          13s\nno-dir      0/1     ContainerCreating   0          13s\nPOD         次数    内容\nno-config   5     MountVolume.SetUp failed for volume \"c\" : configmap \"not-exist\" not found\nno-dir      5     MountVolume.SetUp failed for volume \"d\" : hostPath type check failed: /var/tmp/not-exist is not a directory\n[node-1]$ kubectl create cm not-exist --from-literal=NOTES_TITLE=来了; A=$(date +%s); kubectl wait --for=condition=Ready pod no-config --timeout=120s; echo \"补上以后等了 $(( $(date +%s)-A )) 秒\"\nconfigmap/not-exist created\npod/no-config condition met\n补上以后等了 4 秒",
+          "type": "code"
+        },
+        {
+          "text": [
+            "正好印证了前面那行 kubelet 源码：卷没准备好，容器不会被创建，两个 Pod 都停在 ",
+            {
+              "code": "ContainerCreating"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这时 ",
+            {
+              "code": "kubectl logs"
+            },
+            " 看不到任何应用日志，必须看 Pod 事件里的 ",
+            {
+              "code": "FailedMount"
+            },
+            "，里面直接点明了缺哪一个卷、为什么失败。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "还可以和上一课对比一下：同样是缺少 ConfigMap，以环境变量方式引用时报 ",
+            {
+              "code": "CreateContainerConfigError"
+            },
+            "，以卷目录方式挂载时则停在 ",
+            {
+              "code": "ContainerCreating"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "同时，kubelet 会按逐步拉长的间隔持续重试（最长退避约两分钟）。所以我们把 not-exist 补上之后，不用删 Pod，4 秒后 no-config 自己就进入 Ready。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "卷挂不上时会发生什么"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "卷本质上是 kubelet 在创建容器之前，把宿主机上准备好的目录通过 bind mount 或 tmpfs 接进容器文件系统；数据能活多久，取决于这个目录归谁管。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "容器自己的可写层随容器重启消失；emptyDir 归 Pod 管，能熬过容器重启，熬不过 Pod 删除重建；hostPath 归单台节点管，能熬过同机重建，但 Pod 换到另一台节点就看不见旧文件，还带来宿主机安全风险。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "权限方面，挂载不会改变目录原本的属主，非 root 进程遇到写不进卷目录时，靠 fsGroup 统一改卷的属组并让进程加入该组；卷挂不上时 Pod 会停在 ",
+            {
+              "code": "ContainerCreating"
+            },
+            "，查 ",
+            {
+              "code": "FailedMount"
+            },
+            " 事件补齐即可自动恢复。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "走到这里，一个关键的缺口已经摆在面前：凡是要长期留住的业务数据，既不能绑死在某一个 Pod 上，也不能绑死在某一台节点上。数据必须独立于 Pod 和节点之外，谁需要就接到哪台机器上。下一课我们来看持久卷与 CSI。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "emptyDir、hostPath 等各类卷的生命周期与用法说明",
+      "title": "Volumes (v1.34)",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/storage/volumes/"
+    },
+    {
+      "note": "投影卷如何将 ConfigMap、Downward API 与令牌合并挂载",
+      "title": "Projected Volumes (v1.34)",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/storage/projected-volumes/"
+    },
+    {
+      "note": "runAsUser、runAsGroup 与 fsGroup 的配置及作用说明",
+      "title": "Configure a Security Context for a Pod or Container (v1.34)",
+      "url": "https://v1-34.docs.kubernetes.io/docs/tasks/configure-pod-container/security-context/#set-the-security-context-for-a-pod"
+    },
+    {
+      "note": "kubelet 在创建容器前先等待卷附着与挂载的源码位置",
+      "title": "kubelet.go (v1.34.10)",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/kubelet.go#L2071-L2072"
+    },
+    {
+      "note": "kubelet 应用 fsGroup 修改目录属组与 setgid 权限位的源码",
+      "title": "volume_linux.go (v1.34.10)",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/volume/volume_linux.go#L149-L176"
+    }
+  ],
+  "summary": "容器里的文件重启一次就消失，把外面的目录挂进容器就能保住数据吗？目录归 Pod 还是归节点，寿命差多远，为什么目录挂上了却写不进去？",
+  "tags": [
+    "Volume",
+    "emptyDir",
+    "hostPath",
+    "投影卷",
+    "subPath",
+    "fsGroup"
+  ],
+  "terms": [
+    "可写层",
+    "Volume",
+    "emptyDir",
+    "hostPath",
+    "投影卷",
+    "bind mount",
+    "fsGroup",
+    "FailedMount"
+  ],
+  "title": "卷：让数据活得比容器久"
 }

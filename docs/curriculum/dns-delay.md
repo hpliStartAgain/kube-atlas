@@ -569,9 +569,9 @@ conntrack -S | grep -o 'insert_failed=[0-9]*' | paste -sd' '
 <details>
 <summary>继续读相关主题</summary>
 
-- [外部域名偶尔慢，集群内名字却很快](dns-path.md)
-- [后端已经回包了，客户端为什么还在等？](route-nat.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
+- [DNS：名字怎样变成地址](dns-path.md)
+- [路由与 NAT：让容器走出这台机器](route-nat.md)
+- [Service：给一群会变的 Pod 一个不变的地址](service-path.md)
 - [redis 好好的，加购物车却一直报 500](policy-deny.md)
 
 </details>

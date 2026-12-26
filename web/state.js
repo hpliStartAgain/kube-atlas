@@ -52,6 +52,15 @@ export function newAttempt(item) {
 export function isCase(item) {
   return item.group === 'incidents';
 }
+export function isArticle(item) {
+  return Array.isArray(item.sections);
+}
+// A rewritten lesson keeps the replay data of its revision 1 text, so older attempts still open.
+export function itemFor(catalog, attempt) {
+  const item = catalog.get(attempt.itemId);
+  if (!item || attempt.revision === item.revision) return item;
+  return catalog.earlier?.get(attempt.itemId) ?? item;
+}
 // Queries are chosen from the observation's phase; the saved probe id stays stable.
 export function probeCommand(probe, state = {}) {
   return state.fixed && typeof probe.afterCommand === 'string' && probe.afterCommand.trim()
@@ -64,10 +73,11 @@ export function canonicalRoute(raw, catalog, observations) {
   if (raw === '#/' || raw === '#') return '#/';
   const route = raw.replace(/\/+$/, '');
   if (/^#\/(courses|cases|records|labs)$/.test(route)) return route;
-  const exercise = /^#\/(case|learn)\/([a-z0-9-]+)$/.exec(route);
+  const exercise = /^#\/(case|learn)\/([a-z0-9-]+)(?:\/(\d{1,2}))?$/.exec(route);
   if (exercise) {
-    const [, kind, itemId] = exercise;
+    const [, kind, itemId, section] = exercise;
     const item = catalog?.get(itemId);
+    if (section !== undefined && kind === 'case') return null;
     return !catalog || (item && isCase(item) === (kind === 'case')) ? route : null;
   }
   const lab = /^#\/labs\/([a-z0-9-]+)(?:\/(\d{1,3}))?$/.exec(route);
@@ -137,7 +147,8 @@ export function replay(
     `每次练习最多 ${LIMITS.events} 个事件。`
   );
   const s = resume ? copyState(resume.state) : initialState(item),
-    incident = isCase(item);
+    incident = isCase(item),
+    article = isArticle(item);
   const sim = incident ? simulations.get(item.id) : null;
   if (sim && !resume) s.world = sim.engine.createWorld(item.id, sim.scenario);
   if (sim && !resume) s.history.push({t: s.world.t, ...sim.engine.health(s.world, sim.scenario), changed: false});
@@ -163,6 +174,7 @@ export function replay(
     if (s.comparison) {
       assert(['compare', 'restore', 'section'].includes(e.type), '先返回练习，再记录课堂操作或调查结果。');
     }
+    assert(!article || ['execute', 'predict', 'quiz'].includes(e.type), '这课没有这类操作。');
     switch (e.type) {
       case 'exec': {
         dkeys(d, ['line']);
@@ -220,25 +232,25 @@ export function replay(
         break;
       case 'predict': {
         dkeys(d, ['index', 'choice']);
-        assert(
-          !incident && integer(d.index, 0, item.steps.length - 1) && item.steps[d.index].predict,
-          '预测不存在。'
-        );
+        // Older lessons number predictions by step, articles by their order in the text.
+        const asked = article ? item.predictions : (item.steps ?? []).map((x) => x.predict);
+        assert(!incident && integer(d.index, 0, asked.length - 1) && asked[d.index], '预测不存在。');
         assert(s.mode === 'record', '先还原课堂再作答。');
-        choice(d.choice, item.steps[d.index].predict.choices);
+        choice(d.choice, asked[d.index].choices);
         s.predictions[d.index] = d.choice;
-        s.step = d.index;
+        if (!article) s.step = d.index;
         break;
       }
       case 'execute': {
         dkeys(d, ['index']);
         assert(
-          !incident && integer(d.index, 0, item.steps.length - 1) && s.mode === 'record',
+          !incident && integer(d.index, 0, (article ? item.sections : item.steps).length - 1) && s.mode === 'record',
           '课堂操作无效。'
         );
-        const step = item.steps[d.index];
         if (!s.executed.includes(d.index)) s.executed.push(d.index);
         s.step = d.index;
+        if (article) break; // Reaching a section is the whole event; nothing was run.
+        const step = item.steps[d.index];
         s.focus = step.focus;
         observe(e, step.command, step.output, step.title, '课堂回放');
         break;
@@ -399,7 +411,7 @@ export function replay(
         !!item.hypotheses[s.hypothesis]?.correct &&
         s.fixed &&
         item.verify.every((v) => s.verified.includes(v))
-      : s.executed.length === item.steps.length &&
+      : s.executed.length === (article ? item.sections : item.steps).length &&
         s.quiz === item.quiz.answer;
   }
   remember(attempt,{state:s,item,validator:validateModelValues,legacyComplete,lastTime,count:attempt.events.length});
@@ -453,7 +465,7 @@ export function validateArchive(raw, catalog, validator, observations) {
     assert(plain(a) && catalog.has(a.itemId), '档案含未知课程或案例。');
     assert(!ids.has(a.id), '档案含重复尝试 ID。');
     ids.add(a.id);
-    replay(a, catalog.get(a.itemId), validator);
+    replay(a, itemFor(catalog, a), validator);
     count += a.events.length;
   }
   assert(count <= LIMITS.totalEvents, '档案总事件数超过 20000。');

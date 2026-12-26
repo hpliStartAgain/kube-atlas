@@ -336,12 +336,12 @@ umount "$LOWER"
 
 ## 关联阅读
 
-- [没有镜像，只有一个程序，能让 runc 跑起来吗？](oci-bundle.md)
-- [create 之后，程序启动了吗？](runc-life.md)
-- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
-- [第一次通信，网桥还不认识对方，帧往哪儿走？](bridge-fdb.md)
-- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
-- [drop ALL 写进去了，线程身上真的没能力了吗？](capabilities.md)
+- [运行标准：一个目录加一份 config.json，谁来跑都一样](oci-bundle.md)
+- [runc 的一生：创建和启动，为什么是两件事](runc-life.md)
+- [OverlayFS：很多容器怎样共用同一份文件](overlay-copy.md)
+- [网桥：宿主机里的一台虚拟交换机](bridge-fdb.md)
+- [Network Namespace 与 veth：给容器接出第一根网线](veth-pair.md)
+- [把 root 拆开：容器里的 root 为什么改不了时间](capabilities.md)
 
 ---
 

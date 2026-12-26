@@ -20,7 +20,7 @@ def main():
   def home(value=raw):
    ctx=browser.new_context();pg=ctx.new_page();pg.on('pageerror',lambda e:errors.append(str(e)));pg.goto(origin+'/');pg.wait_for_selector('.home-open');pg.evaluate('([key,value])=>localStorage.setItem(key,value)',[KEY,value]);requests=[];pg.on('request',lambda r:requests.append(r.url));pg.reload();pg.wait_for_selector('.home-open');return ctx,pg,requests
   ctx,pg,requests=home();assert stored(pg)==raw
-  assert [u for u in requests if '/sim/cases/'in u]==[origin+'/sim/cases/service-selector.js?v=4'],requests
+  assert [u for u in requests if '/sim/cases/'in u]==[origin+'/sim/cases/service-selector.js?v=5'],requests
   pg.locator('#theme-toggle').click();assert stored(pg)==raw;pg.close();pg=ctx.new_page();pg.goto(origin+'/');pg.wait_for_selector('.home-open');assert stored(pg)==raw
   checks+=['home requests one scenario','home theme toggle preserves bytes','home close and reopen preserves bytes'];ctx.close()
   for bad in ['{broken',json.dumps({**source,'version':999})]:

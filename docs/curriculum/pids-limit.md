@@ -1,389 +1,359 @@
+# 进程数上限：一行脚本怎样拖垮整台机器
+
 <a id="只有一个进程为什么还创建不了线程"></a>
-
-# pids.max=5，为什么起不了五个子进程？
-
-组里原有的 shell、业务线程，连同观察命令自己，都会占任务名额。用组外快照看创建和退出，再顺着祖先链看还剩多少额度。
-
-## 本课问题
-
-一个进程开了几个线程，在 pids 控制器眼里算几个？叶组还有余量，fork 为什么照样报 EAGAIN？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pids-limit) · 约 30 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1定位任务组与限额"></a>
-
-## 步骤 1：组里已经有多少任务
-
-创建之前先弄清是哪个组、哪个版本，进程数、线程数和剩余名额分开看。
-
-### 先预测
-
-一个独占叶组里只有一个单线程进程，起始 pids.current=1。它再开三个一直活着的线程，观察器在组外。procs 指 cgroup.procs 的进程条目数，预计读到哪组数？
-
-1. procs=4，Threads=4，pids.current=4
-2. procs=1，Threads=4，pids.current=1
-3. procs=1，Threads=4，pids.current=4
-
-### 操作
-
-```bash
-cat /proc/self/cgroup
-# 已确认归属的 v1 或 v2 pids 组
-cat "$CG/pids.current" "$CG/pids.max"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-历史 v1 独立组：pids.max=5
-首批 v2 实验父树保护：pids.max=64
-本课线程计数补测父树保护：pids.max=16
-三个窗口分别记录，不互换路径或计数
-```
-
-pids 数的是内核任务，线程也占一个名额，组里还可能本来就有 shell 或采样进程。v1 的 pids 控制器可能单独挂载，v2 是统一层级。
-
-这三个上限分属三个实验，Linux 4.9 那个创建有限次的组是 max=5，linux-lab.py 的 v2 父树是 max=64，resource-lab.py 跑线程握手的父树是 max=16。路径和计数别互相换用。线程那组样本只看任务数变化，没撞到上限。
-
-答案：第 3 项。
-
-新开的线程还是同一个进程的，所以 cgroup.procs 只有 1 条，Threads 和 pids.current 都是 4。
-
-procs=4 是把线程当成了独立进程；pids.current=1 是忘了线程也算任务，这一条最容易踩。这里组里没有别的任务和采样器，共享的组还得结合增量和完整的归属来看。
-
-证据说明：组限制分别来自 Linux 4.9 的 v1 实验、linux-lab.py 与 resource-lab.py 的 v2 父树。
-
-</details>
-
 <a id="步骤-2观察历史创建失败"></a>
-
-## 步骤 2：旧实验里，创建报错了又成功
-
-先报错、后成功，按时间顺序读这个有限次实验，看中间是不是有子进程退出了。
-
-### 操作
-
-```bash
-# 原笔记只运行有限 7 次、sleep 2 秒；此处回放输出
-# 不在现用组制造任务耗尽
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-spawn #1 rc=0
-spawn #2 rc=0
-spawn #3 rc=0
-spawn #4 rc=0
-_: fork: retry: Resource temporarily unavailable
-_: fork: retry: No child processes
-稍后 #5 至 #7 成功，最终采样 pids.current=3
-```
-
-实验限定创建 7 次，每个子进程 sleep 2 秒。前面的子进程退出、腾出名额，后面的 #5 到 #7 才能接着成功。所以最后读到 pids.current=3，之前也可能满过。
-
-异步启动后打印的 rc=0、shell 的退避文本，和实际的 fork 结果不是同一个采样点。至于 No child processes 这条 Bash 报错，手上没有源码或 trace，光凭文本还说不清内核 pids 那边的根因。
-
-证据说明：2026-12-14 的有限创建实录，保留 shell 重试文本与最终计数。
-
-</details>
-
 <a id="步骤-3在组外取得单进程基线"></a>
-
-## 步骤 3：观察器放在组外
-
-换新样本之前，先固定一个进程、一个线程的基线，别让观察命令也去抢被测的名额。
-
-### 操作
-
-```bash
-# 组外观察者调用 members(group)
-(group / "pids.current").read_text()
-(group / "cgroup.procs").read_text()
-(group / "cgroup.threads").read_text()
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=单进程基线
-pids.current=1
-cgroup.procs 行数=1
-cgroup.threads 行数=1
-```
-
-受测进程准备好以后等握手，组外的父进程去读三个文件。pids.current=1，cgroup.procs 和 cgroup.threads 各一行。这是同一个普通 domain 叶组的阶段快照，下面没有更深的子组。
-
-证据说明：2026-12-15，linux-pids-count 的单线程基线，普通 domain 叶组、组外读取。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-members(group) 和 group 由固定的 resource-lab.py 提供，片段离开脚本跑不了。
-
-</details>
-
 <a id="步骤-4只创建三个等待线程"></a>
-
-## 步骤 4：三个附加线程都就绪以后
-
-有了基线，只加几个等着的线程，看进程列表、线程列表和任务数各怎么变。
-
-### 操作
-
-```bash
-# 受测进程只创建 3 个等待事件的线程
-for event in ready:
-    task = threading.Thread(target=idle, args=(event,))
-    task.start()
-# 全部就绪后，组外再次读取三个控制文件
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=3 个附加线程均已就绪
-pids.current=4
-cgroup.procs 行数=1
-cgroup.threads 行数=4
-进程集合与基线相同=true
-```
-
-三个线程都报了就绪，cgroup.procs 里还是原来那一个进程，cgroup.threads 和 pids.current 都变成 4。主线程加三个附加线程，一人一个名额。
-
-线上线程池失控时，进程列表看着一切正常，名额却早就被线程吃光了，就是这个原因。
-
-证据说明：同组等待线程全部就绪后的快照，保留成员数量和进程集合判等。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这些线程只等事件，不空转。这次没测任务耗尽、EAGAIN 和线程竞争，这组结果替代不了创建被拒的实验。
-
-</details>
-
 <a id="步骤-5释放线程保留主进程"></a>
-
-## 步骤 5：附加线程退了，主进程还在
-
-把线程退出和进程退出分开，看任务数下降到底是哪一步造成的。
-
-### 操作
-
-```bash
-stop.set()
-for task in tasks:
-    task.join(timeout=2)
-# 组外等待最多 1 秒并读回
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=附加线程 join 完成
-pids.current=1
-cgroup.procs 行数=1
-cgroup.threads 行数=1
-进程集合与基线相同=true
-```
-
-stop.set() 之后逐个 join，组外在 1 秒内读回。线程数和任务数从 4 回到 1，进程集合和基线一样。
-
-这一步退的是三个附加线程，主进程还活着，别记成整个进程结束了。
-
-证据说明：同组附加线程 join 后、主进程仍存活时的快照。
-
-</details>
-
 <a id="步骤-6让主进程退出再检查组为空"></a>
-
-## 步骤 6：wait 主进程，成员归零
-
-线程已经回到基线，再让主进程退出，分别看组空没空、有没有发生拒绝。
-
-### 操作
-
-```bash
-# 向受测进程发送固定 exit 握手，wait 后从组外读回
-self.proc.wait(timeout=3)
-members(group)
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=进程退出
-workerExitCode=0
-pids.current=0
-cgroup.procs 行数=0
-cgroup.threads 行数=0
-pids.events max 增量=0
-```
-
-发出固定的 exit 握手后，wait 拿到 workerExitCode=0。pids.current、进程列表、线程列表全部归零，pids.events 的 max 增量是 0。
-
-1、4、1、0，这一路验证的是任务的创建、释放和进程退出。至于创建失败长什么样，证据还是那组旧 v1 样本。
-
-证据说明：同一进程退出握手并 wait 后的成员与 pids.events 读回。
-
-</details>
-
 <a id="步骤-7给-eagain-建立其他候选"></a>
-
-## 步骤 7：EAGAIN 还可能是谁给的
-
-创建任务返回 EAGAIN，用户级、系统级的限制也要看，别直接算到 pids 控制器头上。
-
-### 操作
-
-```bash
-grep '^Max processes' /proc/self/limits
-cat /proc/sys/kernel/threads-max
-cat /proc/sys/kernel/pid_max
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学检查维度：RLIMIT_NPROC、系统任务限制、PID 分配范围、pids 层级
-每项都有自己的范围和计数
-```
-
-RLIMIT\_NPROC、系统任务总数、PID 分配范围、pids 层级，这四样都可能拦住创建。光读上限不够，要把实际任务数、用户范围、组事件和 syscall 报错的时间对到一起。
-
-先分清是泄漏还是正常的峰值，弄清受影响的负载边界在哪，别靠调高全局上限来试错。
-
-证据说明：教学检查维度，用户、系统与 cgroup 限制各有自己的范围。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="pids_can_fork-检查的是层级任务预算"></a>
-
-### 新任务要同时向叶组和每一层祖先要名额
-
-Linux v5.14 的 pids\_can\_fork() 在创建新任务时尝试计数，失败就撤掉相应记账，返回 EAGAIN。可以接着追 pids\_try\_charge()：它怎么一层层往祖先加，为什么失败以后要把之前加上去的再减回来？这条路径解释了叶组还有余量、祖先却满了的情况。
-
-fork 和开线程都会产生任务，线程池失控一样会撞上 pids 上限。进程条目少，不代表名额够。
-
-已有任务的调整也要留意。迁移任务或者调低 max，都可能让 current 暂时比 max 还大。控制器主要拦的是之后的创建，看到 current&gt;max 别以为内核出了问题，也别推断已有任务马上会被杀。
-
 <a id="采样命令属于被测系统的一部分"></a>
 
-### 观察命令自己，也可能占掉最后一个名额
+第二部分 容器的本质
 
-max=5 的组里，shell、监控程序、短命的外部命令和业务线程都在抢最后那几个名额。观察器放在组外能少点干扰，可快照终究只代表一个时刻，子进程随时会退。现在读到 current=3，前一秒可能刚满过。
+上限写了 5，却只生得出 4 个孩子；notes 明明只是一个进程，账上却是 5。这一课数一数内核眼里的「任务」，再在一个有上限的组里，亲手放一颗 fork 炸弹。
 
-旧样本就是这样，先打出创建重试，等 sleep 退出后又创建成功了。定位时把组事件增量、任务生命周期和 syscall 报错放在同一个时间窗口里看。shell 文本只是用户态看到的，一条 No child processes 不足以说明某个 Bash 版本有 bug。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pids-limit) · 约 20 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-2026-12-15 的 v2 对照把观察者放在组外，用握手把每个阶段固定住。同一个进程集合里，任务数随附加线程从 1 变成 4，join 后回到 1，主进程退出后归零。这组样本没有拒绝事件，替代不了 EAGAIN 或祖先触顶的实测。
+上一课的末尾说，有一种资源几乎不占内存，也不怎么用 CPU，一行脚本就能用光它，让整台机器瘫痪。
 
-</details>
+它就是进程编号。
 
-<details>
-<summary>看系统对象与关系</summary>
+前几课里，服务变慢或者被杀，总能在 CPU 或者内存的账上找到原因。这一课里，notes 会在没有碰到这两种上限的时候崩掉，只因为再也开不出一条线程。
 
-## 系统对象与关系
+第一课里说过，每个进程都有一个编号。编号听上去取之不尽，其实是有总数的，用过的要等主人走了才能再发给别人。更早撑不住的往往还不是编号本身，而是内核为每个进程准备的那一套东西：一张登记表，一个内核栈，还有各种要随之更新的名单。
 
-| 对象 | 观察线索 |
-| --- | --- |
-| 现有任务 | 原来有多少任务 |
-| 新线程或进程 | 这次要加几个任务 |
-| 祖先限额 | 祖先链还剩多少名额 |
-| 创建拒绝 | 哪个窗口发生了拒绝 |
-| 组外采样 | 观察器在不在组外 |
+这些东西单个看都很小，可一旦数量失控，新进程就再也造不出来了。这时你想登录上去救场，登录要起新进程；想运行 `ps` 看看是谁干的，`ps` 自己也是一个新进程。整台机器看着还开着，却什么也做不了。
 
-</details>
+## 上限写了 5，只生得出 4 个
 
-## 迁移练习
+cgroup 里有一个控制器专门管这件事，叫 `pids`。用法和前面几课一样，往 `pids.max` 里写一个数。
 
-换一个场景，再用刚才的机制判断一次。
+我写一个小程序 `forks.py`，让它试着生 6 个孩子，每生一个就报告一声，失败了也报告：
 
-叶组 pids.current=12、pids.max=32，创建任务却返回 EAGAIN。想验证或排除「祖先 pids 上限满了」这个解释，先拿哪组数据？
+```console
+$ mkdir /sys/fs/cgroup/small; echo 5 > /sys/fs/cgroup/small/pids.max
+$ cat forks.py
+import os, time
+for i in range(1, 7):
+    try:
+        pid = os.fork()
+    except OSError as e:
+        print(f"child {i}: {e}")
+        break
+    if pid == 0:                 # 孩子什么也不做，睡一会儿
+        time.sleep(3); os._exit(0)
+    print(f"child {i}: ok, pid {pid}")
+time.sleep(1)
+```
 
-1. 当前 UID 的任务数和 RLIMIT\_NPROC 软上限
-2. 完整祖先链的限额、任务数和拒绝事件增量
-3. 系统总任务数和 threads-max、pid\_max
+上限是 5，你猜它能生几个？在组里运行，趁它还没结束，看一眼账本：
+
+```console
+$ bash run-in.sh small python3 forks.py &
+$ cat /sys/fs/cgroup/small/pids.current /sys/fs/cgroup/small/pids.events
+5
+max 1
+$ cat /sys/fs/cgroup/small/cgroup.procs
+3405926
+3405928
+3405929
+3405930
+3405931
+child 1: ok, pid 3405928
+child 2: ok, pid 3405929
+child 3: ok, pid 3405930
+child 4: ok, pid 3405931
+child 5: [Errno 11] Resource temporarily unavailable
+```
+
+只生出了 4 个，第 5 个失败了。名单上第一个编号 3405926 就是 `forks.py` 自己，它也要占一个名额，加上 4 个孩子，刚好 5 个。
+
+`pids.events` 里的 `max 1`，记的是有一次因为到了上限而失败。
+
+再看那句报错，`Resource temporarily unavailable`，资源暂时不可用，错误码叫 EAGAIN，字面意思是「请再试一次」。它的言外之意是，等别人退出，让出名额，你再来就行。
+
+还记得讲 PID 空间时见过的另一种失败吗？那次 1 号进程已经退出，再想 fork，报的是 `Cannot allocate memory`。两句话看着都像是「机器不行了」，原因却完全不同：
+
+| 看到的报错 | 错误码 | 真正的原因 |
+| --- | --- | --- |
+| Resource temporarily unavailable | EAGAIN | 名额满了，等有人退出就能好 |
+| Cannot allocate memory | ENOMEM | 可能真的缺内存，也可能是这个 PID 空间的 1 号已经不在了 |
+
+EAGAIN 有个麻烦的地方，它的措辞太温和。很多程序把它写进日志，自己默默重试，监控上内存和 CPU 都很正常，值班的人对着「资源暂时不可用」找了半天，也想不到是数量满了。
+
+## 数的是任务，线程也算
+
+接下来把 notes 放进去，先不限：
+
+```console
+$ echo max > /sys/fs/cgroup/small/pids.max
+$ bash run-in.sh small ./notes &
+2026/12/25 17:52:11 notes: pid=3406006, listening on :8080
+$ wc -l < /sys/fs/cgroup/small/cgroup.procs
+1
+$ cat /sys/fs/cgroup/small/pids.current
+5
+$ ls /proc/3406006/task
+3406006
+3406008
+3406009
+3406010
+3406011
+```
+
+`cgroup.procs` 只有一行，确实只有一个进程。`pids.current` 却是 5。
+
+`/proc/PID/task` 下面列着这个进程的全部线程，正好五个。第一课里见过，Go 程序一启动就会开好几条线程。
+
+为什么线程也要算？因为在内核里，进程和线程几乎是同一种东西。每条线程都有自己的一张登记表 `task_struct`，有自己的内核栈，也有自己的编号。所谓「同一个进程的几条线程」，只是几张登记表指向了同一套内存、同一张打开文件的清单。创建线程用的也是第一课见过的那个 `clone`，换了几个标志而已。
+
+内核给它们一个统一的叫法，task，任务。`pids` 控制器数的就是任务。
+
+那么编号呢？五条线程有五个编号，为什么 `ps` 只显示一个？因为同一个进程的线程合在一起叫一个线程组，领头的那条线程的编号，就是我们平时说的进程编号。`ps` 默认只列领头的，加上 `-L` 选项，才会把每条线程都列出来。
+
+所以这个控制器的名字容易让人误会，以为数的是进程。于是经常有人按「我的服务只有一个进程」来设上限，然后怎么也想不通为什么会撞线。
+
+而且线程的数量还会变。我用 16 条线程同时去访问 notes，每条发 200 次请求，再看：
+
+```console
+$ cat /sys/fs/cgroup/small/pids.current
+31
+```
+
+从 5 涨到了 31。讲 CPU 那一课说过，Go 默认会照着机器的 CPU 数来安排同时干活的线程，这台机器有 64 个 CPU。除此之外，每条正卡在系统调用里的线程，比如在读文件的，都会让 Go 再补一条。线程多了以后，Go 通常也不会主动退掉它们。
+
+所以给一个 Go 或者 Java 服务估名额，应该在有压力的时候去看 `pids.current`，再留出足够的余量，不能看它刚启动时的样子。
+
+如果上限小到连启动都不够，会怎样？
+
+```console
+$ echo 3 > /sys/fs/cgroup/small/pids.max
+$ bash run-in.sh small ./notes 2>&1 | head -4
+runtime: failed to create new OS thread (have 5 already; errno=11)
+runtime: may need to increase max user processes (ulimit -u)
+fatal error: newosproc
+runtime: failed to create new OS thread (have 5 already; errno=11)
+```
+
+notes 直接崩了。`errno=11` 就是 EAGAIN。上限是 3，它却说 `have 5 already`，这个 5 是 Go 自己登记的线程数，申请了但没有建成的也算在里面，组里真正活着的任务没有超过 3 个。Go 的运行时认为，连线程都开不出来，就没有办法正常工作了，于是打印一大段信息，然后退出。
+
+请注意第二行的建议。它让你去调大 `ulimit -u`，可这里真正拦住它的是 `pids.max`，照着做一点用都没有。程序只知道内核不给，不知道是哪一条规则不给。这两条规则的区别，稍后就讲。
+
+## 僵尸也占名额
+
+第一课和信号那一课都讲过僵尸：孩子已经退出，父亲却没有去取它的退出码，于是登记表一直留在那里。当时说，攒得多了，编号会被占满。
+
+现在可以从账本上亲眼看到这一点。这个程序生了 3 个孩子，孩子马上退出，父亲却只顾着睡觉。它在后台运行时的编号是 3506454，我们列出它的孩子：
+
+```console
+$ cat zomb.py
+import os, time
+for i in range(3):
+    if os.fork() == 0:
+        os._exit(0)              # 孩子立刻退出
+time.sleep(5)                    # 父亲一直不去收尾
+$ bash run-in.sh z python3 zomb.py &
+$ ps -o pid,ppid,stat,args --ppid 3506454
+    PID    PPID STAT COMMAND
+3506456 3506454 Z    [python3] <defunct>
+3506457 3506454 Z    [python3] <defunct>
+3506458 3506454 Z    [python3] <defunct>
+$ cat /sys/fs/cgroup/z/pids.current
+4
+$ wc -l < /sys/fs/cgroup/z/cgroup.procs
+1
+```
+
+三个孩子都是 `Z` 状态，早就不在运行了，`pids.current` 仍然是 4。它们的名额要等父亲来收尾、登记表真正销毁的那一刻才归还。
+
+而 `cgroup.procs` 只列出 1 个，僵尸不在上面。
+
+所以，如果你发现一个容器的 `pids.current` 一天比一天高，名单上却没有几个进程，去数一数僵尸。多半是有个程序不停地启动小命令，又从来不收尾，而容器里的 1 号也没有替它收。等到名额用完，这个容器就再也启动不了任何新进程，连健康检查都会失败。
+
+## 上级的名额也要够
+
+`pids` 也遵守那棵树的规矩。看看内核检查名额的代码，在 `kernel/cgroup/pids.c` 里：
+
+```c
+static int pids_try_charge(struct pids_cgroup *pids, int num)
+{
+	struct pids_cgroup *p, *q;
+
+	for (p = pids; parent_pids(p); p = parent_pids(p)) {
+		int64_t new = atomic64_add_return(num, &p->counter);
+		int64_t limit = atomic64_read(&p->limit);
+
+		/*
+		 * Since new is capped to the maximum number of pid_t, if
+		 * p->limit is %PIDS_MAX then we know that this test will never
+		 * fail.
+		 */
+		if (new > limit)
+			goto revert;
+	}
+
+	return 0;
+
+revert:
+	for (q = pids; q != p; q = parent_pids(q))
+		pids_cancel(q, num);
+	pids_cancel(p, num);
+
+	return -EAGAIN;
+}
+```
+
+是不是很眼熟？和内存那个循环是一个模子：从自己这一级开始，先加上去，再看有没有超，然后走到上一级，直到树根。中途超了，就把加过的一级一级退回来，返回 `-EAGAIN`。
+
+不同之处也有两点。这里没有「回收」这一步，名额不像内存，没有可以腾出来的缓存，满了就是满了，立刻返回失败。它也不会去杀谁，因为拒绝一个还没出生的孩子，父亲能当场收到错误码，自己决定下一步怎么办。内存做不到这一点，写一个变量是没有返回值的。
+
+fork 的时候，内核在 `copy_process` 里调用它，而且是在孩子真正诞生之前。名额不够，这个孩子从头到尾都没有存在过，不会留下半成品。
+
+我们来验证一下层级。外层 `outer` 上限 3，里层 `inner` 上限 100，在里层运行同一个 `forks.py`：
+
+```console
+$ echo 3 > /sys/fs/cgroup/outer/pids.max; echo 100 > /sys/fs/cgroup/outer/inner/pids.max
+$ bash run-in.sh outer/inner python3 forks.py &
+$ cat /sys/fs/cgroup/outer/inner/pids.current /sys/fs/cgroup/outer/pids.current
+3
+3
+$ grep . /sys/fs/cgroup/outer/pids.events /sys/fs/cgroup/outer/inner/pids.events
+/sys/fs/cgroup/outer/pids.events:max 1
+/sys/fs/cgroup/outer/inner/pids.events:max 0
+child 1: ok, pid 3406471
+child 2: ok, pid 3406472
+child 3: [Errno 11] Resource temporarily unavailable
+```
+
+自己这一级明明还有 97 个空位，第三个孩子照样生不出来。`pids.events` 说明了是谁拦的，外层记了 1 次，里层是 0。
+
+所以在容器里看到 EAGAIN，而容器自己的 `pids.events` 一次都没有增加，就要往上一级去找。
+
+有一点和内存不同。`pids.max` 只在新生任务的时候检查，把已有的进程搬进来是不拦的。我在外面先启动了三个 `sleep`，再把它们的编号写进来：
+
+```console
+$ echo 2 > /sys/fs/cgroup/small/pids.max
+$ for p in 3406573 3406574 3406575; do echo $p > /sys/fs/cgroup/small/cgroup.procs; done
+$ cat /sys/fs/cgroup/small/pids.current /sys/fs/cgroup/small/pids.max
+3
+2
+```
+
+上限是 2，里面却有 3 个。它们都能正常运行，只是谁也别想再生孩子了。同样的道理，你把上限调小，也不会有进程因此被杀。<strong>`pids.max` 管的是能不能再多一个，它从不赶走已经在里面的。</strong>
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/pids-limit)
+
+## 放一颗 fork 炸弹
+
+现在可以看看开头说的那一行脚本了。它在很多地方被当作笑话流传，长得像一串表情符号：
+
+```text
+:(){ :|:& };:
+```
+
+拆开来看其实不难。`:` 在这里是一个函数的名字，换成 `bomb` 就好懂了：定义一个函数 `bomb`，它做的事是运行两个 `bomb`，用管道连起来，放到后台。最后的 `:` 是启动它。
+
+一个变两个，两个变四个，四个变八个。每一个都不干活，也不占多少内存，可是只要二十来轮，就有上百万个。这就是 fork 炸弹。
+
+它还有一个难缠的地方。先生下来的那些很快就结束了，它们的孩子变成孤儿，过继给 1 号，继续繁殖。你顺着父子关系去找源头，会发现源头早就不在了。
+
+这个东西千万不要在自己的机器上直接试。我把它放在一个限了 50 个任务、0.5 个 CPU 的组里，外面再套一个 PID 空间，用完把整个组一起清掉：
+
+```console
+$ mkdir /sys/fs/cgroup/bomb; echo 50 > /sys/fs/cgroup/bomb/pids.max; echo "50000 100000" > /sys/fs/cgroup/bomb/cpu.max
+$ bash run-in.sh bomb unshare --pid --fork bash -c ':(){ :|:& };:; sleep 5' 2> bomb.log &
+$ cat /sys/fs/cgroup/bomb/pids.current /sys/fs/cgroup/bomb/pids.events
+50
+max 56
+$ sort bomb.log | uniq -c | sort -rn | head -3
+     56 environment: fork: retry: Resource temporarily unavailable
+$ ls /srv > /dev/null && echo "the host is fine"
+the host is fine
+$ echo 1 > /sys/fs/cgroup/bomb/cgroup.kill
+$ cat /sys/fs/cgroup/bomb/pids.current
+0
+```
+
+它涨到 50 就再也涨不动了。两秒里，它又试了 56 次，每次都得到同一句 EAGAIN。
+
+而组外面风平浪静，我照样能运行 `ls`。最后往 `cgroup.kill` 写一个 1，全部清空。
+
+先猜一下：假如这颗炸弹在没有任何上限的容器里炸开，你想用 kill 命令一个个结束那些进程，会遇到什么？
+
+1. 按编号从小到大杀，很快就能杀完
+2. 名单刚读出来就过期了，杀掉一个，空出的名额马上被别人的新孩子占走
+3. 容器里的进程宿主机看不见，没法杀
 
 <details>
 <summary>看答案与理由</summary>
 
 答案：第 2 项。
 
-把完整祖先链的限额、同期任务数和 pids 拒绝事件读出来，才能直接判断祖先的预算。
-
-另外两组也确实能导致 EAGAIN，所以看着都像对的。UID 任务数和 RLIMIT\_NPROC 查的是用户限制，系统总任务数和那两个 sysctl 查的是全局限制，都回答不了祖先满没满。另外，瞬时的 current 有余量，窗口里也可能冲过峰值。事件采得不够密，就补一次更紧的受控采样。
+它们繁殖得比你杀得快，而且你的每一条 kill 命令也要先抢到一个名额。cgroup.kill 由内核一次处理整个组，正在出生的孩子也逃不掉，这才是正确的工具。没有它的老内核上，要先用冻结功能让整组停住，再一起杀。
 
 </details>
 
-## 改变一个条件
+真实世界里很少有人故意放炸弹，更多的是无心之失。比如脚本里一个启动自己的循环，比如每来一个请求就开一条线程、而下游又恰好卡住，比如一直没人收的僵尸。它们长得慢一些，结局是一样的。
 
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
+## 还有哪些上限
 
-加一个任务之前，叶组和祖先各还剩几个名额？
+除了 `pids.max`，同一件事上还有几条更老的规则，出问题时容易混在一起：
 
-模型用 cgroup v2 普通 domain，只新加一个任务。创建前计数是稳的，没有用户或全局的任务限制。数值写成 current/max，祖先计数里包含这个叶组。
-
-| 组别 | 叶组任务数 | 祖先任务数 | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 4/8 | 12/16 | 创建成功，叶组计数变成 5 | 叶组和祖先都还至少有一个名额，新任务两层预算都占。这里的任务也包括线程。 | 在同一个创建时刻看叶组和祖先的计数增量，进程条目和线程条目分开看。 |
-| B | 4/8 | 16/16 | 返回 EAGAIN，叶组还是 4 | 叶组有名额，祖先满了。叶组再空也抵不了祖先的限制。 | 读完整祖先链的任务数和上限，对上这次拒绝窗口里的 pids 事件。 |
-| C | 8/8 | 12/16 | 返回 EAGAIN，叶组还是 8 | 祖先还有名额，叶组自己满了。只看父组，判断不了预算够不够。 | 看叶组的 current/max、拒绝事件，以及没建成的那个任务。 |
-| D | 8/8 | 16/16 | 返回 EAGAIN，两层都满了 | 两层同时到顶，一个 errno 不会把所有约束都列出来。只放宽其中一层，也不一定能建成。 | 分别读两层稳定的计数和上限，再看更上面的祖先还有没有约束。 |
-
-| 数值对照 | A | B | C | D |
-| --- | --- | --- | --- | --- |
-| 叶组余量（个） | 4 | 4 | 0 | 0 |
-| 祖先余量（个） | 4 | 0 | 4 | 0 |
-
-</details>
-
-## 独立复现与预检
-
-普通 Linux 加 Python 3，小脚本只开三个线程、读自己的 task 数。完整的组外计数复现见 labs/linux/resources.md，需要一台可以丢的 Linux，已经是 root，有启用了 cpu、memory、pids 的 v2 层级，并通过容量准入。父树上限 1 核、128 MiB、16 tasks、无 swap，总时限 60 秒。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-python3 - <<'PY'
-import threading
-from pathlib import Path
-def count(): return len(list(Path("/proc/self/task").iterdir()))
-e=threading.Event(); ts=[]; print("before",count())
-try:
- for _ in range(3):
-  t=threading.Thread(target=lambda:e.wait(2)); t.start(); ts.append(t)
- print("during",count())
-finally:
- e.set()
- for t in ts: t.join(timeout=3)
-print("after",count())
-PY
-python3 labs/linux/resource-lab.py
+```console
+$ cat /proc/sys/kernel/pid_max /proc/sys/kernel/threads-max
+4194304
+2055957
+$ ulimit -u
+16384
 ```
 
-预期与验证：小脚本一般会看到自己的任务数涨 3 再落回来，但它没有单独采 cgroup 成员列表。resource-lab.py 默认只预览。按指南完整跑，能看到组外快照 1/1/1→4/1/4→1/1/1→0/0/0，顺序是 pids.current/procs/threads；进程实际退出码 0，拒绝事件增量 0。
+`pid_max` 是编号的最大值，`threads-max` 是整台机器最多有多少个任务，内核按内存大小算出来的。这两个是全机共用的，一个容器把它们用光，所有人跟着遭殃。
 
+`ulimit -u` 是按用户算的，同一个用户名下所有的任务加起来不能超过这个数。这就是 Go 那句提示里说的上限。它不认识容器，如果好几个容器都用同一个用户编号运行，它们会被算在一起。而且对拥有特权的 root，它根本不起作用。
 
-## 清理
+只有 `pids.max` 是按组算的，正好和容器对得上。
 
-小脚本在 finally 里释放 Event、join 本次线程。固定包依次 join、退出进程，看组空了再删自己的层级和唯一目录。碰到容量、权限、阶段超时或归属不明就停，别加任务数重试。
+你也许会问，前面不是说线程和进程的内核开销也算在内存账上吗，限了内存，不就间接限住了数量？
+
+道理上是这样，可是挡得太晚了。一个任务在内核里大约花掉几十 KB，内存上限如果是 2 GB，要造出几万个才会撞线。在那之前，调度器要在几万条线程里挑来挑去，每次 `ps` 要翻几万个目录，机器早就慢得不成样子。数量是另一个维度的问题，值得有自己的一条线。
+
+名额用满的容器，排查起来也有一点特别。你习惯性地想进到容器里看看，可是「进去」就是在里面启动一个新的 shell，它也要一个名额，于是连门都进不去，得到的还是那句 EAGAIN。
+
+这时要退到外面来。宿主机上的 `ps` 不受这个组的限制，照样看得见里面的每一个进程；`pids.current` 和 `pids.events` 也都在宿主机的 `/sys/fs/cgroup` 下面。先在外面看清是线程多还是僵尸多，再决定是重启它，还是临时把 `pids.max` 调大一点，腾出几个名额进去看。
+
+在 Kubernetes 里，这个上限由节点上的管理员来设，配置项叫 `podPidsLimit`，对节点上的每个 Pod 都一样，你在自己的 Pod 里改不了。默认是不限制，所以自己搭集群的时候，这是很值得补上的一项，常见的取值是几千。节点的编号快用完时，Kubernetes 也会像内存紧张时那样，赶走一些 Pod。
+
+## 总结
+
+进程数的上限，数的是任务，进程、线程、僵尸都要占一个名额，从自己这一级开始，每一级上级都得有空位。满了以后，fork 返回 EAGAIN，已经在运行的不受影响。
+
+到这里，四课看完了四张账单。CPU 用完了，等下一个周期；内存用完了，要结束一个进程；页缓存也记在内存账上，紧张的时候可以先腾出来；任务数用完了，不许再生。
+
+用量管住了，加上前面的几类 Namespace 和换过的根目录，notes 住的这个房间已经很像样了。
+
+只是还有一件事，我一直没有说破。
+
+这几课里，不管在 Namespace 里面还是外面，我几乎都是用 root 在操作。容器里的那个 `#`，也是 root。用量管得再严，如果这个 root 和宿主机上的 root 是同一个人，它想改系统时间、想装内核模块，凭什么改不了？
+
+## 换个地方想一想
+
+一个 Java 服务跑了两周，开始频繁报错 unable to create native thread: Resource temporarily unavailable。内存只用了一半，CPU 也很闲。最应该先看什么？
+
+1. 把内存上限加大，创建线程需要内存
+2. 看这个组的 pids.current、pids.max 和 pids.events，再看是线程越积越多，还是有很多没人收的僵尸
+3. 把 ulimit -u 调大
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+Resource temporarily unavailable 是 EAGAIN，说明数量到了某个上限，和内存无关。先确认是不是 pids.max 拦的，自己这一级没有记录就看上级。跑了两周才出现，说明数量在慢慢累积，调大上限只是推迟，要找出是谁只生不收。
+
+</details>
 
 ## 关联实测
 
@@ -393,33 +363,15 @@ python3 labs/linux/resource-lab.py
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-25 实测。RHEL 9.6，内核 5.14.0-570.25.1.el9\_6.x86\_64，cgroup v2。上限、线程、层级与 fork 炸弹为一段会话，僵尸占用名额为另一段。fork 炸弹只在同时限了 50 个任务和 0.5 个 CPU 的组里运行。源码引自 Linux v5.14。
 
-现场实测：2026-12-15 的 linux-pids-count 记录一个进程与三个等待线程，由组外观察者握手采样，完整版本见实测环境。一个普通 domain 叶组下没有更深子组，父树 pids.max=16，真实 PID/TID 仅保留列表数量与集合相等关系，变量及组由 resource-lab.py 创建。没有任务耗尽或 EAGAIN 实验。linux-lab.py 的 pids.max=64 来自同日另一组保护配置。
+- [Process Number Controller](<https://docs.kernel.org/admin-guide/cgroup-v1/pids.html>)：上限只在 fork 与 clone 时检查，搬入不受限
+- [Control Group v2：PID（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/Documentation/admin-guide/cgroup-v2.rst>)：pids.max、pids.current 与 cgroup.kill
+- [kernel/cgroup/pids.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/kernel/cgroup/pids.c>)：沿祖先逐级检查，超出返回 EAGAIN
+- [fork(2) — Linux manual page](<https://man7.org/linux/man-pages/man2/fork.2.html>)：EAGAIN 与 ENOMEM 各自的含义
+- [Process ID Limits And Reservations](<https://kubernetes.io/docs/concepts/policy/pid-limiting/>)：podPidsLimit 与节点级的保留、驱逐
 
-max=5 的有限创建失败取自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径及 Namespace 标识采用中性名称或相等关系。
-
-内容修订：1。
-
-事实日期：2026-12-15
-
-适用环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64，x86\_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。
-
-- [v1 pids 控制器](<https://docs.kernel.org/admin-guide/cgroup-v1/pids.html>)
-- [v2 pids 控制器](<https://docs.kernel.org/admin-guide/cgroup-v2.html#pid>)
-- [Linux v5.14 pids\_can\_fork](<https://github.com/torvalds/linux/blob/v5.14/kernel/cgroup/pids.c#L218>)
-- [fork 的 EAGAIN 条件](<https://man7.org/linux/man-pages/man2/fork.2.html>)
-
-</details>
-
-## 关联课程与演练
-
-- [TERM 发出去了，进程怎么还在？](signals.md)
-- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
-- [进程以 137 退出，谁杀的？](memory-oom.md)
-
-上一篇：[内存只给 50 MiB，怎么写完了 80 MiB 的文件？](page-cache.md) · 下一篇：[从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
+上一篇：[页缓存：不算占用的占用](page-cache.md) · 下一篇：[把 root 拆开：容器里的 root 为什么改不了时间](capabilities.md)
 
 ---
 

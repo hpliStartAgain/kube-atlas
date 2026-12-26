@@ -1,31 +1,31 @@
 // SPDX-License-Identifier: MIT
 import {el,button,link} from './dom.js';
-import {ROUTES} from './routes.js';
+import {readableRoutes} from './routes.js';
 const NS='http://www.w3.org/2000/svg';
 const layers=['请求与 Service','控制面对象','kubelet 与 CRI','containerd 与 runc','内核'];
 const depth={
- 'ns-handles':4,'pid-proc':4,'mount-propagation':4,'overlay-copy':4,'root-switch':4,'oci-bundle':3,'runc-life':3,
- 'shim-task':3,'image-snapshot':3,'cri-sandbox':2,'kubelet-sync':2,'cri-timeout':2,
- 'veth-pair':4,'bridge-fdb':4,'route-nat':4,'cni-ipam':2,'service-path':0,'service-selector':0,
- 'pod-journey':1,'controllers':1,'scheduler':1,'probes':2,'rollout':1,'pending-fit':1,'rollout-stuck':1,
- 'cpu-quota':4,'memory-oom':4,'page-cache':4,'pids-limit':4,'cpu-latency':4,'oom-restart':4,
- 'api-admission':1,'etcd-watch':1,'dns-path':0,'observe-slo':0,'api-storm':1,'priority-chain':1,
- 'volume-mount':4,'pvc-csi':2,'node-pressure':2,'pvc-pending':1,'mount-fail':2,'disk-pressure':4,
+ 'process-birth':4,'files-mounts':4,'ns-handles':4,'pid-proc':4,'signals':4,'mount-propagation':4,'root-switch':4,'overlay-copy':4,
+ 'image-snapshot':3,'runc-life':3,'shim-task':3,'cri-sandbox':2,'cni-ipam':2,'kubelet-sync':2,'pull-fail':3,'cri-timeout':2,'cni-fail':2,
+ 'netfilter-conntrack':4,'route-nat':4,'service-path':0,'dns-path':0,'network-policy':0,'service-selector':0,'dns-delay':0,'policy-deny':0,'missing-rule':4,
+ 'workload-basics':1,'scheduler':1,'scheduling-policy':1,'probes':2,'rollout':1,'pending-fit':1,'probe-loop':2,'rollout-stuck':1,
+ 'cgroup-tree':4,'cpu-quota':4,'memory-oom':4,'page-cache':4,'pids-limit':4,'pod-qos':2,'cpu-latency':4,'oom-restart':4,
+ 'api-admission':1,'etcd-storage':1,'etcd-watch':1,'controllers':1,'control-plane-ha':1,'observe-slo':0,'api-storm':1,'priority-chain':1,
+ 'volume-mount':4,'pvc-csi':2,'stateful-identity':1,'node-pressure':2,'pvc-pending':1,'mount-fail':2,'disk-pressure':4,
 };
 const names={
- 'ns-handles':'Namespace','pid-proc':'PID /proc','mount-propagation':'挂载传播','overlay-copy':'OverlayFS','root-switch':'切换根目录','oci-bundle':'OCI Bundle','runc-life':'runc',
- 'shim-task':'shim / Task','image-snapshot':'Snapshot','cri-sandbox':'PodSandbox','kubelet-sync':'kubelet','cri-timeout':'CRI 超时',
- 'veth-pair':'veth','bridge-fdb':'bridge / FDB','route-nat':'路由 / NAT','cni-ipam':'CNI / IPAM','service-path':'Service','service-selector':'selector',
- 'pod-journey':'Pod','controllers':'Controller','scheduler':'Scheduler','probes':'Probe','rollout':'Rollout','pending-fit':'Pending','rollout-stuck':'发布停滞',
- 'cpu-quota':'CPU 配额','memory-oom':'OOM','page-cache':'Page cache','pids-limit':'pids','cpu-latency':'CPU 延迟','oom-restart':'内存重启',
- 'api-admission':'Admission','etcd-watch':'etcd / Watch','dns-path':'DNS','observe-slo':'SLO','api-storm':'API 过载','priority-chain':'Priority',
- 'volume-mount':'Volume','pvc-csi':'PVC / CSI','node-pressure':'节点压力','pvc-pending':'PVC Pending','mount-fail':'卷挂载','disk-pressure':'磁盘压力',
+ 'process-birth':'进程','files-mounts':'挂载','ns-handles':'Namespace','pid-proc':'PID','signals':'信号','mount-propagation':'挂载传播','root-switch':'切换根目录','overlay-copy':'OverlayFS',
+ 'image-snapshot':'Snapshot','runc-life':'runc','shim-task':'shim','cri-sandbox':'Sandbox','cni-ipam':'CNI','kubelet-sync':'kubelet','pull-fail':'拉取失败','cri-timeout':'CRI 超时','cni-fail':'CNI 失败',
+ 'netfilter-conntrack':'conntrack','route-nat':'路由 / NAT','service-path':'Service','dns-path':'DNS','network-policy':'Policy','service-selector':'selector','dns-delay':'DNS 延迟','policy-deny':'策略拦截','missing-rule':'缺规则',
+ 'workload-basics':'工作负载','scheduler':'Scheduler','scheduling-policy':'调度策略','probes':'Probe','rollout':'Rollout','pending-fit':'Pending','probe-loop':'探针重启','rollout-stuck':'发布停滞',
+ 'cgroup-tree':'Cgroups','cpu-quota':'CPU 配额','memory-oom':'OOM','page-cache':'Page cache','pids-limit':'pids','pod-qos':'QoS','cpu-latency':'CPU 延迟','oom-restart':'内存重启',
+ 'api-admission':'Admission','etcd-storage':'etcd','etcd-watch':'Watch','controllers':'Controller','control-plane-ha':'高可用','observe-slo':'SLO','api-storm':'API 过载','priority-chain':'Priority',
+ 'volume-mount':'Volume','pvc-csi':'PVC / CSI','stateful-identity':'StatefulSet','node-pressure':'节点压力','pvc-pending':'PVC Pending','mount-fail':'卷挂载','disk-pressure':'磁盘压力',
 };
 const svg=(tag,attrs={},...children)=>{const n=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,v);for(const c of children.flat())n.append(c instanceof Node?c:document.createTextNode(String(c)));return n};
 export function routeChart(ctx){
- let selected=0;const narrow=matchMedia('(max-width:860px)');
- const root=el('section',{class:'ocean-chart','aria-label':'七条学习航线'}),tabs=el('div',{class:'route-tabs',role:'tablist','aria-label':'选择学习路线'}),graph=el('div',{class:'depth-chart'}),detail=el('div',{class:'route-detail',id:'route-detail',role:'tabpanel'});
- const picker=el('select',{'aria-label':'选择学习路线',class:'route-picker',onchange:e=>{selected=Number(e.target.value);draw()}});
+ const ROUTES=readableRoutes(ctx);let selected=0;const narrow=matchMedia('(max-width:860px)');
+ const root=el('section',{class:'ocean-chart','aria-label':'按故障现象找课'}),tabs=el('div',{class:'route-tabs',role:'tablist','aria-label':'选择故障现象'}),graph=el('div',{class:'depth-chart'}),detail=el('div',{class:'route-detail',id:'route-detail',role:'tabpanel'});
+ const picker=el('select',{'aria-label':'选择故障现象',class:'route-picker',onchange:e=>{selected=Number(e.target.value);draw()}});
  ROUTES.forEach((r,i)=>{picker.append(el('option',{value:i},r.title));tabs.append(button(r.title,()=>{selected=i;draw()},'route-tab',{role:'tab','aria-controls':'route-detail',id:`route-tab-${r.id}`,onkeydown:e=>{
  const targets={ArrowRight:(selected+1)%ROUTES.length,ArrowLeft:(selected+ROUTES.length-1)%ROUTES.length,Home:0,End:ROUTES.length-1};if(targets[e.key]!==undefined){e.preventDefault();selected=targets[e.key];draw();tabs.children[selected].focus()}
  }}))});

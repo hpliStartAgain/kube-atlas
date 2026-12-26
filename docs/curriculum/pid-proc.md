@@ -1,321 +1,299 @@
+# PID Namespace：让一个进程以为自己是 1 号
+
 <a id="已经是-pid-1ps-为什么还能看见别人"></a>
-
-# 自己是 PID 1，ps 却列出了一屏宿主进程
-
-子进程进了新的 PID Namespace，/proc 还是外层那份挂载。两次采样对照着看，编号从哪儿来，列表又从哪儿来。
-
-## 本课问题
-
-getpid() 都返回 1 了，眼前这个 /proc 是哪一层 PID 空间的？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pid-proc) · 约 35 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1先固定版本和观察对象"></a>
-
-## 步骤 1：先分清是谁在报版本、谁在报编号
-
-版本和编号是在两个地方采的。外层终端和隔离出来的子进程，很容易被当成同一个现场。
-
-### 先预测
-
-外层只有一级 PID 空间。新子进程的 getpid()=1，/proc 还是外层那份挂载，没重挂。这时比 /proc/self 的编号和 getpid()，再读 NSpid，会看到什么？
-
-1. 两个编号相同，NSpid 显示一层
-2. 两个编号不同，NSpid 显示两层
-3. 两个编号不同，NSpid 显示一层
-
-### 操作
-
-```bash
-# 外层 Linux 终端：版本探针
-uname -r
-unshare --version
-# 固定实验脚本建立的 PID 1 子进程：编号采样
-python3 -c "import os; print(os.getpid())"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-5.14.0-570.25.1.el9_6.x86_64
-unshare from util-linux 2.37.4
-1
-```
-
-前两行是外层终端读到的内核和 unshare 版本，最后那个 1 是受限的 PID 1 子进程自己 print(os.getpid()) 打出来的。外层终端不是这个 PID 1，两边的结果别混着读。
-
-答案：第 2 项。
-
-子进程在新空间里是 1，可继承来的 procfs 还按外层空间编号，所以 /proc/self 指向的是外层编号，NSpid 从外层数起有两级。
-
-选「相同、一层」的，是默认 /proc 会跟着进程一起换空间，其实要在子空间里重挂一次 procfs 才会这样。编号不同却只有一层，这个组合本身就不太对劲，碰到时先看看读的是不是同一个进程、procfs 归谁。
-
-证据说明：2026-12-15，Linux 5.14：外层版本探针与 PID 1 子进程分别采样。
-
-</details>
-
 <a id="步骤-2保留旧-procfs只隔离-pid"></a>
-
-## 步骤 2：先不动 /proc，看继承来的那份
-
-保留旧的 procfs，看进了新 PID 空间以后，进程自己的编号和 /proc 里的编号对不对得上。
-
-### 操作
-
-```bash
-unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-old --work "$WORK"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-getpid=1
-proc1SamePidNamespace=false
-procSelfEqualsGetpid=false
-nspidBeforeRemountDepth=2
-```
-
-getpid=1，两个相等判据却都是 false。进程已经在新 PID Namespace 里了，继承来的 procfs 还在按外层空间编号。nspidBeforeRemountDepth=2，说明从外层数起有两级编号。
-
-证据说明：2026-12-15，继承 procfs 的子进程采样；PID 与 inode 仅显示相等关系。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这是 linux-lab.py 内部调用的节选，变量和受控子进程都靠父脚本准备，单独跑不起来。PID 和 inode 只公开相等关系。
-
-</details>
-
 <a id="步骤-3由新空间内进程挂载-procfs"></a>
-
-## 步骤 3：在子空间里重挂一次 procfs
-
-上一组留着旧挂载。这次只换 procfs 的归属，再比同样两个判据。
-
-### 操作
-
-```bash
-unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-new --work "$WORK"
-# pid-new 内执行：mount -t proc proc /proc -o nosuid,nodev,noexec
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-getpid=1
-proc1SamePidNamespace=true
-procSelfEqualsGetpid=true
-```
-
-getpid 还是 1，proc1SamePidNamespace 和 procSelfEqualsGetpid 都变成了 true。唯一的变化是 procfs 换成了在新空间里挂的那份。用私有 mount namespace，是为了这次重挂不传到外层去。
-
-读 /proc/self/status 时留意是谁在读。cat、grep 自己也会变成被观察的进程，两个不同命令打出来的 PID 不能逐个比。
-
-证据说明：同日另一组子进程在新 PID 空间内挂载 procfs 后的采样。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这一步同样是父脚本调用的片段。
-
-</details>
-
 <a id="步骤-4回看漏掉-fork-的历史反例"></a>
-
-## 步骤 4：不带 --fork，第二个子进程就起不来了
-
-看到 Cannot allocate memory，先看是谁在创建子进程、子空间的 PID 1 还在不在，再说是不是真缺内存。
-
-### 操作
-
-```bash
-unshare --pid /bin/bash -c 'echo "bash_pid=$$"; /bin/echo "first_child ok"; /bin/echo "second_child ok"; echo "done"'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-bash_pid=<outer-pid>
-first_child ok
-/bin/bash: fork: Cannot allocate memory
-```
-
-unshare 改的是之后的子进程进哪个 PID 空间，当前这个 bash 还留在外层。第一个外部 /bin/echo 进了子空间，成了 PID 1，打印完就退出了。PID 1 一走，这个空间就不再接收新任务，后面的创建全部失败。
-
-这里特意用外部的 /bin/echo。bash 内置的 echo 不新建进程，做不出这个对照。
-
-所以看到 ENOMEM 别马上想 memcg OOM，先查 PID 1 什么时候没的、fork 返回了什么，再对一下内存事件。
-
-证据说明：2026-12-14，Linux 4.9 / util-linux 2.23.2 的 fork 失败实录。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这条历史命令只用来回放。
-
-</details>
-
 <a id="步骤-5按-syscall-还原视角形成顺序"></a>
-
-## 步骤 5：顺着 syscall，看 procfs 是谁、在什么时候挂的
-
-两种 /proc 视图都见过了。再按调用顺序看一遍，由哪个进程来挂，才能得到子空间的视图。
-
-### 操作
-
-```bash
-strace -f -e trace=unshare,clone,mount,sethostname unshare --uts --pid --fork --mount-proc --propagation private /bin/bash -c 'hostname syscall-demo'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-unshare(CLONE_NEWNS|CLONE_NEWUTS|CLONE_NEWPID) = 0
-clone(...) = <child-pid>
-[child] mount("none", "/", NULL, MS_REC|MS_PRIVATE, NULL) = 0
-[child] mount("none", "/proc", NULL, MS_REC|MS_PRIVATE, NULL) = 0
-[child] mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) = 0
-[child] sethostname("syscall-demo", 12) = 0
-```
-
-一行行往下读：unshare 先定好隔离条件，clone 造出子进程，子进程先把挂载传播改成私有，再挂 procfs，最后设主机名。procfs 是子进程在新空间里挂的，所以它看到的是子空间。
-
-证据说明：同一 Linux 4.9 环境的 syscall trace 节选，省略地址、父子 PID 和退出通知。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这份 util-linux 2.23.2 的历史 trace 省略了地址、父子 PID 和退出通知。现代工具的 syscall 和实现顺序可能不一样，要抓住的是这几个动作之间谁依赖谁，别把它当成所有版本的固定输出。
-
-</details>
-
 <a id="步骤-6确认退出和卸载"></a>
-
-## 步骤 6：进程退了没有，挂载清了没有
-
-/proc 的视图对了，再看两件事：实验进程退出没有，实验挂载清掉没有。
-
-### 操作
-
-```bash
-# 固定脚本的 pid-new 子进程内
-umount /proc
-# 父脚本检查本次叶组 cgroup.procs 与宿主挂载
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-groupEmptyAfter=true（两组）
-hostOwnedMounts=0
-```
-
-groupEmptyAfter=true，两组受控负载都退干净了。hostOwnedMounts=0，宿主上没留下实验挂载。
-
-信号转发、孤儿回收和 ENOMEM 不在这两组清理采样里，要另外取证。
-
-证据说明：2026-12-15，两组 PID/procfs 实验的退出与挂载清理读回。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="编号对象和后续子进程空间"></a>
-
-### unshare 改的是下一个子进程出生在哪儿
-
-回到那条没带 --fork 的命令，bash 为什么没变成 1？Linux v5.14 的 copy\_pid\_ns() 决定要不要复制 PID Namespace，nsproxy-&gt;pid\_ns\_for\_children 指向后续子进程要进的空间。unshare(CLONE\_NEWPID) 不会改写当前任务已有的 PID 身份。读源码时可以带个问题：没设 CLONE\_NEWPID 时，copy\_pid\_ns() 返回的是哪个对象，为什么不新建编号空间？
-
-一个任务也不只有一个编号。struct pid 的 numbers\[\] 能记下它在多层空间里各自的编号，所以外层 procfs 能显示多级 NSpid。getpid() 和继承的 /proc 给出的编号对不上，先看两边各以哪个空间为准。
-
-再看历史记录里的 ENOMEM。alloc\_pid() 分配并发布 PID 时会检查 PIDNS\_ADDING，空间一旦进入终止状态就不能再加任务，对应的错误路径可以返回 ENOMEM。PID 1 退出后的那个反例就是这么来的。但也别反过来认定，只要内存充足，ENOMEM 就和内存无关。排障时先定位是哪个调用失败、目标是哪个空间、init 是什么时候退的，再去对资源事件。
-
 <a id="procfs-的视角有挂载时点"></a>
 
-### ps 看到什么，取决于 procfs 在哪儿挂的
+第二部分 容器的本质
 
-两组实验的 getpid 都是 1，进程列表的基准却不一样。procfs 挂载时，用的是挂载它的那个进程所在的 PID Namespace。fork 把子进程送进了新 PID 空间，继承来的 procfs 不会自己换掉。新建 mount namespace 会复制一份挂载表，得先改传播属性，再挂新的 procfs，编号和列表才是同一个视角。
+换一套进程编号，听起来只是改个数字。真正动手时会遇到三个意外，把它们逐一弄明白，PID Namespace 就算学会了。
 
-ps 是从 procfs 读的。它列出外层的条目，只说明当前 procfs 还是那个视角，光凭列表判断不了任务有没有进新 PID 空间。反过来也一样，hidepid、权限限制、程序自己过滤都会让条目变少，列表短不代表隔离对了。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pid-proc) · 约 18 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-查容器运行时，把 getpid/NSpid、Namespace 句柄和目标的 mountinfo 放在一起看，它们分别回答编号、空间归属和挂载视图三个问题。
+在上一课里，我们知道了每个进程的登记表 `task_struct` 上都挂着一组 Namespace，它们决定这个进程看到的世界是什么样子。我们还逐个比较了容器进程和宿主进程手里的那几张「入场券」。
 
-</details>
+这一课，我们挑出其中最能说明问题的一个，PID Namespace，从头到尾做一遍。
 
-<details>
-<summary>看系统对象与关系</summary>
+先说为什么需要它。第一课结尾我们看到，同一台机器上的两份 notes 能看见对方的编号，也能互相发信号。假如同一台机器上住着好几个团队的服务，这就很让人不放心：谁列一下进程，都能知道别人在跑什么；谁手一滑打错一个编号，就可能把邻居的服务停掉。
 
-## 系统对象与关系
+我们想要的效果是，每个容器里的进程只能看见自己人，编号也从 1 重新数起。
 
-- 父进程
-- 子 PID 空间
-- PID 1
-- 继承 procfs
-- 新 procfs
+## 第一次尝试：编号真的变成了 1
 
-</details>
+还是上一课用过的 `unshare`。这次我们让它启动一个 bash，并且要求给一套新的进程编号：
 
-## 迁移练习
+```console
+$ sudo unshare --pid --fork --mount --propagation private bash
+# echo $$
+1
+# ./notes &
+2026/12/25 17:32:33 notes: pid=2, listening on :8080
+```
 
-换一个场景，再用刚才的机制判断一次。
+和前面一样，`$` 开头的命令在宿主机上执行，`#` 开头的在新空间里执行。`$$` 是 bash 自己的编号，它说自己是 1。随后启动的 notes 说自己是 2。（`--mount` 和 `--propagation private` 先不用管，后面马上会用到；`--fork` 为什么必须写，是这一课的最后一个意外。）
 
-某个工具的 getpid()=1，ps 照样列出外层任务。有两种解释：procfs 绑在外层空间上，或者 ps 的筛选条件不一样。先做哪个检查，最直接地看出 procfs 归谁？
+看起来成功了。不过，这两个进程真的变成 1 号和 2 号了吗？我们另开一个终端，到宿主机上按名字找一下同一个 notes：
 
-1. ps -eo pid,ppid,args（记录进程选择参数）
-2. stat -f /proc（看挂载的文件系统类型）
-3. readlink /proc/{1,self}/ns/pid
+```console
+$ pgrep -x notes
+3369572
+$ grep -E '^(Name|Pid|NSpid)' /proc/3369572/status
+Name:	notes
+Pid:	3369572
+NSpid:	3369572	2
+```
+
+在宿主机看来，它的编号是 3369572，和其他进程排在一起，没有任何特殊之处。最后一行 `NSpid` 我们在认识容器时见过，它把两个编号并排写出来：从外面数是 3369572，从里面数是 2。当时我们只是看到有两个数，这一课要弄清楚它们存在哪里、由谁发出。
+
+这很像一个人在集团里有一个工号，在分公司里又有一个工号。人只有一个，工号取决于你翻的是哪一本花名册。
+
+## 一个进程，两个编号，存在哪里
+
+回到内核里，看看这两本花名册是怎么记的。进程的登记表里存的不是一个整数，它指向下面这个 `struct pid`。这是 Linux 5.14 的定义，我只保留了和这一课有关的字段。不熟悉 C 语言也没关系，把 `struct` 当成一条记录就行：
+
+```c
+struct upid {
+	int nr;                      /* 编号 */
+	struct pid_namespace *ns;    /* 这个编号属于哪个空间 */
+};
+
+struct pid {
+	unsigned int level;          /* 位于第几层 */
+	/* …… */
+	struct upid numbers[1];      /* 每一层各记一个编号 */
+};
+```
+
+可以看到，内核里没有「一个进程一个数字」这种东西。编号永远和它所属的空间成对出现，也就是 `upid`；而一个进程有一组这样的 `upid`，从最外层开始，每一层一个。
+
+`numbers[1]` 看上去只能放一个元素，这是 C 语言里常见的写法，创建时会按实际层数多分配一些空间。
+
+再看创建进程时的 `alloc_pid()`，编号是这样发出去的：
+
+```c
+tmp = ns;
+pid->level = ns->level;
+
+for (i = ns->level; i >= 0; i--) {
+	/* 在 tmp 这一层里，取一个没用过的编号 nr */
+	pid->numbers[i].nr = nr;
+	pid->numbers[i].ns = tmp;
+	tmp = tmp->parent;
+}
+```
+
+循环从最里面的一层开始，发一个编号，走到父空间，再发一个，直到最外层。拿刚才的 notes 来说，它出生在第 1 层，先在这一层领到编号 2，再回到第 0 层，也就是宿主机，领到 3369572，正好是 `NSpid` 那一行的两个数。
+
+所以 PID Namespace 是一棵树，进程出生在哪一层，就会在这一层和它所有的祖先层里各登记一次。
+
+这个循环直接决定了它的可见性。外层的花名册上有里层的每一个进程，所以宿主机能看见容器里的一切；里层的花名册上没有外层的进程，所以容器看不见宿主机，也看不见隔壁的容器。我们在宿主机上放一个 `sleep`，它的编号是 3369548，然后在里面试着停掉它：
+
+```console
+# kill 3369548
+bash: kill: (3369548) - No such process
+```
+
+宿主机上的 `sleep` 仍然活得好好的。
+
+内核没有说「不允许」，它说的是「没有这个进程」。因为 `kill` 会先在当前空间的花名册里查编号，查不到，事情就结束了，根本走不到检查权限那一步。
+
+而 `getpid()` 返回 1，也只是因为它回答的是「在你自己所在的空间里，你排第几」。
+
+<strong>所以，PID Namespace 没有改变进程本身，它改变的是编号和进程之间的对应关系，以及从哪一层去查。</strong> 容器里的 1 号进程，在宿主机上始终是一个普普通通的进程，照样占宿主机的 CPU 和内存，照样能被宿主机管理员 `kill`。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/pid-proc)
+
+## 第一个意外：ps 把宿主机的进程全列出来了
+
+编号变了，也看不见外面了，我们在里面运行 `ps` 确认一下：
+
+```console
+# ps -e | head -4
+    PID TTY          TIME CMD
+      1 ?        00:08:54 systemd
+      2 ?        00:00:01 kthreadd
+      3 ?        00:00:00 pool_workqueue_
+# ps -e | wc -l
+933
+```
+
+九百多个进程，全是宿主机的。1 号是 `systemd`，可是一分钟前 bash 还说自己才是 1 号。隔离没有生效吗？
+
+先别急着下结论，我们看看 `ps` 的消息是从哪儿来的。第一课提到过，`/proc` 是内核提供的一个特殊目录，每个进程在里面有一个以编号命名的子目录。`ps` 没有什么特权，它就是打开 `/proc`，把数字目录一个个读出来，排版以后打印给你。
+
+所以要问的是：这个 `/proc`，是按哪一本花名册生成的？
+
+先猜一下：在新的 PID 空间里，用一段程序同时打印 getpid() 和 /proc/self 指向的编号。你猜会看到什么？（/proc/self 是一个链接，指向「正在读它的那个进程」的目录。）
+
+1. 两个一样，都是新空间里的小编号
+2. getpid() 是小编号，/proc/self 指向一个很大的宿主编号
+3. 两个一样，都是很大的宿主编号
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 3 项。
+答案：第 2 项。
 
-在继承来的 procfs 里，/proc/1 指向外层的 init，self 却是新空间里的进程。读这两个 PID Namespace 句柄一比，空间是不是同一个就清楚了。
-
-ps 的参数解释的是怎么筛，stat -f 告诉你这是 proc 文件系统，两样都说不出 procfs 按哪个空间编号。两次读要在同一个观察进程、同一时刻做，权限拒绝或进程退出要照实处理。
+getpid() 问的是进程自己所在的空间，/proc 却是进来之前就挂好的，它仍然按宿主机的花名册给每个进程起目录名。同一个进程，问法不同，答案就不同。
 
 </details>
 
-## 独立复现与预检
-
-先在项目根目录用 Python 3 回放公开证据。要真比 PID 和 procfs，找一台有权使用、可以丢的 Linux，先读 labs/linux/README.md 和固定脚本。脚本要求已经是 root，有 cgroup v2 的 cpu、memory、pids 控制器和所需依赖，以及本地可信编译的 lab-init。--internal 靠父脚本调用，别直接跑。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-python3 - <<'PY'
-import json
-from pathlib import Path
-p=json.loads(Path("labs/linux/measurements.json").read_text())["topics"]["pid-procfs"]["observations"]
-for name,x in p.items():
- print(name, "pid",x["pid"],"procSelfEqualsGetpid",x["procSelfEqualsGetpid"],"proc1SamePidNamespace",x["proc1SamePidNamespace"])
-PY
-python3 labs/linux/linux-lab.py
+```console
+# cat pidview.py
+import os
+print("getpid() =", os.getpid(), " /proc/self ->", os.readlink("/proc/self"))
+# python3 pidview.py
+getpid() = 11  /proc/self -> 3369625
 ```
 
-预期与验证：回放里两组 PID 都是 1，两个视角判据从 false 变成 true。默认脚本只打印计划。在独立 Linux 上跑全包的方法见实验说明，资源上限 1 核、256 MiB、64 tasks、180 秒。包里没有做 ENOMEM 或信号实验。
+同一个进程，同一时刻，两个答案。`getpid()` 是对的，`/proc` 也没有出错，它们只是翻了不同的花名册。
 
+原因在 `/proc` 被挂载的那一刻。`/proc` 是一种文件系统，叫 procfs，使用前要先挂载到目录树上。挂载时，内核会执行 `fs/proc/root.c` 里的 `ctx->pid_ns = get_pid_ns(task_active_pid_ns(current))`，也就是把「当时动手挂载的那个进程所在的 PID 空间」记下来，从此这份 `/proc` 就一直按那个空间来展示。宿主机上的 `/proc` 是开机时挂的，记的自然是最外层。
 
-## 清理
+我们的 bash 进了新的 PID 空间，但目录树还是原来那一棵，`/proc` 也还是原来那一份。要让 `ps` 说出正确的结果，就得在里面重新挂一次：
 
-证据回放不写东西。真跑时，固定脚本回收本次建的进程、cgroup 和目录。挂载卸不掉、或者组里还有进程，就停下不删，留着失败记录。别去动宿主的 /proc，也别放大权限重试。
+```console
+# mount -t proc proc /proc
+# ps -eo pid,ppid,cmd
+    PID    PPID CMD
+      1       0 bash
+      2       1 ./notes
+     13       1 ps -eo pid,ppid,cmd
+# python3 pidview.py
+getpid() = 14  /proc/self -> 14
+```
+
+现在干净了，只剩三个进程，两个答案也对上了。`ps` 排到 13 号，是因为前面敲过的几条命令各自用掉了一个编号。
+
+1 号是 bash，它的父进程编号写着 0。0 不是一个真实的进程，它表示「我的父亲在外面，这一层的花名册上查不到」。
+
+这里就要说到开头那两个参数。重新挂载 `/proc` 是在修改目录树，如果目录树还和宿主机共用，这一下会把宿主机的 `/proc` 也盖住，外面所有依赖它的工具都会出错。所以我们用 `--mount` 让 bash 先拿到一份自己的挂载表，再用 `--propagation private` 保证这里的改动不会传出去。挂载这件事本身有不少讲究，后面会专门用一课来讲。
+
+这个组合太常用了，`unshare` 干脆提供了一个参数 `--mount-proc`，把上面几步一次做完。
+
+<strong>这一节的结论值得记下来：Namespace 改的是内核怎样回答问题，而工具看到什么，还取决于它去哪里问。</strong> 以后你在容器里看到某个数字不对劲，先想想这个工具是从哪里读来的。
+
+## 第二个意外：1 号一走，所有人都得走
+
+现在把里面的 1 号进程结束掉。在宿主机上，notes 的父亲就是那个 bash，我们先查到它的编号，再用 9 号信号强制杀死它。`pgrep -c` 数的是叫 notes 的进程还有几个：
+
+```console
+$ ps -o pid,ppid,cmd -p 3369572
+    PID    PPID CMD
+3369572 3369551 ./notes
+$ pgrep -cx notes
+1
+$ kill -9 3369551
+$ pgrep -cx notes
+0
+```
+
+我们只杀了 bash，notes 却跟着没了。
+
+普通进程死了父亲，会过继给 1 号，这一点第一课讲过。但在一个 PID 空间里，1 号自己死了，就没有人能接手了。内核在 `kernel/pid_namespace.c` 的 `zap_pid_ns_processes()` 里的处理很干脆：先禁止这个空间再产生新进程，然后给剩下的每一个进程发送 SIGKILL，等它们全部退出。
+
+所以，一个 PID 空间的寿命，就等于它的 1 号进程的寿命。
+
+很多人刚开始用 Docker 时都遇到过一种情况：容器启动后立刻退出，状态是 Exited。多半是因为启动脚本把真正的服务放到了后台，自己执行完就结束了。脚本是 1 号，它一走，后台的服务就被内核一起清理掉了。<strong>容器有没有在运行，看的始终是 1 号进程还在不在。</strong>
+
+## 第三个意外：Cannot allocate memory
+
+最后来还 `--fork` 的账。去掉它再试一次，这次让 bash 依次运行两条命令。注意脚本里写的是 `/bin/echo`，它是一个独立的程序，运行它需要 fork；bash 自带的 `echo` 不需要，试不出这个现象：
+
+```console
+$ cat nofork.sh
+echo "bash=$$"
+/bin/echo first
+/bin/echo second
+$ sudo unshare --pid bash nofork.sh
+bash=3369730
+first
+nofork.sh: fork: Cannot allocate memory
+```
+
+这台机器有 256 GB 内存，大半都还能用，它却说无法分配内存。
+
+先看第一行，bash 的编号是 3369730，没有变成 1。原来 `unshare` 要求新的 PID 空间时，内核并不会给当前进程改编号。一个进程的编号在它的一生中不能变，否则所有记着旧编号的程序都会找错人。内核只是记下一条约定：从现在起，你的孩子出生在新空间里。这条约定就记在上一课讲过的 `nsproxy` 里，字段叫 `pid_ns_for_children`，名字已经把意思说完了。
+
+于是接下来发生的事就很清楚了。
+
+第一个孩子是 `/bin/echo first`，它出生在新空间，成了那里的 1 号。它打印完一行字就退出了，而 1 号一走，正如刚才所说，这个空间就被永久关闭。轮到 `/bin/echo second` 时，bash 想在一个已经关闭的空间里再生一个孩子，内核拒绝了，以后每一次也都会拒绝。
+
+至于为什么说的是「内存不足」，内核开发者在 `alloc_pid()` 的注释里自己承认了：
+
+> ENOMEM is not the most obvious choice …… But ENOMEM is what we have exposed to userspace for a long time and it is documented behavior for pid namespaces.
+>
+> 大意是：ENOMEM 不是最直观的选择，但它已经这样暴露给用户程序很久了，也写进了文档，不能再改。
+
+所以 `--fork` 的作用就是让 `unshare` 先生一个孩子，由这个孩子稳稳当当地坐在 1 号的位置上，再去 exec 你要的程序。把整个过程用 strace 记录下来，正好是第一课那个「空档」的样子：
+
+```console
+$ strace -f -e trace=unshare,clone,mount,execve unshare --pid --fork --mount-proc bash -c ':'
+...
+3369726 unshare(CLONE_NEWNS|CLONE_NEWPID) = 0
+3369726 clone(child_stack=NULL, flags=...|SIGCHLD, ...) = 3369727
+3369727 mount("none", "/", NULL, MS_REC|MS_PRIVATE, NULL) = 0
+3369727 mount("none", "/proc", NULL, MS_REC|MS_PRIVATE, NULL) = 0
+3369727 mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) = 0
+...
+3369727 execve("/usr/bin/bash", ["bash", "-c", ":"], ...) = 0
+```
+
+3369726 申请了新的空间，`CLONE_NEWPID` 是 PID Namespace，`CLONE_NEWNS` 就是上一课那个名字起得太早的 Mount Namespace。随后它生下 3369727。
+
+3369727 趁着还没有变身，先把整棵目录树的挂载改成私有，又对 `/proc` 单独确认了一遍，再挂上自己的 `/proc`，最后才变成 bash。真正的容器运行时在这个空档里做的事更多，但骨架就是这几行。
+
+## 它管不到的地方
+
+到这里，notes 已经住进了一个只有自己人的小世界。不过我们再问几个问题。`notes.txt` 是刚才在宿主机上用 curl 写进去的，`nproc` 打印能用的 CPU 个数：
+
+```console
+# cat notes.txt
+buy milk
+# nproc
+64
+# grep MemTotal /proc/meminfo
+MemTotal:       263203904 kB
+```
+
+宿主机上的文件照样读得到，64 个 CPU 和 256 GB 内存也一样不少。
+
+你可能会奇怪，`/proc` 不是已经重新挂过了吗，为什么 `/proc/meminfo` 说的还是整台机器？因为 `/proc` 里只有那些以编号命名的目录归 PID Namespace 管，`meminfo`、`cpuinfo` 这类文件描述的是机器本身，挂多少次都一样。容器里的 `free` 显示宿主机的内存总量，原因就在这里，讲到内存上限时我们还会再遇到它。
+
+PID Namespace 只管进程编号，文件归 Mount Namespace 管，网络归 Network Namespace 管，而 CPU 和内存的用量，任何一个 Namespace 都不管。
+
+尤其要注意最后这一点。看不见别人，不代表抢不到别人的资源。一个关在 PID Namespace 里的程序如果拼命申请内存，整台机器都会受影响。要限制用量，得靠另一套机制 Cgroups，我们过几课就会讲到它。
+
+## 总结
+
+PID Namespace 的本质，是让同一个进程在不同层次里各有一个编号，查询时翻哪一层的花名册，就看到哪一层的世界。
+
+三个意外各对应一条规则。`ps` 看到的是挂载 `/proc` 时所在的空间，所以换了编号还要重挂 `/proc`；1 号进程的寿命就是整个空间的寿命；`unshare` 只影响之后出生的孩子，所以需要 `--fork`。
+
+这也让 1 号进程的处境变得很微妙。notes 本来只是个记事服务，一旦成了容器里的 1 号，就要替别的进程收尾，还会遇到一件怪事：有人礼貌地请它退出，它却可能毫无反应。下一课，我们就来看信号，以及 1 号进程的特殊待遇。
+
+## 换个地方想一想
+
+你进到一个容器里敲 ps，看到了宿主机上的全部进程。敲 echo $$，得到的却是 1。最可能漏了哪一步？
+
+1. 创建容器时没有要求新的 PID Namespace
+2. 进了新的 PID Namespace，却没有重新挂载 /proc
+3. 容器里的 ps 版本太旧，不认识 PID Namespace
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+echo $$ 问的是进程自己所在的空间，答案是 1，说明新的 PID Namespace 已经生效。ps 读的是 /proc，它按挂载那一刻的空间展示，还是宿主机那一份，就会列出所有进程。没有新空间的话，编号不会是 1；ps 只是照着 /proc 念，和版本无关。
+
+</details>
 
 ## 关联实测
 
@@ -323,33 +301,14 @@ python3 labs/linux/linux-lab.py
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+命令输出采自 2026-12-25 的实验机（RHEL 9.6，内核 5.14.0-570.25.1.el9\_6.x86\_64），长输出有删节，删去的部分写作 ...；内核源码引自 v5.14
 
-现场实测：两组 PID/procfs 及清理读数采自 2026-12-15，完整版本见实测环境。版本字段来自公开测量的 kernel、versions.unshare，编号来自 topics.pid-procfs.observations.inherited.pid，分别对应外层探针与子进程采样。
+- [pid\_namespaces(7) 手册](<https://man7.org/linux/man-pages/man7/pid_namespaces.7.html>)：嵌套编号、1 号进程退出的后果、/proc 与 PID Namespace 的关系
+- [unshare(1) 手册](<https://man7.org/linux/man-pages/man1/unshare.1.html>)：--pid、--fork、--mount 和 --propagation 的含义
+- [Linux v5.14 kernel/pid.c](<https://github.com/torvalds/linux/blob/v5.14/kernel/pid.c>)：alloc\_pid 逐层分配编号的循环
+- [Linux v5.14 fs/proc/root.c](<https://github.com/torvalds/linux/blob/v5.14/fs/proc/root.c>)：挂载 /proc 时记下当时的 PID 空间
 
-fork/ENOMEM、syscall 顺序及 bash/ps 对照来自 2026-12-14 实录，实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。公开文本保留数值，进程与路径使用中性名称，宿主 PID 和 Namespace inode 以相等关系呈现。命令变量由 linux-lab.py 提供。
-
-内容修订：1。
-
-事实日期：2026-12-15
-
-适用环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3
-
-- [PID Namespace 手册](<https://man7.org/linux/man-pages/man7/pid_namespaces.7.html>)
-- [Linux v5.14 copy\_pid\_ns](<https://github.com/torvalds/linux/blob/v5.14/kernel/pid_namespace.c#L141>)
-- [Linux v5.14 alloc\_pid](<https://github.com/torvalds/linux/blob/v5.14/kernel/pid.c#L159>)
-- [unshare 工具手册](<https://man7.org/linux/man-pages/man1/unshare.1.html>)
-
-</details>
-
-## 关联课程与演练
-
-- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
-- [TERM 发出去了，进程怎么还在？](signals.md)
-- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
-
-上一篇：[容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md) · 下一篇：[TERM 发出去了，进程怎么还在？](signals.md)
+上一篇：[Namespace：同一个问题，内核为什么给出不同的答案](ns-handles.md) · 下一篇：[1 号进程与信号：为什么停一个容器总要等十秒](signals.md)
 
 ---
 

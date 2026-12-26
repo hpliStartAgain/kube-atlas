@@ -4,15 +4,16 @@
 
 ## 编辑入口与内容契约
 
-课程与值班演练以 `content/<group>/<id>.json`（`kernel`、`runtime`、`cluster`、`incidents`）为唯一编辑来源，实测说明与脚本位于 `labs/linux/` 与 `labs/kubernetes/`。修改时保持稳定 `id`、`revision` 与 `order`，不要手工编辑生成目录 `web/data/`、`web/downloads/` 或 `docs/curriculum/`。
+课文以 `content/course/<id>.md` 为唯一编辑来源，顺序与分部在 `content/course/syllabus.json`；值班演练以 `content/incidents/<id>.json` 为唯一编辑来源。`content/revision-1/` 是旧课数据，只在新稿到位后用脚本精简，不再改写。实测说明与脚本位于 `labs/linux/` 与 `labs/kubernetes/`。修改时保持稳定 `id`、`revision` 与 `order`，不要手工编辑生成目录 `web/data/`、`web/downloads/` 或 `docs/curriculum/`。
 
-改动 `content/` 或 `labs/` 的公开输入后，通过构建脚本统一重新生成网页数据、74 页 Markdown 课程书、覆盖表与两个实验 ZIP，确保同一版本产物一致。详细规则直接以既有规范为准：
+改动 `content/` 或 `labs/` 的公开输入后，通过构建脚本统一重新生成网页数据、Markdown 课程书、覆盖表与两个实验 ZIP，确保同一版本产物一致。详细规则直接以既有规范为准：
 
-- 课程结构、`probes[].afterCommand`、`probeCommand`、命令归一与跨阶段冲突校验、教学修复参数：见 [内容与数据契约 · 课程与演练要求](docs/standards/content-contract.md#课程与演练要求)。
+- 课文写法、大纲、值班关联与修订规则：见 [内容与数据契约 · 课文格式](docs/standards/content-contract.md#课文格式)。
+- 演练结构、`probes[].afterCommand`、`probeCommand`、命令归一与跨阶段冲突校验、教学修复参数：见 [内容与数据契约 · 演练要求](docs/standards/content-contract.md#演练要求)。
 - 稳定检查 ID、档案格式版本与课程 `revision` 的区分、完成判定、合并/替换语义、主题外观键与学习档案的隔离：见 [内容与数据契约 · 存档与输入](docs/standards/content-contract.md#存档与输入)。
 - 写作风格、事实边界与外部引用要求：见 [写作与来源](docs/standards/writing-and-sources.md)。
 
-新增原理课须含问题、操作、观察、解释、反例、课后题、版本与公开依据；新增排障演练须保留误判、无效修复与修复后复查。若修复后对象名称或采样窗口变化，仅对确有差异的检查项填写 `afterCommand`，不新增冗余字段，保持既有检查 ID 与旧档语义；新事件收工采用四项条件。
+新增课文须能单独读懂，含机制图、至少一处预测、课后题、实测环境与公开来源；新增排障演练须保留误判、无效修复与修复后复查。若修复后对象名称或采样窗口变化，仅对确有差异的检查项填写 `afterCommand`，不新增冗余字段，保持既有检查 ID 与旧档语义；新事件收工采用四项条件。
 
 ## 本地构建、预览与测试
 
@@ -59,12 +60,15 @@ python3 -B scripts/integrate.py --skip-build --regress --artifacts "$OUT"
 python3 -B scripts/integrate.py --font-source "$FONT_SOURCE" --artifacts "$OUT" --regress
 ```
 
-`integrate.py` 重建数据、课程书、实验包、v=4 模块映射和字体，运行常规检查、全部 Node 入口及 `tests/ui_*.py`。各浏览器测试启动自己的回环静态服务，结束后关闭。报告与截图保存在产物目录中。浏览器使用 Python Playwright 与已安装的 Chromium，默认使用 Playwright Chromium，`CHROME` 可指定浏览器可执行文件。
+`integrate.py` 重建数据、课程书、实验包、v=5 模块映射和字体，运行常规检查、全部 Node 入口及 `tests/ui_*.py`。各浏览器测试启动自己的回环静态服务，结束后关闭。报告与截图保存在产物目录中。浏览器使用 Python Playwright 与已安装的 Chromium，默认使用 Playwright Chromium，`CHROME` 可指定浏览器可执行文件。
 
 | 检查范围 | 入口 |
 | --- | --- |
 | 生成物、构建器、Node 单测、档案状态 | `python3 -B scripts/check.py` |
 | 核心浏览器与多行命令 | `python3 -B scripts/check.py --browser --artifacts "$OUT"` |
+| 课程页、课文页、继续阅读与旧版记录 | `tests/ui_course.py` |
+| 机制图的计算、课与图的对应、压缩后大小 | `tests/figures-node.test.mjs` |
+| 机制图逐个点遍后的画面与动画 | `tests/ui_figures.py` |
 | 全部课程与阅读到达 | `tests/ui_lessons_integration.py`、`tests/ui_lesson_arrival.py` |
 | 全部案例、四项收工条件与旧档 | `tests/ui_cases_integration.py`、`tests/ui_case_resolution.py`、`tests/ui_case_archive.py` |
 | 键盘、双外观、子路径与窄屏 | `tests/ui_night_chart.py`、`tests/ui_review_fixes.py` |
@@ -76,7 +80,7 @@ python3 -B scripts/integrate.py --font-source "$FONT_SOURCE" --artifacts "$OUT" 
 
 ## 静态模块与缓存
 
-站内 HTML、CSS、图标、入口脚本和 importmap 统一使用 `?v=4`。新增 ES 模块后运行 `python3 -B scripts/update_cache_map.py`，并通过 `--check` 核对。完整重建入口也会更新映射。准备发布时核对资源缓存、MIME、根路径、子路径和旧档续练，按[维护与恢复](HANDOFF.md)保存恢复点。
+站内 HTML、CSS、图标、入口脚本和 importmap 统一使用 `?v=5`。新增 ES 模块后运行 `python3 -B scripts/update_cache_map.py`，并通过 `--check` 核对。完整重建入口也会更新映射。准备发布时核对资源缓存、MIME、根路径、子路径和旧档续练，按[维护与恢复](HANDOFF.md)保存恢复点。
 
 ## 公开边界与质量核对
 

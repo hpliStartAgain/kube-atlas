@@ -1,451 +1,401 @@
+# 页缓存：不算占用的占用
+
 <a id="50-mib-上限为什么能写完-80-mib"></a>
-
-# 内存只给 50 MiB，怎么写完了 80 MiB 的文件？
-
-文件累计写了多长、此刻有多少页留在内存、working set 估出来多少，三样分开读。再用一个 ext4 小样本，看 fsync、unlink 和进程退出各一步之后记账怎么变。
-
-## 本课问题
-
-写的文件比内存上限还大，进程却正常退出了。是页缓存没算进内存，还是另有原因？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/page-cache) · 约 30 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1先确认文件字节数与上限"></a>
+<a id="步骤-2在写入完成后读页类型"></a>
+<a id="步骤-3算一次-working-set-估计"></a>
+<a id="步骤-4检查回收压力计数的反例"></a>
+<a id="步骤-5用映射释放状态固定文件基线"></a>
+<a id="步骤-6写入并-fsync-后检查-file"></a>
+<a id="步骤-7删除独占文件观察文件页下降"></a>
+<a id="步骤-8任务归零后检查残余内核记账"></a>
+<a id="步骤-9换一个不可直接类比的存储条件"></a>
+<a id="页缓存的寿命短于累计文件长度"></a>
+<a id="working-set-不是可回收性的精确证明"></a>
 
-## 步骤 1：先把两个数换成同一个单位
+第二部分 容器的本质
 
-弄清 50 MiB 和 80 MiB 各指什么，别把文件累计长度当成同一时刻占着的内存。
+上限 50 MB 的组，顺顺当当写完了一个 80 MB 的文件，没有报错，没有谁被杀。这一课弄清楚写出去的文件先去了哪里，为什么有的内存说丢就丢，以及监控上那个贴着上限的数字该怎么读。
 
-### 先预测
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/page-cache) · 约 23 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-50 MiB 的组，禁用 swap，匿名内存占得不多，顺序写完了 80 MiB 的普通磁盘文件，后端回写正常。哪种机制能解释它顺利写完？
+上一课，`eat` 在 50 MB 的上限里写到 40 多 MB 就被杀了。而真实世界里，许多容器的内存用量常年贴着上限，却活得好好的。
 
-1. 超出上限的那部分文件页不再记账
-2. 旧文件页回写后可回收，新文件页照常记账
-3. 文件页虽然记账，但不受这个上限约束
+它们用掉的，一定是另一种内存。我们来做一个和 `eat` 很像的实验，也是在 50 MB 的组里写 80 MB，只是这一次写的是文件。
 
-### 操作
+## 往 50 MB 里写 80 MB
 
-```bash
-# 历史组 52428800 字节，文件写入 bs=1M count=80
-python3 -c "print(52428800/2**20, 83886080/2**20)"
+这一课的实验会反复读写磁盘、清空缓存，会影响整台机器，所以我换到了一台临时的小虚拟机里做，内存 300 MB，用完就扔，内核和前几课用的一样。
+
+`dd` 是一个搬运数据的命令，`if` 是从哪里读，`of` 是写到哪里。`/dev/zero` 是一个取之不尽的零，这里用它当原料，写出一个 80 MB 的文件：
+
+```console
+$ mkdir /sys/fs/cgroup/a; echo 50M > /sys/fs/cgroup/a/memory.max
+$ ./run-in.sh a dd if=/dev/zero of=/data/big bs=1M count=80
+80+0 records in
+80+0 records out
+83886080 bytes (80.0MB) copied, 0.198190 seconds, 403.7MB/s
+$ cat /sys/fs/cgroup/a/memory.current
+51322880
+$ cat /sys/fs/cgroup/a/memory.events
+low 0
+high 0
+max 145
+oom 0
+oom_kill 0
+oom_group_kill 0
+$ ls -l --color=never /data/big
+-rw-r--r--    1 root     root      83886080 Dec 25 17:59 /data/big
 ```
 
-<details>
-<summary>看输出与解释</summary>
+80 MB 一个字节不少地写完了，只用了 0.2 秒。
+
+再看账本，`memory.current` 有 51322880 字节，离上限只差 1 MB 左右。`max 145` 说明它撞线撞了 145 次，比 `eat` 多得多，可 `oom` 是 0，一次都没有走到绝路。
+
+这里有两件事要解释。第一，`dd` 自己手里只有一个 1 MB 的缓冲区，这 50 MB 是谁用掉的？第二，撞了这么多次线，为什么每一次都能化险为夷？
+
+## 内存里的那一份
+
+看看账本的明细：
+
+```console
+$ grep -E '^(anon|file|file_dirty|file_writeback|inactive_file|active_file|pgscan|pgsteal|slab) ' /sys/fs/cgroup/a/memory.stat
+anon 0
+file 45875200
+file_dirty 4915200
+file_writeback 0
+inactive_file 45875200
+active_file 0
+slab 5214616
+pgscan 9280
+pgsteal 9280
+```
+
+`dd` 已经退出，匿名页是 0。占大头的是 `file`，45875200 字节，将近 44 MB。上一课请你记住的就是它。它和 `memory.current` 之间还差 5 MB 多，大部分在 `slab` 那一行，内核管理这些文件时要存很多小对象，也记在这个组的账上。
+
+`file` 是页缓存，page cache。第一部分讲文件的时候说过，程序不直接碰磁盘，它用 `read` 和 `write` 请内核代劳。内核在中间留了一手：凡是经手的文件内容，都在内存里存一份。
+
+读的时候，先看内存里有没有，有就直接给，不必再去磁盘。写的时候更进一步，把数据放进内存就告诉程序「写好了」，真正写到磁盘是稍后的事。写文件的代码在 `mm/filemap.c` 里，每一页都要走一遍这几步：
+
+```c
+status = a_ops->write_begin(file, mapping, pos, bytes, flags,
+				&page, &fsdata);
+/* …… */
+copied = copy_page_from_iter_atomic(page, offset, bytes, i);
+/* …… */
+status = a_ops->write_end(file, mapping, pos, bytes, copied,
+				page, fsdata);
+/* …… */
+balance_dirty_pages_ratelimited(mapping);
+```
+
+`write_begin` 找到这段内容对应的内存页，没有就新分配一页，记账就发生在这里。中间一步把程序的数据抄进去。`write_end` 把这一页标记成「改过了」。最后一行检查一下改过的是不是攒得太多，太多就让写的人慢一点。
+
+整个过程没有一步在等磁盘。0.2 秒写完 80 MB，快就快在这里。
+
+这么做是因为磁盘比内存慢几百上千倍，而程序又总爱反复读写同一些文件。所以内核的想法一向是，空着的内存就是浪费，不如都拿来放文件内容。
+
+读文件还有一个额外的优惠。内核发现你在从头往后顺着读，就会提前把后面的内容也读进来，等你真的要的时候已经在内存里了，这叫预读。
+
+用 `free` 可以从整台机器的角度看到这件事。下面新建一个 `b` 组，用它读一个 20 MB 的文件，之前和之后各看一次：
+
+```console
+$ mkdir /sys/fs/cgroup/b; echo 50M > /sys/fs/cgroup/b/memory.max
+$ free -m
+              total        used        free      shared  buff/cache   available
+Mem:            244          26         146          13          72         197
+Swap:             0           0           0
+$ ./run-in.sh b dd if=/data/f20 of=/dev/null bs=1M 2>/dev/null
+$ free -m
+              total        used        free      shared  buff/cache   available
+Mem:            244          25         126          13          92         197
+Swap:             0           0           0
+```
+
+`buff/cache` 从 72 涨到 92，`free` 从 146 降到 126，差的都是那 20 MB。而最后一栏 `available` 一点没动，它的意思是「如果现在有程序要内存，大概能给出多少」，页缓存里能让出来的部分也算在内。
+
+很多人第一次看到 `free` 一栏只剩一点点，以为内存快用光了，其实该看的是 `available`。
+
+想绕开这一层也可以，数据库就常常这么做，因为它自己有一套更懂业务的缓存。打开文件时带上 `O_DIRECT` 标志，数据就在程序和磁盘之间直接传，这叫直接 I/O。`dd` 也支持：
+
+```console
+$ mkdir /sys/fs/cgroup/d; echo 50M > /sys/fs/cgroup/d/memory.max; ./run-in.sh d dd if=/dev/zero of=/data/dio bs=1M count=80 oflag=direct
+80+0 records in
+80+0 records out
+83886080 bytes (80.0MB) copied, 0.054036 seconds, 1.4GB/s
+$ grep -E '^(anon|file) ' /sys/fs/cgroup/d/memory.stat; cat /sys/fs/cgroup/d/memory.events
+anon 0
+file 45056
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+```
+
+同样 80 MB，页缓存里只有 44 KB，一次线都没撞过。这台虚拟机的磁盘其实是宿主机上的一个文件，所以速度看着比刚才还快，这个数字不必当真，看的是账。
+
+## 写进内存，还没写进磁盘
+
+程序听到「写好了」的时候，数据还只在内存里。如果这时突然断电，会怎样？
+
+会丢。这种改过了、但还没有抄回磁盘的页，叫脏页。`file_dirty` 记的就是它们。
+
+刚才那次写得太多，中途内核已经在陆续往磁盘抄了，看不清楚。我们换一个组，只写 4 MB：
+
+```console
+$ mkdir /sys/fs/cgroup/e; echo 50M > /sys/fs/cgroup/e/memory.max
+$ ./run-in.sh e dd if=/dev/zero of=/data/small bs=1M count=4
+4+0 records in
+4+0 records out
+4194304 bytes (4.0MB) copied, 0.009824 seconds, 407.2MB/s
+$ grep -E '^(file|file_dirty|file_writeback) ' /sys/fs/cgroup/e/memory.stat
+file 4194304
+file_dirty 4194304
+file_writeback 0
+$ sync
+$ grep -E '^(file|file_dirty|file_writeback) ' /sys/fs/cgroup/e/memory.stat
+file 4194304
+file_dirty 0
+file_writeback 0
+```
+
+`dd` 结束时，4194304 字节全是脏的，磁盘上一个字节都还没有。`sync` 命令要求内核把所有脏页立刻抄到磁盘，抄完以后，`file_dirty` 变成了 0。`file_writeback` 是正在抄、还没抄完的页，我们看的时候要么没开始，要么已经结束，所以一直是 0。
+
+请注意 `file` 没有变，还是 4194304。内容抄到了磁盘，内存里的那一份仍然留着，只是从「脏」变成了「干净」。干净的意思是，它和磁盘上的一模一样，随时可以丢。
+
+平时没有人会去敲 `sync`，内核有自己的节奏。这台机器上的默认设置是，后台线程每 5 秒醒来看一次，脏了超过 30 秒的就抄回去；脏页的总量太多时，也会提前动手。这个过程叫回写，writeback。
+
+对一般的文件，丢掉最后几十秒没什么要紧。可是数据库说了「提交成功」，就不能再反悔。这样的程序会在写完之后再调用一个系统调用 `fsync`，它要等到这个文件的数据真的落在磁盘上才返回。
+
+```console
+$ ./run-in.sh e dd if=/dev/zero of=/data/small2 bs=1M count=4 conv=fsync
+4+0 records in
+4+0 records out
+4194304 bytes (4.0MB) copied, 0.013124 seconds, 304.8MB/s
+$ grep -E '^(file|file_dirty|file_writeback) ' /sys/fs/cgroup/e/memory.stat
+file 8388608
+file_dirty 0
+file_writeback 0
+```
+
+加上 `conv=fsync`，`dd` 结束的那一刻就没有脏页了。代价是慢，它得等磁盘。
+
+回写还会带来一种让人摸不着头脑的慢。写内存很快，抄磁盘很慢，如果一个程序写得比磁盘抄得还快，脏页就会越攒越多。攒到一定的量，内核会让写的那个程序停一停，等一等磁盘，刚才源码里的最后一行就是在做这件事。
+
+于是你会看到，程序写日志写了半个小时都飞快，某一刻突然每次 `write` 都要等上几十毫秒。它的代码没有变，只是前面欠的账到了该还的时候。
+
+我们的 notes 没有调用 `fsync`。所以，如果你刚记下一条笔记，机器就断电了，这条笔记很可能找不回来。而如果只是 notes 自己崩溃，笔记不会丢，因为页缓存归内核保管，和进程的生死无关。这两种情形常常被混为一谈。
+
+## 能丢的，和不能丢的
+
+现在可以回答第二个问题了：撞了 145 次线，为什么都没事？
+
+因为每一次撞线，内核去回收的时候都有东西可丢。前面写进去的内容早就抄到了磁盘，那些页是干净的，直接扔掉就行，将来谁要读，再从磁盘读回来。`pgscan` 是回收时检查了多少页，`pgsteal` 是成功收回多少页，两个都是 9280，看一页收一页，毫无阻力。
+
+9280 页乘以 4 KB，大约 36 MB，加上还留着的 44 MB，正好是那个 80 MB 的文件。它像流水一样经过这 50 MB，后面的进来，前面的出去。
+
+<strong>同样是占着内存，区别在于丢了以后还能不能找回来。文件页在磁盘上有原件，匿名页没有。</strong>
+
+那么如果这个文件没有原件呢？有一种文件系统就是这样，叫 tmpfs，它整个住在内存里，没有磁盘。很多系统的 `/tmp`、`/dev/shm` 就是它。我们把同一条命令的目的地换成 tmpfs 上的 `/tmp`：
+
+```console
+$ ./run-in.sh a dd if=/dev/zero of=/tmp/big bs=1M count=80; echo $?
+Killed
+137
+$ grep -E 'oom|max' /sys/fs/cgroup/a/memory.events
+max 355
+oom 1
+oom_kill 1
+oom_group_kill 0
+$ ls -l --color=never /tmp/big
+-rw-r--r--    1 root     root      50954240 Dec 25 17:59 /tmp/big
+$ rm /tmp/big
+```
+
+命令几乎一样，这一次被杀了。写到 50954240 字节，刚好撑满上限，内核无处可抄，也没有 swap，只能动手。
+
+更麻烦的是，`dd` 死了，文件还在。杀掉进程并不能让 tmpfs 里的文件消失，那 50 MB 仍然占着，直到有人把文件删掉。所以往 tmpfs 里写日志、写临时文件，是要当成用内存来算的。Kubernetes 里有一种卷可以选择放在内存里，用的就是 tmpfs，道理相同。
+
+再看一个反过来的场面。先让页缓存把这个组塞满，然后运行上一课的 `eat`，要 30 MiB：
+
+```console
+$ ./run-in.sh a dd if=/data/big of=/dev/null bs=1M 2>/dev/null; grep -E '^(anon|file) ' /sys/fs/cgroup/a/memory.stat
+anon 0
+file 50855936
+$ ./run-in.sh a ./eat 30
+asked for 30 MiB       VmSize: 1257844 kB  VmRSS: 1280 kB
+wrote   10 MiB     9 ms  VmSize: 1257844 kB  VmRSS: 11648 kB
+wrote   20 MiB    19 ms  VmSize: 1257844 kB  VmRSS: 21888 kB
+wrote   30 MiB    29 ms  VmSize: 1257844 kB  VmRSS: 32128 kB
+$ grep -E '^(anon|file) ' /sys/fs/cgroup/a/memory.stat; grep oom_kill /sys/fs/cgroup/a/memory.events
+anon 0
+file 19660800
+oom_kill 1
+```
+
+运行之前，页缓存已经占了 50855936 字节，几乎一点余额都没有。`eat` 却顺利拿到了 30 MiB，`oom_kill` 还是刚才那个 1，没有增加。
+
+腾出来的地方从哪来的，看 `file` 就知道，从 50 MB 缩到了 19 MB。`anon` 是 0，因为查看的时候 `eat` 已经退出，它的内存全部归还了，而被挤出去的文件内容不会自己回来。
+
+这就是贴着上限却安然无恙的原因。它们的内存里装的多半是页缓存，程序真要用的时候，内核会悄悄让出来。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/page-cache)
+
+## 谁先碰到，算在谁头上
+
+页缓存还有一个让人意外的地方：同一个文件，两个组都读，账算在谁身上？
+
+我先清空缓存，让刚才的 `b` 组读一个 20 MB 的文件，再让新建的 `c` 组读同一个。`/proc/diskstats` 里有一列记着从这块磁盘一共读了多少个扇区，每个扇区 512 字节，读之前和读之后各看一眼，就知道有没有真的去读磁盘：
+
+```console
+$ awk '$3=="vda"{print $6}' /proc/diskstats
+204840
+$ ./run-in.sh b dd if=/data/f20 of=/dev/null bs=1M 2>/dev/null
+$ awk '$3=="vda"{print $6}' /proc/diskstats
+245800
+$ ./run-in.sh c dd if=/data/f20 of=/dev/null bs=1M 2>/dev/null
+$ awk '$3=="vda"{print $6}' /proc/diskstats
+245800
+$ grep '^file ' /sys/fs/cgroup/b/memory.stat /sys/fs/cgroup/c/memory.stat
+/sys/fs/cgroup/b/memory.stat:file 20971520
+/sys/fs/cgroup/c/memory.stat:file 0
+```
+
+`b` 读的时候，扇区数增加了 40960，乘以 512 正好是 20 MiB，是实实在在从磁盘读来的。`c` 读的时候一个扇区都没有增加，它读到的是 `b` 留在内存里的那一份。
+
+可是账全在 `b` 头上，`c` 是 0。
+
+上一课说过，归属标签贴在每一页上，一页只能属于一个组，谁先碰到就算谁的。页缓存是全机器共用的，后来的人搭了便车，不用付钱。
+
+程序的可执行文件和依赖库也是文件，运行时同样要读进页缓存，再映射到进程的地址里。所以同一台机器上跑十个相同镜像的容器，程序代码在内存里只有一份。讲 OverlayFS 的那一课说过下层文件在磁盘上只存一份，到了内存里也是如此，省下来的是双份的好处。
+
+这也给日常观察带来一点麻烦。两个一模一样的容器，用的是同一个镜像，内存用量却差了几十 MB，很可能只是因为其中一个先启动，替大家把程序文件和依赖库读进了内存。重启一次，这个数又会变。所以比较两个容器时，不要拿 `memory.current` 直接相减。
+
+## 该丢哪一页
+
+内核需要腾地方的时候，丢哪些页也是有讲究的。丢掉一个马上又要用的，等于白丢，还得再读一次磁盘。
+
+一个自然的想法是，丢掉最久没有用过的。可是如果真的只按这一条办事，会有一个漏洞。有人从头到尾扫一遍大文件，比如做备份，几个 GB 的内容涌进来，每一页都是「刚刚用过」，于是把真正常用的内容全挤了出去，而这些新来的，再也不会有人看第二遍。
+
+所以内核把文件页分成两条队，一条叫 inactive，一条叫 active。新来的先进 inactive。在那里再被访问一次，说明它确实有用，才升到 active。腾地方时先从 inactive 里丢。
+
+升级的判断在 `mm/swap.c` 的 `mark_page_accessed` 里，去掉特殊情形，主干是这样：
+
+```c
+if (!PageReferenced(page)) {
+	SetPageReferenced(page);
+/* …… */
+} else if (!PageActive(page)) {
+	/* …… */
+	if (PageLRU(page))
+		activate_page(page);
+	/* …… */
+	ClearPageReferenced(page);
+```
+
+第一次访问，只是在页上做一个记号。第二次访问，看见有记号，才把它搬到 active。
+
+我们来验证一下。`f` 是新建的一个组，上限同样是 50 MB。它先把 20 MB 的文件读一遍，再单独把开头 8 MB 重读一遍，最后去扫那个 80 MB 的大文件：
+
+```console
+$ ./run-in.sh f dd if=/data/f20 of=/dev/null bs=1M
+20+0 records in
+20+0 records out
+20971520 bytes (20.0MB) copied, 0.010246 seconds, 1.9GB/s
+$ grep -E '^(inactive_file|active_file) ' /sys/fs/cgroup/f/memory.stat
+inactive_file 20967424
+active_file 0
+$ ./run-in.sh f dd if=/data/f20 of=/dev/null bs=1M count=8
+8+0 records in
+8+0 records out
+8388608 bytes (8.0MB) copied, 0.002067 seconds, 3.8GB/s
+$ grep -E '^(inactive_file|active_file) ' /sys/fs/cgroup/f/memory.stat
+inactive_file 12582912
+active_file 8388608
+$ ./run-in.sh f dd if=/data/big of=/dev/null bs=1M
+80+0 records in
+80+0 records out
+83886080 bytes (80.0MB) copied, 0.074172 seconds, 1.1GB/s
+$ grep -E '^(inactive_file|active_file) ' /sys/fs/cgroup/f/memory.stat
+inactive_file 42516480
+active_file 8388608
+```
+
+读第一遍，20 MB 都在 inactive，和整个文件的大小只差一页。重读的那 8388608 字节，一个不差地升到了 active。最后 80 MB 的大文件扫过去，组里装不下，inactive 只留住了最后的 40 MB 左右，前面的都被挤掉了，而 active 那 8388608 字节一点没动。
+
+较新的内核里有一套更精细的办法，叫 MGLRU，把两条队扩展成了好几代，原则没有变，都是多用过几次的才留得久。我这台机器默认开着它，上面的实验是临时关掉以后做的，你在自己的机器上重复，数字可能不会这么整齐。
+
+## 监控上该看哪个数
+
+回到容器的内存用量。`memory.current` 把匿名页和页缓存都算在一起，用它来判断「快不快要出事」，常常是虚惊一场。
+
+所以 Kubernetes 看的是另一个数，叫 working set，工作集。它的算法很简单：
 
 ```text
-50.0 80.0
-历史 dd：83886080 bytes copied
-exit_code=0
+working set = memory.current - inactive_file
 ```
 
-换算出来是 50.0 和 80.0，dd 写完了 83886080 字节，exit\_code=0。80 MiB 是文件一共写了多长，并不需要同一时刻有 80 MiB 的页待在内存里。
+意思是，把随时可以丢的那部分扣掉，剩下的才是真的在用。拿刚才的 `f` 组来算，扫完大文件以后：
+
+```console
+$ cat /sys/fs/cgroup/f/memory.current; echo 40M > /sys/fs/cgroup/f/memory.reclaim; cat /sys/fs/cgroup/f/memory.current
+51306496
+9068544
+```
+
+51306496 减去 `inactive_file` 的 42516480，是 8790016，大约 8 MB。看着快要撑满的一个组，真正在用的只有这么一点。
+
+后半条命令再试一下，它们是不是真的能腾出来。`memory.reclaim` 是一个主动要求回收的开关，写入 `40M`，就是请内核从这个组里腾出 40 MB。用量立刻降到了 9068544，没有任何进程受影响。这个文件是 5.19 版内核加入的，红帽把它带到了自己的 5.14 里。
+
+先猜一下：一个容器的上限是 500 MB。memory.current 是 495 MB，其中 inactive\_file 占 400 MB。另一个容器 memory.current 是 460 MB，inactive\_file 只有 5 MB。哪一个更危险？
+
+1. 第一个，只剩 5 MB 了
+2. 第二个
+3. 一样危险，都用了九成以上
+
+<details>
+<summary>看答案与理由</summary>
 
 答案：第 2 项。
 
-80 MiB 是累计长度，不是同时驻留的量。旧的文件页写回磁盘以后可以回收，腾出位置给后面还要记账的新页。
-
-另外两个选项都在说「文件缓存逃过了限制」，这是最常见的误会。文件缓存是算在 memcg 里的，每一页都记账，也都受上限约束。换成 tmpfs、回写堵住、或者匿名页把组占满，这个「能写完」的预测就不成立了。
-
-证据说明：2026-12-14，Linux 4.9 / cgroup v1：50 MiB 上限与 80 MiB 普通文件写入。
+第一个的工作集是 95 MB，还有 400 MB 随时能腾出来。第二个的工作集是 455 MB，能丢的只有 5 MB，程序再多要几十 MB 就会撞上真正的墙。
 
 </details>
 
-<details>
-<summary>补充说明</summary>
+节点内存紧张时，Kubernetes 决定要不要赶走一些 Pod，依据的也是整台机器的工作集。
 
-这里的后端是能回写的普通文件系统。换成内存文件系统，回收条件要重新看。
+这笔账也解释了一个常见的误会。有人给容器加了一倍内存，第二天一看，用量又贴到了新的上限，就断定程序在漏内存。其实多出来的地方只是又被文件内容填满了，看 `anon` 有没有跟着涨，一眼就能分清。
 
-</details>
+当然，这个数也不是绝对准确。它把 active 里的文件页都当成不能丢的，而实际上真逼急了，那些也能丢。反过来，inactive 被清得干干净净，程序虽然不会死，却要不停地重新读磁盘，越跑越慢。所以看到服务变慢、磁盘读得很凶、内存又恰好贴着上限，就该想到是页缓存被挤得太小了。
 
-<a id="步骤-2在写入完成后读页类型"></a>
+组删掉以后，那些页也不会跟着消失。文件是大家的，缓存留着还能给别人用，直到有人需要这块地方。
 
-## 步骤 2：写完以后，内存里还剩什么
+## 总结
 
-dd 已经退出，接着读同一个旧组的页类型，看快到上限的这些用量主要是什么。
+内存账本的另一半是页缓存。读写文件都要经过页缓存，写进去就算完成，稍后再回写到磁盘，要确保落盘得靠 `fsync`。干净的文件页随时能丢，脏页抄完就能丢，匿名页和 tmpfs 里的内容则无处可退。
 
-### 操作
+所以看到用量贴着上限，先不要慌，减去 `inactive_file` 再下结论。
 
-```bash
-# 历史采样：dd 已退出，再读取 memory.stat 与 usage
-cat "$CG/memory.usage_in_bytes"
-grep -E '^(cache|rss|inactive_file|active_file) ' "$CG/memory.stat"
-```
+CPU 和内存都管住了，看上去容器再也没有办法祸害整台机器。可是还有一种资源，它几乎不占内存，也不怎么用 CPU，一个只有一行的脚本，就能在一两秒之内用它让整台机器瘫痪，你连登录上去救场都做不到。
 
-<details>
-<summary>看输出与解释</summary>
+## 换个地方想一想
 
-```text
-usage=51138560
-cache 50720768
-rss 0
-inactive_file 50716672
-active_file 4096
-```
+有个服务把临时文件写在 /dev/shm（一个 tmpfs）里，进程自己的堆只有 100 MB，容器上限 512 MB，却在写了约 400 MB 临时文件以后被 OOM 杀掉。为什么？
 
-usage=51138560，贴着 50 MiB，大头是 inactive\_file=50716672，也就是刚写过、已经变冷的文件页。rss=0 只说明采样那一刻匿名驻留不是主体，不代表之前没有进程，更不代表缓存不计费。
-
-这只是 dd 退出后的一张快照，还原不出每页是什么时候被回收的，也没记下每次分配花了多久。
-
-证据说明：同一 v1 样本，dd 退出后读取 usage 和 memory.stat。
-
-</details>
-
-<a id="步骤-3算一次-working-set-估计"></a>
-
-## 步骤 3：减出一个 working set，看它能说明什么
-
-拿同一个组的 usage 减 inactive\_file，看这个结果能帮你判断什么，又保证不了什么。
-
-### 操作
-
-```bash
-python3 -c "print(51138560-50716672); print((51138560-50716672)/2**20)"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-421888
-0.40234375
-```
-
-51138560-50716672 得 421888 字节，约 0.402 MiB（0.40234375 MiB）。这是把一部分较冷的文件缓存剔掉以后的估计，不是内核承诺的安全余量。
-
-线上用这个数时，两个数一定要来自同一个层级。本组的 usage 不能拿去减另一个层级的 inactive\_file。
-
-证据说明：根据同组历史数值计算，usage 与 inactive\_file 使用相同范围。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-实际的采集器可能用 total\_inactive\_file 或 v2 的字段，还会处理负值和层级范围。
-
-</details>
-
-<a id="步骤-4检查回收压力计数的反例"></a>
-
-## 步骤 4：memory.failcnt 是 0，memsw 那边却有 2513
-
-接着看同一个旧组的失败计数，只看 memory.failcnt 会漏掉什么。
-
-### 操作
-
-```bash
-# 历史摘录；不要复位现用组计数器
-cat "$CG/memory.failcnt" "$CG/memory.memsw.failcnt"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-memory.failcnt=0
-memory.memsw.failcnt=2513
-```
-
-memory.failcnt=0，memory.memsw.failcnt=2513。只看前一个，会以为这个组从没撞过上限。
-
-2513 也别直接翻译成回收、缺页或 OOM 的精确次数。没有 trace，就没法说恰好发生了 2513 次 direct reclaim。
-
-证据说明：同一 v1 实录的两个累计计数，不等同于逐次回收 trace。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-v2 没有同名的 memsw 文件，要结合事件、memory.stat 和压力信息来判断。
-
-</details>
-
-<a id="步骤-5用映射释放状态固定文件基线"></a>
-
-## 步骤 5：换到新实验，从映射释放后开始读
-
-换实验之前先拿到文件操作前的基线，才分得清后面 file 涨的是从哪儿来的。
-
-### 操作
-
-```bash
-allocation.close()
-# 组外在固定有限窗口内读取 memory.stat
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=关闭匿名映射
-anon=7692288
-file=0
-shmem=0
-memory.current=8003584
-```
-
-匿名映射关掉以后，anon=7692288、file=0、shmem=0。这是同一个进程开始写文件之前的基线，来自 2026-12-15 的 v2 样本，和 50 MiB/80 MiB 那组旧数据是分开采的。
-
-证据说明：2026-12-15，linux-memory-kinds 的映射释放阶段，从 v2 组外分别读字段。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-allocation 由 resource-lab.py 创建，字段在组外分别读，不是一次原子快照。
-
-</details>
-
-<a id="步骤-6写入并-fsync-后检查-file"></a>
-
-## 步骤 6：fsync 都做完了，file 怎么还在
-
-有了基线，再看写入并 fsync 之后的 file，判断「写回磁盘」和「从内存里释放」是不是一回事。
-
-### 操作
-
-```bash
-# 全新独有普通文件，固定 64 KiB 块写入共 8 MiB
-fd = os.open(str(file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-# resource-lab.py 的固定块写入循环
-os.fsync(fd)
-os.close(fd)
-# 组外采样
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-阶段=8 MiB 文件写入并 fsync 后
-anon=7753728
-file=8388608
-shmem=0
-memory.current=16654336
-相对映射释放阶段：Δanon=61440，Δfile=8388608，Δshmem=0
-```
-
-一个全新的、只有本实验在用的 ext4 文件，写 8 MiB 再 fsync，file 涨了 8388608，anon 只多了 61440，shmem 没动。数据已经落盘了，页还留在缓存里，照样记在账上。
-
-写回和释放是两件事。fsync 只保证数据到了磁盘，页走不走由回收决定。
-
-证据说明：同一 ext4 样本，独占新建文件写入 8 MiB 并 fsync 后采样。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-看到 file 别马上认定是磁盘缓存，memory.stat 的 file 里也包括 tmpfs 和共享内存。这里能这么判断，是因为同时满足 ext4、shmem=0、全新独占文件这几个条件。代码是 resource-lab.py 里的固定片段，脱离脚本变量跑不起来。
-
-</details>
-
-<a id="步骤-7删除独占文件观察文件页下降"></a>
-
-## 步骤 7：把这个文件删了，file 回到多少
-
-只删实验自己独占的那个文件，看刚才涨上去的文件页记账会不会跟着降。
-
-### 操作
-
-```bash
-file.unlink()
-# 固定 resource-lab.py 在组外读取阶段快照
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-anon=7753728
-file=0
-shmem=0
-memory.current=7999488
-```
-
-unlink 之后，file 从 8388608 回到 0，anon 还是 7753728。刚才 file 的增长确实来自这个文件。
-
-换成别的文件就不一定了。文件还被别人打开着、页被共享、或者记账归在别的组，unlink 之后缓存都可能不马上走。
-
-证据说明：同一文件关闭并 unlink 后的组外快照。
-
-</details>
-
-<a id="步骤-8任务归零后检查残余内核记账"></a>
-
-## 步骤 8：进程退出以后，账清干净了吗
-
-文件删了，再等进程退出，看任务数、各类页和 memory.current 是不是一起落下来。
-
-### 操作
-
-```bash
-# 受测进程完成 exit 握手后，组外 wait 并读回
-self.proc.wait(timeout=3)
-# 读取 memory.stat、memory.current 与事件增量
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-workerExitCode=0
-任务数=0
-anon=0，file=0，shmem=0
-memory.current=57344
-所有 memory.events 与 pids.events 增量=0
-```
-
-wait 拿到 workerExitCode=0，任务数、anon、file、shmem 全部归零，memory.current 还剩 57344 字节，是内核自己的记账。总量不一定马上精确到零。
-
-所有 memory.events 和 pids.events 增量都是 0。这组样本没加压力，来源、释放和退出都对上了。它没触发主动回收、OOM 或任务耗尽，也复现不了旧 50/80 MiB 那组的回收过程。
-
-证据说明：同一进程完成退出握手并 wait 后，读取任务数、页类型与事件增量。
-
-</details>
-
-<a id="步骤-9换一个不可直接类比的存储条件"></a>
-
-## 步骤 9：换成 tmpfs，这套结论还能照搬吗
-
-前面的文件背后有 ext4。换文件系统、换回写条件之前，先看哪些回收前提已经不在了。
-
-### 操作
-
-```bash
-# 只读实际实验目录的文件系统类型；D 是自己选择的临时目录
-findmnt -T "$D" -o FSTYPE,OPTIONS
-# v2 有条件时只读 memory.stat、memory.pressure
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学分支：ext4/xfs 普通文件 ≠ tmpfs/shmem
-高 dirty/writeback 或压力等待也可能拖慢写入
-```
-
-普通文件背后有磁盘，页又已经是干净的，才好回收。脏页得先写回去；shmem 要回收，还牵扯到 swap。
-
-所以 working set 估出来很低、请求却很慢时，还得查 I/O、回写和 PSI。光做这一次减法，还看不出内存到底有没有问题。
-
-证据说明：教学分支，比较磁盘文件、tmpfs/shmem 与回写受阻的条件。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
-<a id="页缓存的寿命短于累计文件长度"></a>
-
-### 内容留在磁盘上，缓存页可以一批换一批
-
-普通的缓冲写先改页缓存，脏页随后写回后端存储。写回之后，干净页可以被回收，文件内容还在磁盘上。memcg 给这些页记账，所以持续顺序写的时候，新页可能不停地替换旧页。
-
-这解释了 50 MiB 上限下为什么写得完 80 MiB，但旧输出并没有逐页证明每一次回写和回收。想追到实现，可以读 Linux v5.14 的 shrink\_node()：它怎么围绕目标 lruvec 扫描和回收，为什么扫过的页数不等于回收成功的页数？锁定页、脏页、写回状态和访问热度，都会让回收的代价不一样。
-
-回收算法也一直在变，旧版 LRU 的字段别直接套到所有新内核上。
-
-<a id="working-set-不是可回收性的精确证明"></a>
-
-### working set 很低，请求还可能在等回写
-
-usage 减 inactive\_file，是想从总量里去掉一部分较冷的文件缓存，好看清匿名页这些主体。可 inactive 不保证下一刻就能零成本释放，active 以后也可能被回收。内核内存、shmem、祖先组的压力、采样时差，都会改变这个数的意思。
-
-两种情况最容易骗人。一种是脏页多、存储慢，理论上能回收的文件缓存照样把请求堵住。另一种是工作集刚降下去，马上又被访问回来，造成 refault。要把同一范围的 memory.stat、事件、压力、I/O 和业务延迟放在一起看趋势，别拿一次减法去预测 OOM。
-
-2026-12-15 的 ext4 小样本把写回和释放分开记了下来。8 MiB 文件 fsync 后 file 还是 8388608，unlink 独占文件后才降到 0。所有内存事件增量都是 0，没做压力回收，所以量化不了回收成本。各字段也不是原子读取，加起来不能当 memory.current 用。
-
-</details>
-
-<details>
-<summary>看系统对象与关系</summary>
-
-## 系统对象与关系
-
-| 对象 | 观察线索 |
-| --- | --- |
-| 文件写入 | 写的是哪类文件 |
-| 脏页缓存 | 页现在是脏是净 |
-| 回写存储 | 这批页写回了没有 |
-| 回收旧页 | 还差哪些回收条件 |
-| 内存统计 | 字段是不是同一个范围 |
-
-</details>
-
-## 迁移练习
-
-换一个场景，再用刚才的机制判断一次。
-
-业务写入变慢，usage 快到上限，inactive\_file 也很多。手上有三个猜测：回写堵了、匿名内存涨了、文件读缓存失效了。哪组同期数据最直接地检验「回写堵了」？
-
-1. dirty/writeback、块设备写延迟和 PSI
-2. anon、匿名缺页和应用内存分配速率
-3. file、inactive\_file 和文件读取命中情况
+1. tmpfs 的文件没有磁盘上的原件，占的内存算在这个组头上，又丢不掉
+2. 临时文件属于页缓存，应该会自动回收，这是内核的缺陷
+3. /dev/shm 是全机共用的，和容器的上限无关
 
 <details>
 <summary>看答案与理由</summary>
 
 答案：第 1 项。
 
-脏页、回写页、存储写延迟和压力等待，正好对应「页要写回、存储或回收跟不上」这条路。要看同期趋势，一个高值不够。
-
-inactive\_file 很多，容易让人去盯 file 这一组，可它检验的是读缓存失效。anon 和分配速率检验的是匿名增长。它们各有用处，回写路径的证据只能从回写那边拿。
+堆的 100 MB 加上 tmpfs 里的 400 MB，合计撞上了 512 MB。它虽然以文件的样子出现，却没有地方可以回写。应当改写到磁盘上的目录，或者按「用内存」来估算上限，并记得及时删除。
 
 </details>
-
-## 改变一个条件
-
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
-
-同样是文件缓存，什么情况下回收要等？
-
-模型只讨论普通磁盘文件页。页没有被锁定，也没有别的不可回收引用，匿名占用稳定，回收需求一样。满足回收条件，也不保证采样后马上释放。
-
-| 组别 | 文件页状态 | 后备存储写入 | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 已回写的干净页 | 及时完成 | 干净页能回收，file 仍可能不是 0 | 干净页在磁盘上已经有一份，不用先写回。内核什么时候真去回收是另一回事，file 不为零不代表回收不了。 | 比较脏页和回写页的数量、file 的趋势和实际的回收压力。 |
-| B | 已回写的干净页 | 持续受阻 | 已有的干净页不用等再次写回 | 存储现在写不动，不会让本来干净的页重新变脏。存储慢，不等于所有文件缓存都放不掉。 | 把已有的干净页和新增的脏页分开，对照文件页下降和写入等待的采样窗口。 |
-| C | 尚未回写的脏页 | 及时完成 | 脏页写回以后，才够得上回收 | 存储写得及时，脏页就能变成干净页。可写回完成，不要求缓存立刻消失。 | 按顺序看脏页、回写页、写入完成的时刻和 file，看阶段怎么变。 |
-| D | 尚未回写的脏页 | 持续受阻 | 脏页积着，回写等待可能变长 | 脏页的内容还得保存下来，存储写不动，就迟迟够不上释放条件。working set 估得再低，这种等待也可能存在。 | 看脏页和回写的积压、块设备写延迟，以及同期的压力等待。 |
-
-</details>
-
-## 独立复现与预检
-
-普通 Linux 加 Python 3，可以跑一个自建 1 MiB 小文件的脚本，只当缩小版的教学对照。已经验收的 8 MiB 组外分阶段实验见 labs/linux/resources.md 和 resource-lab.py，固定包父树上限 1 核、128 MiB、16 tasks，总时限 60 秒。50/80 MiB 的压力场景仍然只做历史回放。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-python3 - <<'PY'
-import os,tempfile
-from pathlib import Path
-with tempfile.TemporaryDirectory(prefix="atlas-cache-") as d:
- p=Path(d)/"sample"
- with p.open("wb") as f:
-  f.write(b"x"*1048576); f.flush(); os.fsync(f.fileno())
- print("fileBytes",p.stat().st_size)
- print("historicalWorkingSet",51138560-50716672)
-PY
-cat /proc/self/cgroup
-python3 labs/linux/resource-lab.py
-```
-
-预期与验证：小脚本得到 fileBytes=1048576，历史减法得到 421888，两者都不在 8 MiB 实测窗口里。固定包默认只预览。按指南完整跑，能分别看到 anon 和 file 的来源、fsync 后仍记账的 file，以及 unlink 和进程退出后的回落。总内存别指望逐字节一样。
-
-
-## 清理
-
-小脚本只删自己的 sample 和临时目录。固定包关掉映射和文件、unlink 独占文件、wait 本次进程，看任务数归零后再回收自己的层级和目录。碰到容量、权限、超时或归属不明就停，不清宿主缓存，也不调全局参数。
 
 ## 关联实测
 
@@ -453,32 +403,22 @@ python3 labs/linux/resource-lab.py
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测，同一段会话，在一台 300 MB 内存、swap 为 0 的一次性小虚拟机里完成，内核与前几课相同，为 5.14.0-570.25.1.el9\_6.x86\_64，文件系统 ext4。新旧链表一节临时关闭了 MGLRU。源码引自 Linux v5.14。
 
-现场实测：8 MiB 普通 ext4 文件的 fsync、unlink 与退出阶段来自 2026-12-15 的 linux-memory-kinds，无压力回收或 OOM 事件，完整版本见实测环境。命令片段中的组与变量由 resource-lab.py 创建，真实 PID/TID 仅保留列表数量和集合相等关系。
+- [Control Group v2：Memory（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/Documentation/admin-guide/cgroup-v2.rst>)：file、file\_dirty、inactive\_file 等各项的含义，以及先碰到者记账
+- [mm/filemap.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/mm/filemap.c>)：generic\_perform\_write 写入页缓存的步骤
+- [mm/swap.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/mm/swap.c>)：第二次访问才升到 active
+- [fsync(2) — Linux manual page](<https://man7.org/linux/man-pages/man2/fsync.2.html>)：fsync 返回时的保证
+- [Documentation for /proc/sys/vm/](<https://docs.kernel.org/admin-guide/sysctl/vm.html>)：回写的时间与比例设置
+- [Node-pressure Eviction](<https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/>)：工作集的算法与驱逐信号
+- [Multi-Gen LRU](<https://docs.kernel.org/admin-guide/mm/multigen_lru.html>)：多代 LRU 的开关与思路
 
-50 MiB/80 MiB、working set 减法与 memsw\_failcnt 来自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。数值保留，进程、路径和 Namespace 标识采用中性名称或相等关系。两个样本使用各自基线，文末 1 MiB 小脚本另作教学练习。
+## 相关的值班
 
-内容修订：1。
+- [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
+- [DiskPressure 在三台渲染节点之间来回跳](disk-pressure.md)
 
-事实日期：2026-12-15
-
-适用环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64，x86\_64；cgroup v2；Python 3.9.21；ext4；页大小 4096 字节。
-
-- [v1 memory.stat 及记账](<https://docs.kernel.org/admin-guide/cgroup-v1/memory.html>)
-- [Linux v5.14 shrink\_node](<https://github.com/torvalds/linux/blob/v5.14/mm/vmscan.c#L2890>)
-- [压力信息 PSI](<https://docs.kernel.org/accounting/psi.html>)
-
-</details>
-
-## 关联课程与演练
-
-- [进程以 137 退出，谁杀的？](memory-oom.md)
-- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
-- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
-
-上一篇：[进程以 137 退出，谁杀的？](memory-oom.md) · 下一篇：[pids.max=5，为什么起不了五个子进程？](pids-limit.md)
+上一篇：[内存上限与 OOM：退出码 137 是谁留下的](memory-oom.md) · 下一篇：[进程数上限：一行脚本怎样拖垮整台机器](pids-limit.md)
 
 ---
 

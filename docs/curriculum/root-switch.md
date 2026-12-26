@@ -1,325 +1,425 @@
+# 换一个根目录：从 chroot 到 pivot\_root
+
 <a id="换了根目录内核也会变吗"></a>
-
-# 文件就在新根里，execve 为什么报 ENOENT？
-
-在私有挂载空间里准备一个可信 rootfs，分别读用户态文件、内核版本和路径视图。程序加载时依赖什么、切根之后手里还攥着什么，分两头看。
-
-## 本课问题
-
-换了根目录，换掉的到底是什么？程序跑起来靠的哪些东西来自新根，哪些还是原来的？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/root-switch) · 约 30 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1分开读取用户态与内核身份"></a>
-
-## 步骤 1：同一个终端，问文件和问内核，答案不一样
-
-看到发行版变了，先弄清 os-release 和 uname 各读的是什么，别把用户态的标签当成内核版本。
-
-### 先预测
-
-新根里的静态程序能启动。另一个动态 ELF 也在、也有执行权限，execve 却返回 ENOENT。已知它的 PT\_INTERP 路径在新根里不存在，最先断的是哪一环？
-
-1. 应用调用了内核还没实现的系统调用
-2. 内核去打开 ELF 解释器的路径失败
-3. 动态加载器起来后找不到共享库
-
-### 操作
-
-```bash
-head -n 4 /etc/os-release
-uname -r
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-旧实验新根中：
-NAME="Ubuntu"
-VERSION="18.04.5 LTS (Bionic Beaver)"
-ID=ubuntu
-ID_LIKE=debian
-内核：4.9.99-31.el7.x86_64
-```
-
-os-release 是新 rootfs 里的一个文件，写的是 Ubuntu 18.04.5 LTS。uname 问的是正在跑的内核，回答还是 4.9.99-31.el7.x86\_64。两条结果出自同一次切根实验，问的是两件事。
-
-用户态换成了 Ubuntu，内核一个字没换。容器里看到的发行版，只是一堆文件。
-
-答案：第 2 项。
-
-内核启动动态 ELF 时，第一件事是打开 PT\_INTERP 指定的解释器。这个路径在新根里没有，execve 就直接返回 ENOENT，应用自己一行都还没跑。
-
-「找不到共享库」是很多人的第一反应，可那要等加载器起来以后才会发生，这里加载器根本没打开。ENOENT 指的是解释器不在，不是你执行的那个文件不在，这正是它让人迷惑的地方。静态程序不走这条解释器路径，所以能正常启动。
-
-证据说明：2026-12-14，同一 Linux 4.9 切根实验中的用户态文件与内核版本。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这个历史组合不是推荐版本。用户态文件都在，也不代表程序要用的 syscall 内核全都有。
-
-</details>
-
 <a id="步骤-2先辨认-new_root-是否独立挂载"></a>
-
-## 步骤 2：新根得先是个挂载点
-
-读 pivot\_root 之前，先看新根、旧根放哪儿、挂载关系对不对，别直接拿宿主根去试命令。
-
-### 操作
-
-```bash
-# 历史私有 mount namespace 内的切根准备，仅回放
-mount --bind "$ROOTFS" "$ROOTFS"
-cd "$ROOTFS"
-# ROOTFS 内已准备 put_old 目录
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-历史 ROOTFS 是导出的可信 Ubuntu 用户态
-new_root 通过 bind 成为挂载点
-外层 Mount Namespace 保持原状
-```
-
-旧实验拿可信的 Ubuntu 用户态准备好 ROOTFS，再 bind 一下自己，让 new\_root 变成挂载点，外层 Mount Namespace 不受影响。
-
-pivot\_root 对 new\_root 和 put\_old 有约束，目录关系、挂载关系、传播属性和权限都得满足。别靠放开全部权限去试错。
-
-证据说明：同次实验在私有 mount namespace 内准备 new\_root，仅回放。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这只是历史上的准备顺序。现在的实验包不导出镜像，只用一个可信静态程序搭极小的 rootfs。
-
-</details>
-
 <a id="步骤-3读切根和旧根解除的动作关系"></a>
-
-## 步骤 3：根切过去了，旧的引用还在吗
-
-根目录和挂载树变了。但「旧根的入口拆掉了」和「旧对象的引用全都关了」是两回事，要分开看。
-
-### 操作
-
-```bash
-# 历史私有子空间片段，不作为宿主终端可执行教程
-pivot_root . .old_root
-# 进入新根后重挂 procfs，解除旧根挂载，再检查视图
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-历史结果：my_pid=1
-/proc 数字条目节选：/proc/1
-新用户态与旧内核同时可见
-```
-
-pivot\_root 把当前空间的旧根挪到 put\_old，再让新挂载当根。新根里重挂了 procfs、拆掉旧根入口以后，读到 my\_pid=1，新用户态和原来的内核同时在场。
-
-拆掉入口不会顺手关掉继承来的文件描述符，也不会削减能力或 syscall。旧根的引用清没清干净，要分别查 root、cwd、fd 和挂载关系。
-
-证据说明：同次实验的切根与 procfs 视图，未检查全部继承 FD。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这次实验没有检查所有继承的 FD。
-
-</details>
-
 <a id="步骤-4对照最小可信-rootfs-的新实测"></a>
-
-## 步骤 4：一个只有一个程序的 rootfs
-
-拿一个独立 runc 的最小样本看看，程序要跑起来，是不是非得有一整套发行版。
-
-### 操作
-
-```bash
-# 公开固定包建立独立 bundle，程序仅打印自身字段
-runc --root "$STATE" create --bundle "$BUNDLE" "$ID"
-runc --root "$STATE" start "$ID"
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-runc=1.3.3
-rootReadonly=true
-hostKernelShared=true
-init pid=1 ppid=0
-程序 3 秒后自行退出，state=stopped
-```
-
-rootfs 里只放了一个可信的静态 lab-init，runc 1.3.3 照样 create、start 了。init 是 pid=1、ppid=0，3 秒后自己退出，state=stopped，还顺带读到了根只读、和宿主共享内核两个判据。
-
-静态程序什么都不用找，所以一个文件就够了。动态程序还得带上加载器和库。
-
-证据说明：2026-12-15，runc 1.3.3 最小可信 rootfs 的创建、程序输出与状态采样。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这次记录的是 OCI 的创建和执行，没采直接调用 pivot\_root 的 syscall trace。跑的是可信固定程序，不可信负载的安全边界要另外验。
-
-</details>
-
 <a id="步骤-5检查根cwd-与打开引用"></a>
-
-## 步骤 5：root、cwd、fd 一起看
-
-路径看着已经切到新根了，还得查当前目录和打开的引用，才说得清文件到底是从哪儿访问的。
-
-### 操作
-
-```bash
-# 仅读取本进程与自己创建的实验进程
-readlink /proc/self/root
-readlink /proc/self/cwd
-cat /proc/self/mountinfo
-# 对目标 P 可在有权读取时使用 /proc/$P/root、cwd、fd
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学检查清单：根路径、当前工作目录、挂载列表、继承 FD、运行身份
-它们并非同一个字段
-```
-
-根路径、cwd、mountinfo、继承的 FD、运行身份，各管各的，不是同一个字段。路径入口没了，打开的引用照样可能把对象留着。lazy detach 改的只是从这边还走不走得到那个挂载，别拿它当完整隔离的证明。
-
-查文件从哪儿来，把 root、cwd、FD 和 mountinfo 对起来看。归属不明的描述符别去动，边界外的数据也别去试。
-
-证据说明：教学只读清单，分别核对路径入口、打开引用与挂载关系。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="pivot_root-的条件与实现入口"></a>
-
-### pivot\_root 和 chroot 动的不是一个东西
-
-pivot\_root(2) 改的是调用者所在 Mount Namespace 的根挂载。new\_root 必须满足挂载关系，put\_old 必须在新根里面，shared 传播关系也有限制。chroot 主要改的是进程解析路径时从哪儿开始。两者对挂载树的操作不一样，也都不会替你限制权限和系统调用。
-
-想看运行时是怎么准备的，可以读 runc v1.3.3 的 prepareRootfs()：切根前怎么准备根挂载和容器要用的挂载，又在哪儿按配置选后面的根处理路径？no-pivot、已有的 Namespace 和运行模式都会改变走哪条路。
-
-函数名能帮你在源码里找到位置，但证明不了所有配置都走同一套 pivot\_root 序列。
-
 <a id="根文件系统只决定一部分运行环境"></a>
 
-### 依赖从新根里找，系统调用还是那个内核给
+第二部分 容器的本质
 
-程序在新根里找可执行文件、动态链接器、共享库和配置。静态程序在极小的 rootfs 里就能跑，动态程序还得有配套的加载器和库。二进制明明在，却因为缺动态加载器跑不起来，就属于后一种。
+让进程把另一个目录当成 /，一个用了四十多年的系统调用就能办到。可是只要十来行代码，里面的程序就能走回来。真正的容器是怎样把退路堵上的？
 
-系统调用 ABI 由正在跑的内核提供，容器里的发行版标签替代不了内核能力检查。一个程序能启动，也不等于它以后要调的接口内核全都支持。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/root-switch) · 约 22 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-切完根，cwd、继承的 FD、设备、挂载传播、UID 和能力、no\_new\_privs、Seccomp、LSM 这些边界还得一样样处理。少了这些检查，一次切根成功算不上安全隔离验收。本课只做正常执行和只读审计，用来定位依赖和引用关系。
+上一课，我们给了 notes 一张属于自己的挂载表。它在里面怎么折腾，都不会影响宿主机。
 
-</details>
+不过它打开 `/`，看到的还是宿主机的根目录。`/etc/passwd` 照样读得到，`/root` 下面的文件也都在。我们想要的是，它眼里的 `/` 就是我们准备好的那个目录，别的什么都没有。
 
-<details>
-<summary>看系统对象与关系</summary>
+这一课就来换根。听起来只是一个动作，中间会遇到两件怪事：一个明明存在的文件，系统却说不存在；一个已经换了根的程序，居然能自己走回去。
 
-## 系统对象与关系
+## 只有一个文件的世界
 
-| 对象 | 观察线索 |
-| --- | --- |
-| 原根挂载 | 根挂载来自哪个对象 |
-| 新 rootfs | 解释器和库在哪儿 |
-| 根目录切换 | 路径按哪个根解析 |
-| 旧根引用 | 还有没有旧的打开引用 |
-| 共享内核 | syscall 由哪个内核实现 |
+先试最老的办法。`chroot` 是一个系统调用，也是一个同名的命令，意思是 change root，把某个目录当作根，再去运行一个程序。
 
-</details>
+我们建一个空目录 `box`，只放一个 notes 进去，然后把它当作根目录，运行里面的 `/notes`：
 
-## 迁移练习
+```console
+$ mkdir -p box; cp notes box/
+$ ls box
+notes
+$ chroot box /notes &
+2026/12/25 09:58:22 notes: pid=3423484, listening on :8080
+$ curl -d 'buy milk' localhost:8080
+$ ls box
+notes
+notes.txt
+```
 
-换一个场景，再用刚才的机制判断一次。
+跑起来了。这个进程的整个世界里，一开始只有它自己这一个文件。没有 `/etc`，没有 `/bin`，连 `ls` 都没有。它收到请求后写了 `notes.txt`，文件就落在 `box` 里。
 
-普通共享内核的 OCI 环境里，动态程序已经正常起来了。同架构的一个独立静态探针调某个 syscall，却返回 ENOSYS，进程 Seccomp=0。下一步先查什么？
+内核是怎么做到的？在文件与挂载那一课里我们提过，每个进程都有自己的根目录和当前目录，解析路径的时候，以 `/` 开头就从根目录出发，否则从当前目录出发。这两样东西也挂在登记表 `task_struct` 上，叫 `fs_struct`：
 
-1. 这个架构的 syscall 编号、内核实现和配置
-2. 动态程序 PT\_INTERP 和共享库的查找路径
-3. 新 rootfs 的发行版标签和镜像构建日期
+```c
+struct fs_struct {
+	int users;
+	/* …… */
+	int umask;
+	int in_exec;
+	struct path root, pwd;
+```
+
+最后一行就是，`root` 是根目录，`pwd` 是当前目录。
+
+`chroot` 在内核里做的事，除去检查路径和权限，只有 `fs/open.c` 里的这一行：
+
+```c
+set_fs_root(current->fs, &path);
+```
+
+把 `root` 改指到新的地方，和前面改主机名那次是同一个套路。你可以从外面看到它现在指向哪里：
+
+```console
+$ ls -l /proc/3423484/root | awk '{print $9,$10,$11}'
+/proc/3423484/root -> /srv/box
+```
+
+我做实验的目录在 `/srv` 下面，所以完整的路径是 `/srv/box`。对 notes 来说，这里就是 `/`。
+
+这么看，事情好像已经办完了。
+
+## 文件明明在，却说不存在
+
+趁热打铁，再放一个 `ls` 进去，看看这个小世界里有什么：
+
+```console
+$ cp /usr/bin/ls box/
+$ chroot box /ls /
+chroot: failed to run command '/ls': No such file or directory
+$ ls -l box/ls
+-rwxr-xr-x 1 root root 140928 Dec 25 17:58 box/ls
+```
+
+系统说没有这个文件。可是文件就在那里，权限也对，大小也对。
+
+是不是 `chroot` 命令自己搞错了？用 strace 看一下它发出的系统调用：
+
+```console
+$ strace -e trace=execve chroot box /ls / 2>&1 | grep /ls
+execve("/usr/sbin/chroot", ["chroot", "box", "/ls", "/"], 0x7ffef644f4d8 /* 24 vars */) = 0
+execve("/ls", ["/ls", "/"], 0x7ffe9ae958a0 /* 24 vars */) = -1 ENOENT (No such file or directory)
+chroot: failed to run command '/ls': No such file or directory
+```
+
+第二行说明，请求确实到了内核，是内核在执行 `/ls` 的时候回答了 ENOENT，也就是「没有这个文件或目录」。
+
+内核没有撒谎，只是没说清楚。它找不到的不是 `/ls`，是另一个文件。
+
+还记得 exec 的过程吗？内核打开程序文件，读里面的 ELF 说明书，按说明布置内存。这份说明书上可以有一栏，写着「请先替我找来某某程序，由它来启动我」。这位帮手叫程序解释器。
+
+用 `readelf` 把这一栏读出来，比较两个程序：
+
+```console
+$ readelf -l box/ls | grep interpreter
+      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]
+$ readelf -l box/notes | grep interpreter || echo none
+none
+```
+
+`ls` 需要 `/lib64/ld-linux-x86-64.so.2`，notes 不需要任何帮手。
+
+这就是动态链接和静态链接的区别。前面提到过，notes 是静态链接的，用到的代码全部打包在自己这一个文件里。`ls` 是动态链接的，它要用的公共代码放在系统的共享库里，运行时才去找。内核自己不管找库这种事，它把活交给解释器：先把解释器装进内存，让解释器去读程序的需求，把共享库一个个找来接好，再把控制权交给 `ls`。
+
+而 `box` 里没有 `/lib64` 这个目录。内核在 `fs/binfmt_elf.c` 里打开解释器失败，就把这个错误原样返回了：
+
+```c
+interpreter = open_exec(elf_interpreter);
+kfree(elf_interpreter);
+retval = PTR_ERR(interpreter);
+if (IS_ERR(interpreter))
+	goto out_free_ph;
+```
+
+用户看到的只有一句「没有这个文件」，没有说明是哪一个。
+
+知道了原因，补上就行。`ldd` 能列出 `ls` 依赖的全部文件，我们把解释器和这几个库复制进去：
+
+```console
+$ for f in /lib64/ld-linux-x86-64.so.2 $(ldd /usr/bin/ls | grep -o '/lib64/lib[^ ]*'); do mkdir -p box/lib64; cp $f box/lib64/; done
+$ ls box/lib64
+ld-linux-x86-64.so.2
+libc.so.6
+libcap.so.2
+libpcre2-8.so.0
+libselinux.so.1
+$ chroot box /ls /
+lib64
+ls
+notes
+notes.txt
+```
+
+五个文件补齐，`ls` 就能运行了。
+
+以后你在容器里遇到「No such file or directory」，而文件分明就在眼前，先想想它的解释器在不在。最常见的情形，是在一个系统上编译的程序，放进了另一种系统的目录里，两边解释器的名字或位置不一样。
+
+## 准备一个像样的根目录
+
+一个个文件地凑太累了。发行版早就替我们做好了一整套，把它们打成一个压缩包，解开就能用。我用的是 Alpine 官方提供的最小根目录，解开以后不到 10 MB：
+
+```console
+$ chroot alpine /bin/sh
+# ls -C /
+bin    etc    lib    mnt    proc   run    srv    tmp    var
+dev    home   media  opt    root   sbin   sys    usr
+# cd ..; pwd
+/
+# ls -C /../../..
+bin    etc    lib    mnt    proc   run    srv    tmp    var
+dev    home   media  opt    root   sbin   sys    usr
+```
+
+有 shell，有常用命令，有配置文件。这种打包好的整套根目录就是 rootfs，这一部分开头说的「把整个目录树一起带走」，带走的就是它。
+
+我还试着往外走。`cd ..` 停在 `/` 不动，写上一长串 `/../../..` 也没有用。内核在解析 `..` 的时候，会先做一个检查，代码在 `fs/namei.c` 的 `follow_dotdot()` 开头：
+
+```c
+if (path_equal(&nd->path, &nd->root))
+	goto in_root;
+```
+
+当前走到的位置如果正好是这个进程的根，就不再往上。看起来很严密。
+
+先猜一下：这条规则只在一种情况下拦人：往上走的时候，正好踩在自己的根目录上。现在有一个程序，它的当前目录在 /a，然后它把自己的根换成 /a/b，当前目录没有动。接下来它不断执行 cd ..，会怎样？
+
+1. 走到 /a/b 时被拦下
+2. 一直走到整棵目录树真正的顶端
+3. 第一次 cd .. 就报错，因为当前目录在根的外面
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 1 项。
+答案：第 2 项。
 
-ENOSYS 要顺着实际的系统调用入口去查编号、架构和内核支持条件。Seccomp=0 已经排除了过滤器这条线。
-
-刚学完解释器，容易又往 PT\_INTERP 上想。可动态程序已经起来了，报错的又是一个独立的静态探针，解释器和共享库解释不了这次调用。发行版标签和构建日期说的是用户态资产，证明不了内核实现了这个调用，还是得读 uname 和内核配置。
+chroot 这个系统调用只改了 root，没有改 pwd，所以当前目录留在了新根的外面。（前面 notes 的文件能落在 box 里，是因为同名的命令在调用它之后，又多做了一次 cd /。）从 /a 往上走，会经过 /a 的上级、再上级，永远不会踩到 /a/b，检查也就一次都不会命中。内核没有把「站在根外面」当成错误。
 
 </details>
 
-## 改变一个条件
+## 十来行代码就能走回来
 
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
+把刚才的推理写成程序，就是一个经典的逃逸。它先在当前位置建一个子目录 `x`，把根换到 `x`，而当前目录留在原处；然后一路往上走，走到顶了，再把根换到那里。后半段只是读出系统的名字，证明自己到了哪里：
 
-是程序没起来，还是起来以后调用失败？
+```go
+package main
 
-模型用共享内核的动态 ELF。文件、权限和参数都正常，解释器在的时候库也匹配。程序启动后会调用指定的 syscall，Seccomp 关闭，别的限制不参与。
+import (
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+)
 
-| 组别 | 解释器路径 | 所需系统调用 | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 存在且可加载 | 内核已实现 | exec 成功，指定 syscall 也能用 | 新根里的解释器加载得了，实际内核也实现了这个调用。要继续验应用，就看业务要用的调用和输出对不对。 | 分别看新根里的解释器、原始 exec 结果和指定 syscall 的返回值。 |
-| B | 存在且可加载 | 内核未实现 | exec 成功，之后的调用返回 ENOSYS | 解释器已经起来了，可它改变不了共享的内核。程序进了用户态，才在没实现的那个 syscall 上失败。 | 分清 exec 和后续调用各在什么时刻，查架构编号、实际内核和配置。 |
-| C | 缺失 | 内核已实现 | exec 直接返回 ENOENT | 解释器路径不在，动态 ELF 停在启动阶段。程序还没跑，判断不了指定 syscall 能不能用。 | 对照 ELF 声明的解释器路径在新根里在不在，再看原始的 exec 错误。 |
-| D | 缺失 | 内核未实现 | 先返回 ENOENT，还没走到 syscall | 解释器缺失先把启动挡住了。内核没实现那个 syscall 也是个问题，只是还没机会以调用失败的样子出现。 | 先定位到加载阶段，再用别的独立证据查内核支持，两个失败点分开记。 |
+func main() {
+	os.Mkdir("x", 0755)
+	syscall.Chroot("x") // 根往下挪一层，当前目录却还留在外面
+	for i := 0; i < 20; i++ {
+		os.Chdir("..") // 当前目录已经不在新根下面，往上走不再有人拦
+	}
+	syscall.Chroot(".") // 走到真正的顶端，把它设成自己的根
 
-</details>
-
-## 独立复现与预检
-
-普通 Linux 加 Python 3，就能跑第一组只读自身环境的命令。在项目根目录可以回放 runc 的公开测量，不手动执行 pivot\_root，也不导出现有镜像。要真做最小 rootfs 复现，得按 Linux 包先准备好独立身份、编译和预算。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-head -n 4 /etc/os-release
-uname -r
-readlink /proc/self/root
-readlink /proc/self/cwd
-python3 - <<'PY'
-import json
-from pathlib import Path
-x=json.loads(Path("labs/linux/measurements.json").read_text())["topics"]["runc"]["observations"]
-print("states",x["states"]); print("rootReadonly",x["rootReadonly"]); print("hostKernelShared",x["hostKernelShared"])
-print("deleted",x["stateAfterDeleteRc"],x["ownRuntimeListAfterDelete"])
-PY
+	data, _ := os.ReadFile("/etc/os-release")
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "PRETTY_NAME") {
+			fmt.Println("I can read:", line)
+		}
+	}
+}
 ```
 
-预期与验证：自己的命令分别返回用户态文件、内核版本和路径视图。回放里有 created、running、stopped，有根只读和共享内核，delete 之后独立 list 为空。这些回放结果不代表你现在的终端已经切了根。
+我把编译好的程序放进 Alpine 的目录里，叫 `escape`，再用 `chroot` 关进去运行：
 
+```console
+$ grep PRETTY_NAME /etc/os-release
+PRETTY_NAME="Red Hat Enterprise Linux 9.6 (Plow)"
+$ chroot alpine grep PRETTY_NAME /etc/os-release
+PRETTY_NAME="Alpine Linux v3.22"
+$ chroot alpine escape
+I can read: PRETTY_NAME="Red Hat Enterprise Linux 9.6 (Plow)"
+```
 
-## 清理
+第二条命令证明了，关在里面本该看到 Alpine。第三条却读到了宿主机的 RHEL。它不但出来了，而且接下来能以 root 身份读写宿主机上的任何文件。
 
-只读练习没东西要清。真实包等可信程序自己退出，删掉本次的 runc 对象，再看独立 state root 已经空了。根挂载或对象归属说不清时就停，别跑到宿主根目录去补执行切根命令。
+需要说明一下，使用 `chroot` 这个系统调用本身要有特权，普通用户的程序做不了这件事。但容器里的程序经常以 root 身份运行，所以不能指望这一点。
+
+问题出在哪里？`chroot` 换掉的只是查找路径的起点，宿主机的整棵目录树仍然完整地挂在那儿，只是绕着不让你走。<strong>只要那棵树还在自己的挂载表里，就总有可能找到一条路走过去。</strong>
+
+所以真正的解法很直接：把宿主机的树从挂载表里拿掉。让它无路可走，因为那边已经什么都没有了。
+
+我们现在正好有条件这么做，上一课已经让 notes 有了一张自己的表，改它不会影响任何人。
+
+## 把两棵树对调，再把旧的扔掉
+
+做这件事的系统调用叫 `pivot_root`，pivot 是「绕着轴转过来」的意思。它接收两个参数：新的根，以及一个用来安放旧根的目录。执行以后，新根转到最上面，旧根被接到你指定的那个目录下。
+
+先要一份自己的挂载表，进到 Alpine 的目录里，建一个 `old` 准备放旧根：
+
+```console
+$ unshare --mount sh
+# wc -l < /proc/self/mountinfo
+343
+# cd alpine; mkdir old
+# pivot_root . old
+pivot_root: failed to change root from `.' to `old': Invalid argument
+```
+
+第一次失败了，内核说参数不对。
+
+原因是 `pivot_root` 搬动的单位是「挂载」，也就是挂载表里的一行，而 `alpine` 这时只是某个文件系统里的一个普通目录，在表里根本没有自己的一行，没法搬。内核源码里对应的检查是这几句：
+
+```c
+if (new.mnt->mnt_root != new.dentry)
+	goto out4; /* not a mountpoint */
+```
+
+同一段检查里还有一条，和上一课有关：新根的上级、旧根的上级、安放旧根的位置，只要有一个还是 shared，也一律拒绝。道理很好懂，搬动这么大的一棵树，如果动作还会沿着线传到宿主机，整台机器的根目录就跟着换了。`unshare --mount` 已经默认替我们改成了 private，所以这一条没有拦住我们。
+
+那么只剩「不是挂载点」这一个问题。补救的办法在前面学过，用 bind mount 把这个目录挂到它自己身上。目录的内容没有任何变化，但它在挂载表里就有了自己的一行：
+
+```console
+# cd /srv; mount --bind alpine alpine; cd alpine
+# pivot_root . old
+# pwd; ls -C /
+/srv/alpine
+bin    etc    lib    mnt    opt    root   sbin   sys    usr
+dev    home   media  old    proc   run    srv    tmp    var
+```
+
+这次成功了，`/` 已经是 Alpine，还多了一个我们建的 `old`。（`pwd` 打印的 `/srv/alpine` 是 shell 自己记着的旧路径，它还没有反应过来，可以不管。）
+
+这里有个细节值得停下来想一想。`pivot_root` 是一条单独的命令，也就是 shell 生的一个孩子，是孩子去调用了那个系统调用。上一节我们看到，根目录是每个进程登记表上自己的一项，那么孩子换了根，为什么 shell 的根也跟着换了？
+
+因为内核在对调完成以后，特意多做了一步。`pivot_root` 的末尾调用了 `chroot_fs_refs()`，它把系统里的进程挨个看一遍，关键是这两行：
+
+```c
+hits += replace_path(&fs->root, old_root, new_root);
+hits += replace_path(&fs->pwd, old_root, new_root);
+```
+
+凡是根目录或者当前目录正好停在旧根上的，一律改到新根上。留在宿主机挂载空间里的那些进程不受影响，因为它们指着的是另一张表里的另一条记录，虽然内容相同，却不是同一个挂载。
+
+`chroot` 改一个指针，影响的是自己；`pivot_root` 改的是挂载表，影响的是住在这张表里的所有人。两者名字相近，分量完全不同。
+
+旧根到这里并没有消失，它就在 `/old` 下面：
+
+```console
+# exec /bin/sh
+# ls /old | wc -l
+24
+# grep PRETTY_NAME /etc/os-release /old/etc/os-release
+/etc/os-release:PRETTY_NAME="Alpine Linux v3.22"
+/old/etc/os-release:PRETTY_NAME="Red Hat Enterprise Linux 9.6 (Plow)"
+```
+
+`exec /bin/sh` 是把当前这个来自宿主机的 shell 换成 Alpine 自己的 shell，不让它继续占用旧根里的文件。
+
+现在来到最关键的一步，把旧根卸载掉，再看看挂载表：
+
+```console
+# mount -t proc proc /proc
+# wc -l < /proc/self/mountinfo
+345
+# umount -l /old; rmdir /old
+# cat /proc/self/mountinfo
+16677 7519 0:21 ... / rw,nosuid,nodev - tmpfs tmpfs rw,inode64
+16683 16677 0:1970 / /proc rw,relatime - proc proc rw
+```
+
+卸载之前是 345 行，原来的 343 行，加上 bind mount 和新挂的 `/proc`。卸载之后只剩两行：一个根，一个 `/proc`。根那一行的类型写着 `tmpfs`，是因为我把实验目录建在了内存里，换成普通磁盘，这里就是磁盘的文件系统。宿主机的几百个挂载，连同整棵目录树，都从这张表里消失了。
+
+`umount` 后面的 `-l` 是 lazy，惰性卸载：先立刻从目录树上摘下来，谁也别想再走进去，等最后一个使用者离开再真正清理。旧根下面还挂着几百个别的文件系统，用普通的方式卸载会被拒绝，说设备正忙。
+
+再运行一次刚才的逃逸程序：
+
+```console
+# escape
+I can read: PRETTY_NAME="Alpine Linux v3.22"
+```
+
+同一个程序，这次怎么走都还在 Alpine 里。它照样能把根换到 `x`，照样能一路 `cd ..` 走到顶端，只不过现在的顶端就是 Alpine 自己。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/root-switch)
+
+<strong>换根要做到退不回来，靠的是让旧的那棵树从自己的挂载表里消失。</strong> 至于宿主机，它有自己的表，旧根在那边好好的，一点都没有少。
+
+上一课我们看过 runc 的 strace，现在可以认出它后半段在做什么了：
+
+```console
+3423384 mount("/srv/demo/rootfs", "/srv/demo/rootfs", 0xc000225f60, MS_BIND|MS_REC, NULL) = 0
+...
+3423384 pivot_root(".", ".")            = 0
+...
+3423384 umount2(".", MNT_DETACH)        = 0
+```
+
+先把 rootfs 挂到自己身上，再对调，再惰性卸载，`MNT_DETACH` 就是 `-l`。唯一不同的是它两个参数写的都是 `.`，把旧根直接叠在新根上面，省去了建 `old` 目录这一步。同一个位置叠了两层，卸载时先揭掉上面那层，也就是旧根，露出来的正好是新根。
+
+顺便说一个很实用的窍门。容器换了根，宿主机却仍然能看到它里面的文件，入口是 `/proc/PID/root`。3423614 是刚才那个 shell 在宿主机上的编号：
+
+```console
+$ ls -C /proc/3423614/root/
+bin  etc   lib	  mnt  proc  run   srv	tmp  var
+dev  home  media  opt  root  sbin  sys	usr  x
+```
+
+从这个入口走进去，看到的是那个进程眼里的目录树，包括它自己挂上的东西。容器里没有 shell、没有 `cat` 的时候，可以从这里直接读它的配置文件和日志。
+
+## 目录之外，还缺几样东西
+
+根换好了，里面的世界却还不完整。看看 `/dev`：
+
+```console
+# ls -l /dev
+total 0
+# echo junk > /dev/null; ls -l /dev
+total 4
+-rw-r--r--    1 root     root             5 Dec 25 09:58 null
+```
+
+`/dev/null` 本该是一个黑洞，写进去的东西都会消失。可是这里的 `/dev` 是空的，于是那一句重定向创建了一个叫 `null` 的普通文件，5 个字节老老实实地存了下来。假如某个程序不停地往 `/dev/null` 里倒日志，它会把磁盘写满。
+
+`/dev/null` 这类文件叫设备文件，里面没有内容，只记着两个数字，主设备号和次设备号。打开它的时候，内核按这两个数字找到对应的驱动程序。`null` 是 1 和 3。我们用 `mknod` 造一个：
+
+```console
+# rm /dev/null; mount -t tmpfs none /dev; mknod -m 666 /dev/null c 1 3; echo junk > /dev/null; ls -l /dev
+total 0
+crw-rw-rw-    1 root     root        1,   3 Dec 25 09:58 null
+```
+
+开头的 `c` 表示字符设备，大小的位置上变成了 `1, 3`，写进去的东西也确实不见了。
+
+所以，解开一个 rootfs 压缩包还不够，有几样东西是内核现场提供的，不可能打在包里，每次启动容器都要现挂：
+
+- `/proc`，查看进程信息，`ps` 要靠它。
+- `/sys`，查看硬件和内核对象。
+- `/dev`，至少要有 `null`、`zero`、`urandom` 几个。有不少程序启动时就要读随机数，没有它会直接失败。
+
+只给必要的几个设备，这也是一道防线。宿主机的 `/dev` 下面有硬盘，把它整个搬进来，里面的 root 就能绕过文件系统，直接读写整块盘。
+
+## 它管不到的地方
+
+换根只解决了文件从哪里来。换完以后，进程编号、端口、内存照旧是共用的，要各自用别的办法处理。
+
+另外，如果是我们主动把宿主机的某个目录挂进了新根，那就等于自己开了一扇门。假如有人为了省事，把宿主机的 `/` 整个挂到容器的某个目录里，前面这些工夫就全白费了。检查容器安全性的时候，第一眼要看的就是它挂进了宿主机的哪些目录。
+
+## 总结
+
+`chroot` 只改登记表上的一个指针，决定从哪里开始找路，宿主机的树还在原处，所以有办法走回去。`pivot_root` 把新旧两个挂载对调，再把旧根从挂载表里卸掉，后路就没有了。它的前提是进程有自己的挂载表，这正是上一课的成果。
+
+我们还顺路弄清了一个常见的报错：文件明明在，系统却说找不到，那多半是它需要的解释器不在新根里。以及，一个能用的根目录，除了发行版的那些文件，还要有内核现场提供的 `/proc`、`/sys` 和 `/dev`。
+
+到这里，每份 notes 都能有一个完整的、属于自己的根目录了。可是新的问题也来了。我的办法是给每个容器准备一份 Alpine，它不到 10 MB，复制一份只要 0.02 秒，看不出什么。换成一个几百兆的系统目录，一台机器上跑一百个容器，难道要复制一百份吗？
+
+它们绝大多数文件一模一样，而且从来不会被改动。下一课，我们来看怎样让很多容器共用同一份文件，又互不影响。
+
+## 换个地方想一想
+
+有人写了一个简易容器，步骤是：unshare 一份自己的挂载表，把传播改成私有，bind mount 新根，pivot\_root 到新根并把旧根放在 /old，然后直接启动业务程序。它漏了什么？
+
+1. 漏了 chroot，pivot\_root 之后还要再换一次根
+2. 漏了卸载 /old，业务程序可以从那里读写宿主机的整棵目录树
+3. 没有漏，旧根放在 /old 下面，业务程序不知道它的存在
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+pivot\_root 只是把旧根挪了个位置，它仍然完整地挂在 /old 下面，直接 cd /old 就能走进去，连逃逸程序都用不着。必须用 umount -l 把它从挂载表里拿掉。不知道存在不算隔离，内核里还能走到，才是问题。
+
+</details>
 
 ## 关联实测
 
@@ -328,33 +428,17 @@ PY
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-25 实测，同一段会话。RHEL 9.6，内核 5.14.0-570.25.1.el9\_6.x86\_64，Alpine minirootfs 3.22.2。工作目录为 /srv；最后一处 mountinfo 中的真实路径已用 ... 略去。源码引自 Linux v5.14。
 
-笔记实测：用户态/内核读数与手工切根取自 2026-12-14 实录，实验期为 2026-12-11 至 2026-12-14，版本见实测环境，未在 2026-12-15 重采。数值保留，进程、路径与 Namespace 标识采用中性名称或相等关系。
+- [chroot(2) — Linux manual page](<https://man7.org/linux/man-pages/man2/chroot.2.html>)：只改变路径解析起点、不改变当前目录，以及手册中给出的逃逸说明
+- [pivot\_root(2) — Linux manual page](<https://man7.org/linux/man-pages/man2/pivot_root.2.html>)：参数限制，以及 pivot\_root(".", ".") 的用法
+- [execve(2) — Linux manual page](<https://man7.org/linux/man-pages/man2/execve.2.html>)：解释器不存在时返回 ENOENT
+- [fs/namei.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/fs/namei.c>)：follow\_dotdot 对根目录的检查
+- [fs/namespace.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/fs/namespace.c>)：pivot\_root 的实现与挂载点检查
+- [fs/binfmt\_elf.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/fs/binfmt_elf.c>)：打开 ELF 解释器的过程
+- [Alpine Linux downloads](<https://alpinelinux.org/downloads/>)：最小根目录 minirootfs 的来源
 
-2026-12-15 的独立 runc 最小 rootfs 对照使用：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3。宿主 PID 与 Namespace inode 以相等关系公开，变量由 linux-lab.py 创建。它只运行可信 lab-init，没有另采 pivot\_root trace，也没有独立采集 wait 退出码。
-
-内容修订：1。
-
-事实日期：2026-12-14
-
-适用环境：RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1
-
-- [pivot\_root 的条件和行为](<https://man7.org/linux/man-pages/man2/pivot_root.2.html>)
-- [chroot 的语义和限制](<https://man7.org/linux/man-pages/man2/chroot.2.html>)
-- [runc v1.3.3 prepareRootfs](<https://github.com/opencontainers/runc/blob/v1.3.3/libcontainer/rootfs_linux.go#L103>)
-- [OCI Runtime Spec v1.2.1 配置](<https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config.md>)
-
-</details>
-
-## 关联课程与演练
-
-- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
-- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
-- [drop ALL 写进去了，线程身上真的没能力了吗？](capabilities.md)
-
-上一篇：[从 merged 改文件，upper 里留下了什么？](overlay-copy.md) · 下一篇：[drop ALL 写进去了，线程身上真的没能力了吗？](capabilities.md)
+上一篇：[Mount Namespace：挂载表复制了一份，为什么还会漏到外面](mount-propagation.md) · 下一篇：[OverlayFS：很多容器怎样共用同一份文件](overlay-copy.md)
 
 ---
 

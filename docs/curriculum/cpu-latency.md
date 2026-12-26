@@ -562,9 +562,9 @@ sleep 10; cat /sys/fs/cgroup/system.slice/"$U-4".service/cpu.stat
 <details>
 <summary>继续读相关主题</summary>
 
-- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
-- [告警面板上的预算和 p99，自己算一遍](observe-slo.md)
-- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+- [CPU 限额：为什么机器很闲，容器却很慢](cpu-quota.md)
+- [用数字描述好不好：指标、直方图与错误预算](observe-slo.md)
+- [节点压力与驱逐：机器自己撑不住的时候](node-pressure.md)
 - [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
 
 </details>

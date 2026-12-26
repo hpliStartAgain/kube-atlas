@@ -84,9 +84,9 @@ mountRemovedInsideNamespace=true
 
 ## 关联阅读
 
-- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
-- [文件就在新根里，execve 为什么报 ENOENT？](root-switch.md)
-- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
+- [OverlayFS：很多容器怎样共用同一份文件](overlay-copy.md)
+- [换一个根目录：从 chroot 到 pivot\_root](root-switch.md)
+- [Mount Namespace：挂载表复制了一份，为什么还会漏到外面](mount-propagation.md)
 
 ---
 

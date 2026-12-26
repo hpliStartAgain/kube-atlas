@@ -1,0 +1,66 @@
+{
+  "id": "pid-proc",
+  "nodes": [
+    "父进程",
+    "子 PID 空间",
+    "PID 1",
+    "继承 procfs",
+    "新 procfs"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "ps -eo pid,ppid,args（记录进程选择参数）",
+      "stat -f /proc（看挂载的文件系统类型）",
+      "readlink /proc/{1,self}/ns/pid"
+    ]
+  },
+  "revision": 1,
+  "scene": "pid",
+  "steps": [
+    {
+      "command": "# 外层 Linux 终端：版本探针\nuname -r\nunshare --version\n# 固定实验脚本建立的 PID 1 子进程：编号采样\npython3 -c \"import os; print(os.getpid())\"",
+      "focus": 2,
+      "output": "5.14.0-570.25.1.el9_6.x86_64\nunshare from util-linux 2.37.4\n1",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "两个编号相同，NSpid 显示一层",
+          "两个编号不同，NSpid 显示两层",
+          "两个编号不同，NSpid 显示一层"
+        ]
+      },
+      "title": "先分清是谁在报版本、谁在报编号"
+    },
+    {
+      "command": "unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-old --work \"$WORK\"",
+      "focus": 3,
+      "output": "getpid=1\nproc1SamePidNamespace=false\nprocSelfEqualsGetpid=false\nnspidBeforeRemountDepth=2",
+      "title": "先不动 /proc，看继承来的那份"
+    },
+    {
+      "command": "unshare --pid --fork --kill-child=KILL --mount --propagation private -- python3 linux-lab.py --internal pid-new --work \"$WORK\"\n# pid-new 内执行：mount -t proc proc /proc -o nosuid,nodev,noexec",
+      "focus": 4,
+      "output": "getpid=1\nproc1SamePidNamespace=true\nprocSelfEqualsGetpid=true",
+      "title": "在子空间里重挂一次 procfs"
+    },
+    {
+      "command": "unshare --pid /bin/bash -c 'echo \"bash_pid=$$\"; /bin/echo \"first_child ok\"; /bin/echo \"second_child ok\"; echo \"done\"'",
+      "focus": 1,
+      "output": "bash_pid=<outer-pid>\nfirst_child ok\n/bin/bash: fork: Cannot allocate memory",
+      "title": "不带 --fork，第二个子进程就起不来了"
+    },
+    {
+      "command": "strace -f -e trace=unshare,clone,mount,sethostname unshare --uts --pid --fork --mount-proc --propagation private /bin/bash -c 'hostname syscall-demo'",
+      "focus": 4,
+      "output": "unshare(CLONE_NEWNS|CLONE_NEWUTS|CLONE_NEWPID) = 0\nclone(...) = <child-pid>\n[child] mount(\"none\", \"/\", NULL, MS_REC|MS_PRIVATE, NULL) = 0\n[child] mount(\"none\", \"/proc\", NULL, MS_REC|MS_PRIVATE, NULL) = 0\n[child] mount(\"proc\", \"/proc\", \"proc\", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) = 0\n[child] sethostname(\"syscall-demo\", 12) = 0",
+      "title": "顺着 syscall，看 procfs 是谁、在什么时候挂的"
+    },
+    {
+      "command": "# 固定脚本的 pid-new 子进程内\numount /proc\n# 父脚本检查本次叶组 cgroup.procs 与宿主挂载",
+      "focus": 0,
+      "output": "groupEmptyAfter=true（两组）\nhostOwnedMounts=0",
+      "title": "进程退了没有，挂载清了没有"
+    }
+  ]
+}

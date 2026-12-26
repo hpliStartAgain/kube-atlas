@@ -1,343 +1,777 @@
+# 节点压力与驱逐：机器自己撑不住的时候
+
 <a id="节点压力与驱逐"></a>
-
-# Pod 被驱逐了，是节点有压力还是失联了
-
-节点赶走 Pod 有两条路，一条是 kubelet 看本地资源信号，一条是控制面收不到心跳。把 Ready、Lease、资源信号和 Pod 事件排到同一条时间线上，再分别算两边的计时。
-
-## 本课问题
-
-Pod 被标成 Evicted，和节点迟迟没有心跳，这两种情况各该顺着哪条线去查？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/node-pressure) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1读节点条件与可分配资源"></a>
-
-## 步骤 1：先记下节点条件和 allocatable
-
-先看节点报了哪些条件，再记下调度能用的资源账本。节点健不健康和还剩多少可调度额度，是两件事。
-
-### 操作
-
-```bash
-kubectl describe node <node-name>
-kubectl get node <node-name> -o jsonpath='{.status.conditions}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-Conditions: Ready=True, MemoryPressure=False, DiskPressure=False, PIDPressure=False
-Allocatable: cpu 1900m, memory 3Gi（教学推演样例，以实际节点为准）
-```
-
-样例里 Ready=True，MemoryPressure、DiskPressure、PIDPressure 都是 False，allocatable 是 cpu 1900m、memory 3Gi。
-
-Ready 是节点的就绪条件，能不能接新 Pod，还要看有没有禁调度、污点和别的过滤条件。压力条件来自 kubelet 对各类资源的检查。allocatable 是容量扣掉系统预留和驱逐预留以后的数，调度器再拿它去减已经计入的 requests，它不是此刻的实时空闲量。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这是一份教学状态，不是本次采集，以实际节点为准。
-
-</details>
-
 <a id="步骤-2读心跳与租约"></a>
-
-## 步骤 2：按时间对 Node 状态和 Lease
-
-读两条心跳的时间和来源，分清是节点自己报了未就绪，还是控制面已经收不到它的更新了。
-
-### 操作
-
-```bash
-kubectl get leases -n kube-node-lease
-kubectl get node <node-name> -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastHeartbeatTime}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-lease/<node-name> 持有者为对应节点，renewTime 近期
-lastHeartbeatTime 近期
-（教学推演样例）
-```
-
-节点健康靠 Node .status 和 kube-node-lease 里的 Lease 两条心跳来判断。Lease 由 kubelet 按节点名建、按时续约。
-
-nodeStatusUpdateFrequency 的参考默认是 10 秒，实际的状态提交和租约周期按配置来看。node controller 在 node-monitor-grace-period（默认 50 秒）内一直收不到心跳，可以把 Ready 判成 Unknown，再按状态加上 unreachable 这类污点。Ready=False 则也可能是节点自己明确报了未就绪，这两种来源要分开。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。默认的 Lease 列表不一定直接列出 renewTime，摘要里的「近期续约」要读实际字段才算数。
-
-</details>
-
 <a id="步骤-3读驱逐信号与历史驱逐事件"></a>
-
-## 步骤 3：从 Evicted 记录里找资源信号
-
-先读已有的事件和 Pod 的 status.message，看是节点内存、文件系统字节还是 inode 出了问题。这个练习不制造压力。
-
-### 操作
-
-```bash
-kubectl get events -A --field-selector reason=Evicted
-kubectl get pods -A -o jsonpath='{range .items[?(@.status.reason=="Evicted")]}{.metadata.namespace}/{.metadata.name}: {.status.message}{"\n"}{end}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-（健康集群无 Evicted 事件；教学推演样例：若有则消息含 The node had condition: [DiskPressure] 或 memory.available 阈值说明）
-```
-
-资源信号有 memory.available、nodefs.available、nodefs.inodesFree、imagefs.available、imagefs.inodesFree 这几个。Linux 的参考硬阈值是 memory.available&lt;100Mi，nodefs.available&lt;10%，imagefs.available&lt;15%，两类 inodesFree&lt;5%。
-
-memory.available 是拿容量减去 cgroup 的 workingSet（工作集，算的时候会扣掉被认为可回收的非活跃文件缓存），不是直接读 free。改阈值时要看完整配置和默认值是怎么合并的，只改一项，其余几项未必还按参考默认生效。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-健康集群可能查不到 Evicted 事件，样例消息里示意的是 DiskPressure 或 memory.available 阈值说明。事件会过期，查出来是空的，以前也可能驱逐过。实际的文件系统布局和阈值以节点配置为准。
-
-</details>
-
 <a id="步骤-4对照驱逐排序规则"></a>
-
-## 步骤 4：把具体 Pod 的请求、用量和优先级对上
-
-表格给出了 QoS 和 priority，requests 那条查询只列了第一个容器。先把同一个 Pod 的实际资源和用量补齐，再看这些字段在内存压力下怎么参与排序。
-
-### 先预测
-
-只看节点内存压力触发的驱逐。下面哪类 Pod 更可能先被赶走？
-
-1. BestEffort 永远排第一，不考虑优先级
-2. 用量最高的 Guaranteed Pod
-3. 最近创建的 Pod，按创建时间排序
-4. 用量超 requests 的低优先级 Burstable
-
-### 操作
-
-```bash
-kubectl get pods -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,QOS:.status.qosClass,PRIORITY:.spec.priority'
-kubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}: requests={.spec.containers[0].resources.requests}{"\n"}{end}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-（教学推演样例：列出各 Pod 的 QoS、优先级与 requests，用于排序对照）
-```
-
-内存压力下的排序，先看用量有没有超过 requests，再看 Pod 优先级和超出了多少。超了 requests 的低优先级 Burstable，可能排在高优先级的 BestEffort 前面。Guaranteed 和用量没超 requests 的 Burstable，一般在后面那组。
-
-QoS 名字本身不是排序的键，它只是反映资源怎么配的。BestEffort 的 requests 是 0，所以常落在超出请求的那组。但谁先被赶还要看优先级，不一定第一个就是它。其他压力信号各有各的排序规则。
-
-答案：第 4 项。
-
-先看落没落进超过 requests 的那组，再比优先级，低优先级的 Burstable 可能比高优先级的 BestEffort 先走。Guaranteed 和没超 requests 的 Burstable 一般在后面。
-
-「BestEffort 永远第一」是最常见的记法，它确实常超出自己为 0 的请求，但这种说法把优先级漏掉了。用量的绝对值大、创建时间新，单拿出来都顶替不了这几个条件。真实的顺序要拿同一时刻的请求、用量、优先级和压力类型来排，光看 QoS 表说不准。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这组命令没采实际用量，requests 也只投影了第一个容器，靠这份列表算不出全节点真实的驱逐顺序。
-
-</details>
-
 <a id="步骤-5分清失联驱逐与压力驱逐的时间窗口"></a>
-
-## 步骤 5：污点容忍和本地压力，各算各的时间
-
-读 Pod 的容忍和节点的污点，找出计时从哪儿开始，再拿来和 kubelet 的压力处理比。
-
-### 操作
-
-```bash
-kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'
-kubectl get node <node-name> -o jsonpath='{.spec.taints}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-tolerations: node.kubernetes.io/not-ready 与 unreachable，effect NoExecute，tolerationSeconds 300（默认自动添加）
-（教学推演样例）
-```
-
-普通 Pod 一般由默认准入加上 not-ready、unreachable 的 NoExecute 容忍，tolerationSeconds=300。这大约 5 分钟，从对应污点生效以后开始算。最后一次业务成功、断线的那一刻，都不是起点。显式写了容忍或者控制器另有配置，行为会变，DaemonSet 对这两类污点一般默认无限容忍。
-
-压力驱逐由 kubelet 在本地处理，按硬阈值，或者软阈值加宽限期，不会去等上面那段失联容忍。NoSchedule 管的是新调度，NoExecute 会把已有的 Pod 赶走，两种效果也要分开看。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学样例。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="心跳grace-period-与污点的时间线"></a>
-
-### 失联的时间线：采样、判定、容忍各算各的
-
-kubelet 用 Node .status 和 Lease 发心跳。nodeStatusUpdateFrequency 参考默认 10 秒，状态什么时候上报，还受实际的提交配置和状态变化影响。Lease 按节点名放在 kube-node-lease 里，时长由 nodeLeaseDurationSeconds 控制，用一个更轻的对象承接高频续约，减轻 Node 的写入负担。
-
-node-monitor-period 参考默认 5 秒，node-monitor-grace-period 默认 50 秒。控制面一直收不到心跳，可以把 Ready 置成 Unknown，节点自己明确报的 False 是另一种未就绪证据。接下来按状态处理 node.kubernetes.io/not-ready 或 unreachable 这类污点，实际的 effect 和时间要记下来。
-
-DefaultTolerationSeconds 一般给普通 Pod 加上这两类 NoExecute 污点的 300 秒容忍。容忍从对应污点生效以后算起，前面那段失联判定的时间省不掉。显式设置会改掉默认行为，DaemonSet 默认可以无限容忍这两类污点。
-
-压力驱逐不走这条失联时间线，kubelet 看的是本地信号和阈值。NotReady 不等于所有 Pod 马上被删，压力事件也不能算到 node controller 头上。这些参考默认值只是读配置时拿来对照的，真实的时间线要每个阶段都有记录。
-
 <a id="驱逐信号排序与-qos-的真实边界"></a>
 
-### 压力信号和 Evicted，跟容器 OOM 怎么区分
+第十部分 让集群长期运转
 
-memory.available 是容量减 workingSet，数据来自节点的 cgroup 统计。nodefs.available/inodesFree 看的是节点文件系统，imagefs 对应镜像等所在的文件系统，可写层具体放在哪，取决于节点布局。磁盘字节和 inode 是两种独立的资源，只看 df 的容量，可能漏掉 inode 耗尽。
+容器的上限管得住自己，却管不住整台机器被所有人一起吃光。这一课把节点逼到内存、进程编号和磁盘三条红线，看 kubelet 驱逐与 Linux 内核 OOM 怎样赛跑，再拉掉一台机器的电源，分清资源压力和节点失联两套完全不同的驱逐。
 
-Linux 参考硬阈值是 memory.available&lt;100Mi、nodefs.available&lt;10%、imagefs.available&lt;15%、nodefs.inodesFree&lt;5%、imagefs.inodesFree&lt;5%。自己定阈值时，要看完整阈值和默认值的合并配置，软阈值还可以设宽限期。kubelet 会先清理已退出的容器和没用的镜像，回收不够，再按对应的压力挑 Pod。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/node-pressure) · 约 49 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-内存排序会看是否超 requests、优先级和超出了多少，QoS 本身不是直接的排序键。其他资源怎么排，要看是哪种信号，别照搬内存的规则。只列 QoS、priority 和第一个容器的 requests，也顶替不了完整的用量证据。
+上一部分我们给集群添了控制器、给 Pod 塞进代理，又给高风险应用套上了轻量虚拟机。多出来的每一兆内存和临时文件，最终都压在同一台节点的物理资源上。
 
-压力驱逐会让 Pod 进入 Failed、reason=Evicted，API 对象可能还留着。上层控制器可以建一个新 UID 的替代副本，再由调度器挑位置。OOMKilled 则是容器退出，会不会在原 Pod 里重启，看 restartPolicy，137 也要结合 reason 来判断。两者的对象身份、事件来源和后续动作，要分开记。
+申请与上限那一课看过单个容器撞上 `memory.max` 被内核杀掉，也留了一个问题：大家合起来把整台机器的内存、磁盘或进程编号吃光时，先赶走谁，又由谁来赶？
 
-</details>
+这其实是一场赛跑。一边是节点上的 kubelet，每十秒看一次整机水位，排好队、一次请走一个 Pod；另一边是 Linux 内核，在连一页内存都分不出来的那一刻直接按分数杀进程。谁先到，要看阈值留了多少余地，也要看资源涨得多快。
 
-<details>
-<summary>看系统对象与关系</summary>
+## 机器不会把全部家当都分出去
 
-## 系统对象与关系
+本课的动作都在 node-2（2 个 CPU、约 2.4 GiB 内存、19 GiB 根分区、swap 为 0）和 node-3 上，在 node-1 上观察。先查 node-2 报出的总量 `capacity`、可分配量 `allocatable` 和 kubelet 配置：
 
-| 对象 | 观察线索 |
-| --- | --- |
-| kubelet | 资源读数是什么时候的 |
-| Node 状态与 Lease | 条件和 Lease 是否同次采样 |
-| node lifecycle 控制器 | 失联判定用了哪些记录 |
-| 驱逐信号 | 哪个信号到了阈值 |
-| Pod QoS 与优先级 | 实际用量超过请求量了吗 |
-| 污点与容忍 | 污点和动作分别作用在谁身上 |
+```console
+[node-1]$ kubectl get node node-2 -o json | jq -c '.status | {capacity, allocatable}'; kubectl get --raw /api/v1/nodes/node-2/proxy/configz | jq '.kubeletconfig | {evictionHard, evictionSoft, systemReserved, kubeReserved, enforceNodeAllocatable, evictionPressureTransitionPeriod, imageGCHighThresholdPercent, imageGCLowThresholdPercent, imageMinimumGCAge}'
+{"capacity":{"cpu":"2","ephemeral-storage":"19776492Ki","hugepages-1Gi":"0","hugepages-2Mi":"0","memory":"2512804Ki","pods":"50"},"allocatable":{"cpu":"2","ephemeral-storage":"18226014998","hugepages-1Gi":"0","hugepages-2Mi":"0","memory":"2410404Ki","pods":"50"}}
+{
+  "evictionHard": {
+    "imagefs.available": "15%",
+    "imagefs.inodesFree": "5%",
+    "memory.available": "100Mi",
+    "nodefs.available": "10%",
+    "nodefs.inodesFree": "5%"
+  },
+  "evictionSoft": null,
+  "systemReserved": null,
+  "kubeReserved": null,
+  "enforceNodeAllocatable": [
+    "pods"
+  ],
+  "evictionPressureTransitionPeriod": "5m0s",
+  "imageGCHighThresholdPercent": 85,
+  "imageGCLowThresholdPercent": 80,
+  "imageMinimumGCAge": "2m0s"
+}
+[node-2]$ echo $(($(cat /sys/fs/cgroup/kubepods.slice/memory.max) / 1024)) Ki; df -B1 --output=size / | tail -1; cat tune.sh; ./tune.sh default
+2512804 Ki
+20251127808
+#!/bin/bash
+# tune.sh <default|early|soft|pid|down>：在 node-2 上改 kubelet 的配置再重启它，每次都从原来那份改起。down 还原
+f=/var/lib/kubelet/config.yaml; b=/root/kubelet.config.bak
+[ -f $b ] || cp $f $b; cp $b $f
+sed -i 's/^evictionPressureTransitionPeriod: .*/evictionPressureTransitionPeriod: 30s/' $f       # 压力解除后再观察多久，默认 5 分钟
+rest='nodefs.available: 10%, nodefs.inodesFree: 5%, imagefs.available: 15%, imagefs.inodesFree: 5%'  # 只写一项的话，其余默认值会变成 0，所以要写全
+case $1 in
+early) echo "evictionHard: {memory.available: 500Mi, $rest}" >> $f;;
+soft) echo "evictionHard: {memory.available: 100Mi, $rest}
+evictionSoft: {memory.available: 900Mi}
+evictionSoftGracePeriod: {memory.available: 20s}
+evictionMaxPodGracePeriod: 5" >> $f;;
+pid) echo "evictionHard: {pid.available: 18k, memory.available: 100Mi, $rest}" >> $f;;
+down) mv $b $f;;
+esac
+grep '^eviction' $f; systemctl restart kubelet
+evictionPressureTransitionPeriod: 30s
+```
 
-</details>
+先比内存这一项。总量是 2512804 Ki，可分配只有 2410404 Ki，正好少了 102400 Ki，也就是 100 MiB。扣掉的就是上面 `evictionHard` 里写的 `memory.available`，它叫硬阈值，可用内存低于这条线，kubelet 就马上动手。
 
-## 迁移练习
+磁盘也一样：18226014998 字节正好是 19776492 Ki 的九成，扣掉的是 `nodefs.available` 的 10%。调度器算座位时看的是 `Allocatable`（可分配），不是机器总量。
 
-换一个场景，再用刚才的机制判断一次。
+翻看 kubelet 算保留量的源码，调度要扣掉的是三项之和：
 
-Pod 是 Failed、reason=Evicted，消息里有 The node had condition: \[DiskPressure\]。先查什么？
+pkg/kubelet/cm/node\_container\_manager\_linux.go:279-299（Kubernetes v1.34.10）
 
-1. 查节点文件系统容量、inode 与驱逐事件
-2. 查容器 lastState 的 exitCode 是否为 137
-3. 原地重启这个 Pod 的容器并观察
-4. 扩大该 Pod 使用的 PVC
+```go
+func (cm *containerManagerImpl) GetNodeAllocatableReservation() v1.ResourceList {
+	evictionReservation := hardEvictionReservation(cm.HardEvictionThresholds, cm.capacity)
+	result := make(v1.ResourceList)
+	for k := range cm.capacity {
+		value := resource.NewQuantity(0, resource.DecimalSI)
+		if cm.NodeConfig.SystemReserved != nil {
+			value.Add(cm.NodeConfig.SystemReserved[k])
+		}
+		if cm.NodeConfig.KubeReserved != nil {
+			value.Add(cm.NodeConfig.KubeReserved[k])
+		}
+		if evictionReservation != nil {
+			value.Add(evictionReservation[k])
+		}
+		if !value.IsZero() {
+			result[k] = *value
+		}
+	}
+	return result
+}
+```
+
+这里的 `systemReserved`（给系统服务）和 `kubeReserved`（给 kubelet 和容器运行时）在实验机上都为空，仅据源码与官方文档说明。生产节点应当写上这两项，免得系统进程和业务抢内存。
+
+注意 `kubepods.slice` 的 `memory.max` 依然是 2512804 Ki。同文件里算总目录上限时只扣前两项、不扣硬阈值，所以这 100 MiB 只在调度时预留，真跑起来容器们照样能把机器吃满。
+
+为后面少等，tune.sh 把压力解除后的观察期 `evictionPressureTransitionPeriod` 从默认 5 分钟改成 30 秒。
+
+改 `evictionHard` 时只写一项会把其余默认项清零，所以脚本把五项写全（也可开 `mergeDefaultEvictionSettings: true`）。
+
+kubelet 监控五类驱逐信号，各自对应节点上的条件：
+
+| 信号 | 看哪里 | 默认硬阈值 | 节点条件 |
+| --- | --- | --- | --- |
+| memory.available | 总内存减去整机工作集 | 100Mi | MemoryPressure |
+| nodefs.available / nodefs.inodesFree | kubelet 目录磁盘与 inode | 10% / 5% | DiskPressure |
+| imagefs.available / imagefs.inodesFree | 镜像与可写层磁盘与 inode | 15% / 5% | DiskPressure |
+| pid.available | 整机还能起多少进程 | 无默认值 | PIDPressure |
+
+node-2 只有一个分区，两种磁盘信号看的是同一块盘，先撞上 15% 那条线。
+
+那 `memory.available` 怎样算？页缓存那一课说过，节点压力依据的也是整机工作集。我们用 avail.sh 照 kubelet 的算法算「可用」，在清缓存、读 600 MiB 文件和再读三遍后与内核的 `MemAvailable` 对比：
+
+```console
+[node-2]$ cat avail.sh; ./avail.sh; dd if=/dev/urandom of=/root/big bs=1M count=600 2> /dev/null; sync; echo 3 > /proc/sys/vm/drop_caches; echo; echo "清掉页缓存以后："; ./avail.sh; cat /root/big > /dev/null; echo; echo "读一遍 600 MiB 的文件以后："; ./avail.sh; for i in 1 2 3; do cat /root/big > /dev/null; done; echo; echo "再读三遍以后："; ./avail.sh; rm /root/big; echo 3 > /proc/sys/vm/drop_caches
+#!/bin/bash
+# avail.sh：照 kubelet 的算法，用这台机器的两个文件算出「还有多少内存可用」，再和内核自己的估计比
+g(){ awk -v k=$1 '$1==k {print $2}' /sys/fs/cgroup/memory.stat; }; m(){ awk -v k=$1: '$1==k {print $2*1024}' /proc/meminfo; }
+T=$(m MemTotal); A=$(g anon); F=$(g file); I=$(g inactive_file); M=1048576
+echo "总数 $((T/M))  匿名 $((A/M))  页缓存 $((F/M))（其中不活跃 $((I/M))）  工作集 = 匿名 + 页缓存 - 不活跃 = $(((A+F-I)/M))"
+echo "kubelet 的可用 = 总数 - 工作集 = $(((T-A-F+I)/M)) MiB；  内核的 MemAvailable $(($(m MemAvailable)/M)) MiB，MemFree $(($(m MemFree)/M)) MiB"
+总数 2453  匿名 193  页缓存 321（其中不活跃 9）  工作集 = 匿名 + 页缓存 - 不活跃 = 505
+kubelet 的可用 = 总数 - 工作集 = 1948 MiB；  内核的 MemAvailable 1900 MiB，MemFree 1766 MiB
+
+清掉页缓存以后：
+总数 2453  匿名 193  页缓存 199（其中不活跃 5）  工作集 = 匿名 + 页缓存 - 不活跃 = 387
+kubelet 的可用 = 总数 - 工作集 = 2066 MiB；  内核的 MemAvailable 1929 MiB，MemFree 1917 MiB
+
+读一遍 600 MiB 的文件以后：
+总数 2453  匿名 193  页缓存 800（其中不活跃 605）  工作集 = 匿名 + 页缓存 - 不活跃 = 387
+kubelet 的可用 = 总数 - 工作集 = 2065 MiB；  内核的 MemAvailable 1966 MiB，MemFree 1354 MiB
+
+再读三遍以后：
+总数 2453  匿名 193  页缓存 800（其中不活跃 605）  工作集 = 匿名 + 页缓存 - 不活跃 = 387
+kubelet 的可用 = 总数 - 工作集 = 2065 MiB；  内核的 MemAvailable 1965 MiB，MemFree 1353 MiB
+```
+
+读完 600 MiB 文件，`MemFree` 从 1917 掉到 1354 MiB，kubelet 的可用只从 2066 变到 2065 MiB。不活跃页缓存被扣掉了，所以顺序读大文件不会引来驱逐。但活跃页缓存仍算进工作集，不能把「页缓存不算」说死。
+
+真正危险的是另一个落差：清缓存后 kubelet 报 2066 MiB，内核的 `MemAvailable` 只报 1929 MiB，差了 137 MiB。
+
+原因在 cgroup v2 统计口径（`opencontainers/cgroups/fs2/memory.go`）：它只把 `anon + file` 算作内存用量，漏掉了内核自己占的那些：页表、内核栈、内核各种小对象（日志里的 slab），还有内核永远给自己留着应急的一小块。
+
+另外据官方文档，有的节点会预先锁定一批大块的连续内存，留给特定程序用，这叫大页。从 v1.37 起，算可用内存时默认先把大页扣掉。
+
+## 一场赛跑：kubelet 驱逐还是内核先杀
+
+我们在 node-2 上放五个 Pod 测试内存耗尽。里面跑的 eat 程序收三个参数：先占多少 MiB、每秒再多要多少 MiB、涨到多少停：
+
+- keep：申请等于上限（Guaranteed），申请 200 MiB，用 150 MiB；
+- within：只写内存申请 200 MiB（Burstable），用 100 MiB，没超申请；
+- quiet：没写任何资源（BestEffort），跑着 notes，只用几 MiB；
+- vip：高优先级 1000，申请 50 MiB 却占 750 MiB，超出申请最多；
+- over：普通优先级 0，申请 100 MiB，先占 200 MiB 再每秒涨 5 MiB，另挂 `minAvailable: 1` 的 PDB。
+
+先用默认 100 MiB 硬阈值跑。watch.sh 每秒轮询 kubelet 算出的可用内存、条件、污点和各 Pod 状态，有变化才打印；ev.sh 挑出 kubelet 驱逐管理器的日志：
+
+```console
+[node-1]$ cat cast.yaml over.yaml; kubectl apply -f cast.yaml; kubectl wait --for=condition=Ready pod keep within quiet vip; sleep 12
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: vip}
+value: 1000
+---
+apiVersion: v1
+kind: Pod                                             # 申请等于上限，用 150
+metadata: {name: keep, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["150", "0", "150"], resources: {requests: {cpu: 10m, memory: 200Mi}, limits: {cpu: 10m, memory: 200Mi}}}]
+---
+apiVersion: v1
+kind: Pod                                             # 申请 200，用 100，没超过申请
+metadata: {name: within, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["100", "0", "100"], resources: {requests: {memory: 200Mi}}}]
+---
+apiVersion: v1
+kind: Pod                                             # 什么都没写，但只用几 MiB
+metadata: {name: quiet, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: notes, image: "docker.io/library/notes:v2"}]
+---
+apiVersion: v1
+kind: Pod                                             # 申请 50，用 750，超出最多；但优先级高
+metadata: {name: vip, namespace: demo}
+spec:
+  priorityClassName: vip
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["750", "0", "750"], resources: {requests: {memory: 50Mi}}}]
+apiVersion: v1
+kind: Pod                                             # 申请 100，先用 200，然后每秒多要 5
+metadata: {name: over, namespace: demo, labels: {app: over}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["200", "5", "3000"], resources: {requests: {memory: 100Mi}}}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget                             # 要求 over 一个都不能少
+metadata: {name: over, namespace: demo}
+spec: {minAvailable: 1, selector: {matchLabels: {app: over}}}
+priorityclass.scheduling.k8s.io/vip created
+pod/keep created
+pod/within created
+pod/quiet created
+pod/vip created
+pod/keep condition met
+pod/within condition met
+pod/quiet condition met
+pod/vip condition met
+[node-1]$ kubectl apply -f over.yaml; ./watch.sh 170 memory
+pod/over created
+poddisruptionbudget.policy/over created
+10:05:57 可用 1023 MiB  MemoryPressure=False 污点=  keep=running over=ContainerCreating quiet=running vip=running within=running
+10:05:58 可用 966 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+...
+10:07:28 可用 300 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+...
+10:08:19 可用 270 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:08:41 可用 227 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:08:42 可用 1127 MiB  MemoryPressure=False 污点=  keep=running over=OOMKilled quiet=running vip=running within=running
+10:08:43 可用 1127 MiB  MemoryPressure=False 污点=  keep=running over=running(重启1) quiet=running vip=running within=running
+[node-2]$ cat ev.sh; ./ev.sh "$(cat t0)" 8; journalctl -k --since "$(cat t0)" -o short-precise --no-hostname | grep -E "Killed process|invoked oom" | cut -c8-260 | head -6; journalctl -k --since "$(cat t0)" -o cat | grep -m1 -A12 "^Mem-Info"; journalctl -u kubelet --since "$(cat t0)" -o cat | grep "Housekeeping took" | sort -t= -k4 | tail -2 | cut -c1-200
+#!/bin/bash
+# ev.sh <起始时刻>：从 kubelet 日志里挑出驱逐管理器的话
+journalctl -u kubelet --since "$1" -o cat | grep -E 'eviction_manager|image_gc_manager|SystemOOM|oom' | grep -vE 'no resources are starved|Eviction manager: (synchronize|starting)' | sed -E 's/^.[0-9]{4} ([0-9:.]{12})[0-9]* +[0-9]+ ([a-z_]+\.go):[0-9]+\]/\1 \2/' | cut -c1-260 | awk '{k=substr($0,14)} !(k in s){s[k]=1; print}' | head -${2:-30}
+10:08:40.681235 kernel: kubelet invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-999
+10:08:41.322649 kernel: Out of memory: Killed process 371608 (eat) total-vm:2266376kB, anon-rss:1040864kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:2120kB oom_score_adj:960
+...
+Mem-Info:
+active_anon:312617 inactive_anon:268525 isolated_anon:0
+ active_file:0 inactive_file:10 isolated_file:0
+ unevictable:0 dirty:0 writeback:0
+ slab_reclaimable:6317 slab_unreclaimable:9216
+ mapped:147 shmem:2047 pagetables:2151
+...
+ free:19896 free_pcp:0 free_cma:0
+...
+E1226 10:08:41.049133  370666 kubelet.go:2623] "Housekeeping took longer than expected" err="housekeeping took too long" expected="1s" actual="5.32s"
+```
+
+可用内存刚掉到 227 MiB，离默认 100 MiB 还远，over 就被内核杀了。ev.sh 一行驱逐记录都没有，`MemoryPressure` 全程是 `False`。
+
+内核账本把原因写明了：匿名页合 2270 MiB，页缓存只剩 10 页，空闲页落到 19896 页（约 78 MiB），撞上了内核保命底线。上一节那个一百多兆的统计盲区让 kubelet 以为还有余地，其实早分不出页了。
+
+出事前机器已经很慢：页缓存挤光后代码页反复回读，kubelet 本该 1 秒做完的巡查花了 5.32 秒。最后整机 OOM 杀掉 over，容器在原 Pod 里原地重启。注意这是 2.4 GiB 小内存机器的实测，大内存节点表现不同。
+
+既然 100 MiB 来不及，我们用 `./tune.sh early` 把硬阈值抬到 500 MiB，清空后重放五个 Pod。动手前先猜一下：
+
+先猜一下：硬阈值抬高到 500 MiB，且走驱逐接口请 over 离开已被它的 PDB（minAvailable: 1）拒绝。现在 over 每秒涨 5 MiB 跌破 500 MiB，kubelet 第一个请走谁？
+
+1. quiet，因为它是唯一没写申请的 BestEffort Pod
+2. vip，因为它占了 750 MiB，超出申请最多
+3. over，因为它优先级不如 vip，又比 quiet 超出得多
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 1 项。
+答案：第 3 项。
 
-先把节点文件系统的容量、inode、驱逐信号和阈值对起来，分清是 nodefs 还是 imagefs、实际缺的是哪样。Evicted 加 DiskPressure，已经直接指了这个方向。
-
-137 属于容器 OOM 那条线，要看 lastState、reason 那一组证据，解释不了磁盘驱逐。Pod 已经终止了，原地重启容器也治不了节点压力。PVC 扩容只对那块卷的容量问题有用，得先证明它和受压的文件系统有关系，看到 DiskPressure 就扩卷是走错了方向。
+kubelet 排队不看 QoS 等级，依次比「是否超申请」「优先级」「超出量」。quiet、over、vip 都超了申请，vip 优先级高退后，同级里 over 超出约 270 MiB、quiet 只用几 MiB，因此 over 排第一。PDB 只在 API Server 的驱逐接口拦截，挡不住本机 kubelet。
 
 </details>
 
-## 改变一个条件
+看实测结果。先核对改完阈值后的 `allocatable`，再测试走驱逐接口请 over 走，然后让 over 把水位压过 500 MiB；污点一亮，就再提交一个不写申请、指定要去 node-2 的新 Pod late，看它进不进得来：
 
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
-
-nodefs 的字节和 inode，是哪一项越过了阈值？
-
-Linux 节点，只看 nodefs，其他驱逐信号正常，状态已经收敛。分别切换可用字节和空闲 inode 落在硬阈值的哪一侧。
-
-| 组别 | 可用字节 | 空闲 inode | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 高于硬阈值 | 高于硬阈值 | 两项均未触发 nodefs 压力 | 可用字节和 inode 都在阈值上面，这两项不会触发 DiskPressure。 | 读同一个文件系统的两项数值和阈值，留意别混进别的文件系统的采样。 |
-| B | 高于硬阈值 | 低于硬阈值 | 字节尚足，inode 已触发压力 | inode 低于阈值就能单独触发 DiskPressure。容量够用，inode 也可能不够。 | 把 nodefs.inodesFree、配置的阈值和压力条件对起来，可用字节也一并记下。 |
-| C | 低于硬阈值 | 高于硬阈值 | 字节触发压力，inode 尚足 | nodefs.available 低于阈值就会触发，用不着 inode 也一起不够。 | 看同一时刻的可用字节、阈值、inode 余量和压力条件。 |
-| D | 低于硬阈值 | 低于硬阈值 | 字节与 inode 都触发压力 | 两个信号都满足压力条件，腾出了字节以后，还要看 inode 有没有一起恢复。 | 两项缺口和条件的更新时间分开留，光看一个 DiskPressure，分不出是哪一项造成的。 |
-
-</details>
-
-## 独立复现与预检
-
-在可丢弃的测试集群里，用获授权的只读 kubectl 身份观察，不建对象，不制造压力。节点侧的 kubelet 配置是可选读取，要单独授权。先选定具体的节点和命名空间里的 Pod，把占位符换掉。没有可用节点或权限不够时，记下来并停止。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-kubectl get nodes -o wide
-kubectl describe node <node-name>
-kubectl get node <node-name> -o jsonpath='{.status.conditions}'
-kubectl get leases -n kube-node-lease
-kubectl get events -A --field-selector reason=Evicted
-kubectl get pods -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,QOS:.status.qosClass,PRIORITY:.spec.priority'
-kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'
+```console
+[node-1]$ kubectl get node node-2 -o json | jq -c '.status | {capacity: .capacity.memory, allocatable: .allocatable.memory}'
+{"capacity":"2512804Ki","allocatable":"2000804Ki"}
+...
+[node-1]$ cat evict.json; kubectl apply -f over.yaml; kubectl wait --for=condition=Ready pod/over > /dev/null; sleep 2; echo "走驱逐接口请 over 离开："; kubectl create --raw /api/v1/namespaces/demo/pods/over/eviction -f evict.json; (sleep 1; while ! kubectl get node node-2 -o jsonpath="{.spec.taints[*].key}" | grep -q memory; do sleep 1; done; kubectl apply -f late.yaml > /dev/null) & ./watch.sh 120 memory
+{"apiVersion": "policy/v1", "kind": "Eviction", "metadata": {"name": "over", "namespace": "demo"}}
+pod/over created
+poddisruptionbudget.policy/over created
+走驱逐接口请 over 离开：
+Error from server (TooManyRequests): Cannot evict pod as it would violate the pod's disruption budget.
+10:10:06 可用 929 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:10:19 可用 678 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:10:32 可用 581 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:10:45 可用 533 MiB  MemoryPressure=False 污点=  keep=running over=running quiet=running vip=running within=running
+10:10:50 可用 481 MiB  MemoryPressure=False 污点=  keep=running over=Evicted quiet=running vip=running within=running
+10:10:58 可用 921 MiB  MemoryPressure=False 污点=  keep=running over=Evicted quiet=running vip=running within=running
+10:11:01 可用 921 MiB  MemoryPressure=True 污点=memory-pressure  keep=running late=Pending over=Evicted quiet=running vip=running within=running
+...
+10:11:32 可用 915 MiB  MemoryPressure=False 污点=  keep=running late=ContainerCreating over=Evicted quiet=running vip=running within=running
+10:11:33 可用 915 MiB  MemoryPressure=False 污点=  keep=running late=running over=Evicted quiet=running vip=running within=running
 ```
 
-预期与验证：把节点条件、allocatable、Lease 字段、Pod 的 QoS、优先级和容忍分别记下来。默认的 300 秒容忍要看实际 Pod 字段才算数，没看到 Evicted，只表示当前留存的记录里没有。要完整判断 QoS 或驱逐顺序，还需要所有容器的 requests/limits 和实际用量，这组只读命令没有采完整用量。
+再看 over 的状态、late 的调度事件，以及 node-2 上 kubelet 排出的整张名单：
 
+```console
+[node-1]$ ...; kubectl get pod over -o json | jq -c '.status | {phase, reason, message, conditions: [.conditions[] | select(.type=="DisruptionTarget") | {type, reason, message}]}'; kubectl get events --field-selector involvedObject.name=late -o custom-columns=原因:.reason,内容:.message; ...; kubectl get pods; kubectl get pdb
+...
+{"phase":"Failed","reason":"Evicted","message":"The node was low on resource: memory. Threshold quantity: 500Mi, available: 493128Ki. Container eat was using 379152Ki, request is 100Mi, has larger consumption of memory. ","conditions":[{"type":"DisruptionTarget","reason":"TerminationByKubelet","message":"The node was low on resource: memory. Threshold quantity: 500Mi, available: 493128Ki. Container eat was using 379152Ki, request is 100Mi, has larger consumption of memory. "}]}
+原因                 内容
+FailedScheduling   0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling.
+Scheduled          Successfully assigned demo/late to node-2
+...
+NAME     READY   STATUS    RESTARTS   AGE
+keep     1/1     Running   0          2m28s
+late     1/1     Running   0          67s
+over     0/1     Error     0          2m4s
+quiet    1/1     Running   0          2m28s
+vip      1/1     Running   0          2m28s
+within   1/1     Running   0          2m28s
+NAME   MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+over   1               N/A               0                     2m5s
+[node-2]$ ./ev.sh "$(cat t0)"; echo "内核杀了 $(journalctl -k --since "$(cat t0)" -o cat | grep -c "Killed process") 个"
+10:10:50.032 eviction_manager.go "Eviction manager: attempting to reclaim" resourceName="memory"
+10:10:50.032 eviction_manager.go "Eviction manager: must evict pod(s) to reclaim" resourceName="memory"
+10:10:50.033 eviction_manager.go "Eviction manager: pods ranked for eviction" pods=["demo/over","demo/quiet","demo/vip","kube-system/kube-proxy-klrgn","demo/keep","demo/within","kube-system/coredns-c8ccb745-hkfl5","kube-flannel/kube-flannel-ds-phxz7"]
+10:10:50.191 eviction_manager.go "Eviction manager: pod is evicted successfully" pod="demo/over"
+10:10:50.191 eviction_manager.go "Eviction manager: pods evicted, waiting for pod to be cleaned up" pods=["demo/over"]
+10:10:51.192 eviction_manager.go "Eviction manager: pods successfully cleaned up" pods=["demo/over"]
+内核杀了 0 个
+```
 
-## 清理
+这次 kubelet 赢了，内核杀 0 个。代价也很直白：阈值抬到 500 MiB，可分配内存立刻降到 2000804 Ki，平时少分出 400 MiB。
 
-本实验只读，不建对象，不用删资源。做了可选的节点读取的话，再看一眼有没有写过文件、改过配置。
+开头走驱逐接口，API Server 尊重 PDB 回了 429；水位跌到 481 MiB 时，kubelet 直接把 over 请走，完全不问 PDB。
 
-## 关联实测
+over 被赶走后停在 `Failed`，原因是 `Evicted`，不再原地重启（Deployment 管的会在别处补）。注意 `kubectl get pods` 只显示 `Error`，真要确认是不是被驱逐，得看 `.status.reason`。
 
-本条采用阅读与自行验证，复现条件见上文。
+kubelet 每轮只请走一个，清完后可用回到 921 MiB，其余四个不动。
+
+十秒后节点才报出 `MemoryPressure=True` 与污点，把新来的 late 挡在 `Pending`，满 30 秒观察期（默认 5 分钟）撤掉污点后它才调度上去。
+
+kubelet 排队的规则就在这十几行源码里：
+
+pkg/kubelet/eviction/helpers.go:816-833（Kubernetes v1.34.10）
+
+```go
+// rankMemoryPressure orders the input pods for eviction in response to memory pressure.
+// It ranks by whether or not the pod's usage exceeds its requests, then by priority, and
+// finally by memory usage above requests.
+func rankMemoryPressure(pods []*v1.Pod, stats statsFunc) {
+	orderedBy(exceedMemoryRequests(stats), priority, memory(stats)).Sort(pods)
+}
+
+// rankPIDPressure orders the input pods by priority in response to PID pressure.
+func rankPIDPressure(pods []*v1.Pod, stats statsFunc) {
+	orderedBy(priority, process(stats)).Sort(pods)
+}
+
+// rankDiskPressureFunc returns a rankFunc that measures the specified fs stats.
+func rankDiskPressureFunc(fsStatsToMeasure []fsStatsType, diskResource v1.ResourceName) rankFunc {
+	return func(pods []*v1.Pod, stats statsFunc) {
+		orderedBy(exceedDiskRequests(stats, fsStatsToMeasure, diskResource), priority, disk(stats, fsStatsToMeasure, diskResource)).Sort(pods)
+	}
+}
+```
+
+三种排法都是先比第一项，平手再比第二项。内存下超申请的排前半截，再按优先级和超出量排，并不直接看 QoS 等级——BestEffort 的 quiet 因为只用几 MiB，排在 over 后面。
+
+阈值抬高到 500 MiB 就高枕无忧了吗？删掉 late 和 over，留着另外四个，放进一个叫 rush 的 Pod：申请 600 MiB，每秒涨 2000 MiB：
+
+```console
+[node-1]$ cat rush.yaml; kubectl get pods; kubectl apply -f rush.yaml; ./watch.sh 45 memory
+apiVersion: v1
+kind: Pod                                             # 申请 600，每秒多要 2000
+metadata: {name: rush, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  restartPolicy: Never
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["10", "2000", "3000"], resources: {requests: {memory: 600Mi}}}]
+...
+pod/rush created
+10:12:17 可用 909 MiB  MemoryPressure=False 污点=  keep=running quiet=running rush=ContainerCreating vip=running within=running
+10:12:18 可用 909 MiB  MemoryPressure=False 污点=  keep=running quiet=running rush=running vip=running within=running
+10:12:21 可用 1059 MiB  MemoryPressure=False 污点=  keep=running quiet=running rush=OOMKilled vip=OOMKilled within=running
+10:12:22 可用 1059 MiB  MemoryPressure=False 污点=  keep=running quiet=running rush=OOMKilled vip=running(重启1) within=running
+[node-2]$ journalctl -k --since "$(cat t1)" -o short-precise --no-hostname | grep -E "oom-kill:|Killed process|invoked oom" | cut -c8-330; ...
+10:12:19.152959 kernel: kubelet invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-999
+...
+10:12:19.549713 kernel: Out of memory: Killed process 373608 (eat) total-vm:1994760kB, anon-rss:770228kB, file-rss:128kB, shmem-rss:0kB, UID:0 pgtables:1588kB oom_score_adj:980
+...
+10:12:19.995037 kernel: systemd invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=100
+...
+10:12:20.113165 kernel: Out of memory: Killed process 375298 (eat) total-vm:3080456kB, anon-rss:1794604kB, file-rss:0kB, shmem-rss:0kB, UID:0 pgtables:3592kB oom_score_adj:756
+```
+
+不到 2 秒内存就空了。kubelet 默认每 10 秒看一次（文档里有 `kernelMemcgNotification` 可走内核实时通知，本课未实测），根本赶不上，还是内核先动手。
+
+而且第一个死的是 373608 号 vip——它一动不动、优先级最高，反倒先挨刀；半秒后内核才杀 375298 号 rush。从同一份内核日志补读两次动手前各 eat 进程的页数和修正值：
+
+```console
+[node-2]$ journalctl -k --since "2026-12-26 10:12:15" --until "2026-12-26 10:12:22" -o short-precise --no-hostname | grep -E "invoked oom|total_vm|\] .* eat$" | cut -c1-150
+Dec 26 10:12:19.152959 kernel: kubelet invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=-999
+Dec 26 10:12:19.450339 kernel: [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+Dec 26 10:12:19.488731 kernel: [ 373608]     0 373608   498690   192589  1626112        0           980 eat
+Dec 26 10:12:19.489401 kernel: [ 373639]     0 373639   332290    26183   294912        0           919 eat
+Dec 26 10:12:19.490744 kernel: [ 373736]     0 373736   345154    39481   401408        0          -997 eat
+Dec 26 10:12:19.532190 kernel: [ 375298]     0 375298   565314   256386  2138112        0           756 eat
+Dec 26 10:12:19.995037 kernel: systemd invoked oom-killer: gfp_mask=0x140cca(GFP_HIGHUSER_MOVABLE|__GFP_COMP), order=0, oom_score_adj=100
+Dec 26 10:12:20.087574 kernel: [  pid  ]   uid  tgid total_vm      rss pgtables_bytes swapents oom_score_adj name
+Dec 26 10:12:20.109588 kernel: [ 373639]     0 373639   332290    26183   294912        0           919 eat
+Dec 26 10:12:20.110124 kernel: [ 373736]     0 373736   345154    39481   401408        0          -997 eat
+Dec 26 10:12:20.113050 kernel: [ 375298]     0 375298   770114   448651  3678208        0           756 eat
+```
+
+用内存上限与 OOM 和申请与上限两课的公式一算就清楚。第一次动手时，vip 占 192589 页（千分之 307）加 `oom_score_adj` 980 得 1287 分；rush 占 256386 页（千分之 408）加 756 只得 1164 分。
+
+于是 vip 先死。半秒后 rush 涨到 448651 页（千分之 714 加 756 得 1470），这才轮到它。
+
+<strong>优先级只对 kubelet 有用，对内核毫无用处；想让重要服务活下来，靠的是把内存申请写够，而不是把优先级写高。</strong>
+
+## 软阈值与进程编号：给一点缓冲，别漏掉另一张账单
+
+硬阈值跨线立刻动手，而且源码写死只给 1 秒退出。想要躲过短毛刺、真持续紧张时再体面请人走，就配软阈值 `evictionSoft`。
+
+清场后我们用 `./tune.sh soft` 设软阈值 900 MiB、连续低于它满 20 秒才动手、最多给 5 秒退出，再放一个涨到 1250 MiB 的 Pod soft：
+
+```console
+[node-2]$ ./tune.sh soft; date "+%F %T" > t4
+evictionPressureTransitionPeriod: 30s
+evictionHard: {memory.available: 100Mi, nodefs.available: 10%, nodefs.inodesFree: 5%, imagefs.available: 15%, imagefs.inodesFree: 5%}
+evictionSoft: {memory.available: 900Mi}
+evictionSoftGracePeriod: {memory.available: 20s}
+evictionMaxPodGracePeriod: 5
+[node-1]$ cat soft.yaml; kubectl apply -f soft.yaml; ./watch.sh 80 memory; kubectl get pod soft -o jsonpath="{.status.message}{\"\n\"}"
+apiVersion: v1
+kind: Pod                                             # 先用 1000，每秒多要 20，到 1250 就停住
+metadata: {name: soft, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: eat, image: "docker.io/library/eat:v1", args: ["1000", "20", "1250"]}]
+pod/soft created
+10:13:47 可用 1985 MiB  MemoryPressure=False 污点=  soft=ContainerCreating
+10:13:49 可用 1985 MiB  MemoryPressure=False 污点=  soft=running
+10:13:59 可用 800 MiB  MemoryPressure=True 污点=memory-pressure  soft=running
+10:14:00 可用 800 MiB  MemoryPressure=True 污点=memory-pressure  soft=running
+10:14:17 可用 716 MiB  MemoryPressure=True 污点=memory-pressure  soft=Evicted
+10:14:30 可用 1973 MiB  MemoryPressure=True 污点=memory-pressure  soft=Evicted
+...
+10:14:49 可用 1973 MiB  MemoryPressure=False 污点=  soft=Evicted
+...
+The node was low on resource: memory. Threshold quantity: 900Mi, available: 733940Ki. Container eat was using 1257Mi, request is 0, has larger consumption of memory. 
+```
+
+soft 跑起来不久，可用内存就跌破 900 MiB。节点马上报了压力、挂上污点，挡住新的 Pod；soft 自己却又多留了一阵，10:14:17 才被请走。期间要是自己降回去，就当没发生过。
+
+表面上看，从 10:13:59 到 10:14:17 只有 18 秒，不到 20。那是因为倒计时从 kubelet 自己发现越线算起，脚本看到节点状态变化，要晚上一两秒。
+
+软阈值给的退出宽限，在 `eviction_manager.go` 里取 `evictionMaxPodGracePeriod` 和 Pod 自己宽限期的较小值；不写就是 0 秒。每轮同样最多只赶一个。
+
+进程数与 fork 炸弹那一课说过，节点的进程编号快用完时 Kubernetes 也会赶人。这项 `pid.available` 没有默认值，我们用 `./tune.sh pid` 设成 18k，再放进 quiet 和一口气起 1200 个进程的 crowd：
+
+```console
+[node-2]$ ./tune.sh pid; cat /proc/sys/kernel/threads-max /proc/sys/kernel/pid_max /proc/loadavg; date "+%F %T" > t5
+evictionPressureTransitionPeriod: 30s
+evictionHard: {pid.available: 18k, memory.available: 100Mi, nodefs.available: 10%, nodefs.inodesFree: 5%, imagefs.available: 15%, imagefs.inodesFree: 5%}
+19028
+4194304
+0.08 0.17 0.17 4/213 377361
+[node-1]$ cat crowd.yaml; kubectl apply -f crowd.yaml; kubectl wait --for=condition=Ready pod crowd quiet; ./watch.sh 75 pid; kubectl get pods; kubectl get pod crowd -o jsonpath="{.status.message}{\"\n\"}"
+apiVersion: v1
+kind: Pod                                             # 起 1200 个什么也不干的进程
+metadata: {name: crowd, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  terminationGracePeriodSeconds: 1
+  containers: [{name: box, image: "registry.k8s.io/e2e-test-images/busybox:1.36.1-1", command: [sh, -c, "sleep 15; for i in $(seq 1200); do sleep 3600 & done; wait"]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: quiet, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  containers: [{name: notes, image: "docker.io/library/notes:v2"}]
+...
+10:15:52 可用 18772 个编号  PIDPressure=False 污点=  crowd=running quiet=running
+10:16:04 可用 18777 个编号  PIDPressure=False 污点=  crowd=running quiet=running
+10:16:11 可用 17577 个编号  PIDPressure=True 污点=pid-pressure  crowd=running quiet=running
+10:16:12 可用 18789 个编号  PIDPressure=True 污点=pid-pressure  crowd=Evicted quiet=running
+...
+10:16:52 可用 18791 个编号  PIDPressure=False 污点=  crowd=Evicted quiet=running
+...
+NAME    READY   STATUS    RESTARTS   AGE
+crowd   0/1     Error     0          77s
+quiet   1/1     Running   0          77s
+The node was low on resource: pids. Threshold quantity: 18k, available: 17577. 
+```
+
+这台机器最多 19028 个进程（取 `threads-max` 与 `pid_max` 的较小值）。1200 个进程一起起来，可用掉到 17577，立刻挂上 `pid-pressure` 污点。
+
+按前面的 `rankPIDPressure`，进程编号没法申请，只看优先级和进程数，于是 crowd 被请走、quiet 没事。
+
+不过生产里更该配单个 Pod 的 `podPidsLimit`，别等到整机告急才收拾。跑完后我们用 `./tune.sh default` 还原默认阈值。
+
+## 磁盘告急：先清镜像，再查是谁占的
+
+OverlayFS 那一课提醒过，容器可写层默认没有大小限制，写猛了能把整台机器的磁盘塞满。想先管住单个乱写的 Pod，可以给容器加 `limits.ephemeral-storage`：
+
+```console
+[node-1]$ cat limit.yaml; date +%T; kubectl apply -f limit.yaml; for i in $(seq 60); do [ "$(kubectl get pod diary -o jsonpath={.status.reason})" = Evicted ] && break; sleep 1; done; date +%T; kubectl get pod diary; kubectl get pod diary -o jsonpath="{.status.message}{\"\n\"}"
+apiVersion: v1
+kind: Pod                                             # 自己给自己定了 50Mi 的磁盘上限，却写 80
+metadata: {name: diary, namespace: demo}
+spec:
+  nodeSelector: {kubernetes.io/hostname: node-2}
+  terminationGracePeriodSeconds: 1
+  containers: [{name: box, image: "registry.k8s.io/e2e-test-images/busybox:1.36.1-1", command: [sh, -c, "dd if=/dev/zero of=/diary bs=1M count=80; sleep 3600"], resources: {limits: {ephemeral-storage: 50Mi}}}]
+10:17:51
+pod/diary created
+10:18:01
+NAME    READY   STATUS   RESTARTS   AGE
+diary   0/1     Error    0          10s
+Pod ephemeral local storage usage exceeds the total limit of containers 50Mi. 
+```
+
+diary 定了 50 MiB 却写了 80 MiB，约 10 秒后被赶走，整台机器还很空。这笔账算可写层、容器日志和 `emptyDir` 的总和；与内存不同，写入当下不会拦住，等下一次检查才驱逐。
+
+整机磁盘真跌破 15% 时，kubelet 先删镜像还是先赶 Pod？我们在 node-2 上放两个 Pod：hog 以后会往自己的可写层里写大文件，现在还一个字没写；quiet 照旧跑着 notes。
+
+然后绕开它们，用 `fallocate` 直接在宿主机上占出一个大文件 `/var/filler`，把可用磁盘压到 2800 MiB（14.5%）：
+
+```console
+[node-2]$ date "+%F %T" > t2; df -m / | tail -1; crictl images -q | sort -u | wc -l; T=$(df -m / | tail -1 | awk "{print \$2}"); A=$(df -m / | tail -1 | awk "{print \$4}"); fallocate -l $((A - T*145/1000))M /var/filler; df -m / | tail -1
+/dev/vda4          19313  5960     13354  31% /
+27
+/dev/vda4          19313 16514      2800  86% /
+[node-1]$ ./watch.sh 60 nodefs
+10:18:05 可用 13354 MiB  DiskPressure=False 污点=  diary=Evicted hog=running quiet=running
+10:18:12 可用 2800 MiB  DiskPressure=False 污点=  diary=Evicted hog=running quiet=Completed
+10:18:18 可用 2800 MiB  DiskPressure=False 污点=  diary=Evicted hog=running quiet=Completed
+10:18:21 可用 2800 MiB  DiskPressure=True 污点=disk-pressure  diary=Evicted hog=running quiet=Completed
+10:18:26 可用 2800 MiB  DiskPressure=True 污点=disk-pressure  diary=Evicted hog=Evicted quiet=Completed
+...
+[node-2]$ ./ev.sh "$(cat t2)" 24; df -m / | tail -1; crictl images -q | sort -u | wc -l; crictl images | cut -c1-90
+10:18:11.833 eviction_manager.go "Eviction manager: attempting to reclaim" resourceName="ephemeral-storage"
+10:18:11.836 image_gc_manager.go "Attempting to delete unused images"
+10:18:11.847 eviction_manager.go "Eviction manager: must evict pod(s) to reclaim" resourceName="ephemeral-storage"
+10:18:11.847 eviction_manager.go "Eviction manager: pods ranked for eviction" pods=["demo/quiet","kube-system/coredns-c8ccb745-hkfl5","kube-flannel/kube-flannel-ds-phxz7","kube-system/kube-proxy-klrgn","demo/hog"]
+10:18:12.022 eviction_manager.go "Eviction manager: pod is evicted successfully" pod="demo/quiet"
+...
+10:18:23.097 eviction_manager.go "Eviction manager: cannot evict a critical pod" pod="kube-system/coredns-c8ccb745-hkfl5"
+10:18:23.097 eviction_manager.go "Eviction manager: cannot evict a critical pod" pod="kube-flannel/kube-flannel-ds-phxz7"
+10:18:23.097 eviction_manager.go "Eviction manager: cannot evict a critical pod" pod="kube-system/kube-proxy-klrgn"
+10:18:25.277 eviction_manager.go "Eviction manager: pod is evicted successfully" pod="demo/hog"
+...
+10:18:26.337 eviction_manager.go "Eviction manager: unable to evict any pods from the node"
+/dev/vda4          19313 16513      2801  86% /
+27
+```
+
+这里连续撞出两件怪事。第一，10:18:11 它确实先试着删镜像，可 27 个一个都没删成。因为 `imageMinimumGCAge` 默认 2 分钟，发现时间记在 kubelet 内存里；刚才我们刚重启过 kubelet，在它眼里所有镜像都不满 2 分钟。
+
+第二，镜像没清掉，它把无辜的 quiet 和 hog 都请走了（quiet 显示 `Completed`，是因为 notes 收到终止信号后自己正常退出，它同样是被驱逐的）。
+
+系统关键 Pod 又赶不动（`cannot evict a critical pod`），磁盘还停在 2801 MiB——占地方的 `/var/filler` 根本不属于任何 Pod。
+
+什么都不动，多等一分钟让镜像满 2 分钟，再看：
+
+```console
+10:19:08 可用 2800 MiB  DiskPressure=True 污点=disk-pressure  diary=Evicted hog=Evicted quiet=Completed
+10:19:21 可用 4894 MiB  DiskPressure=True 污点=disk-pressure  diary=Evicted hog=Evicted quiet=Completed
+...
+10:19:53 可用 4894 MiB  DiskPressure=False 污点=  diary=Evicted hog=Evicted quiet=Completed
+...
+[node-2]$ ./ev.sh "$(cat t3)" 14; df -m / | tail -1
+10:19:16.439 eviction_manager.go "Eviction manager: attempting to reclaim" resourceName="ephemeral-storage"
+10:19:16.442 image_gc_manager.go "Attempting to delete unused images"
+10:19:16.444 image_gc_manager.go "Removing image to free bytes" imageID="sha256:bd0113ae7561bd6e02be5c75906e9de1d8c3c21b7552e5eb0e73572025a9ae38" size=38592626 runtimeHandler=""
+...
+/dev/vda4          19313 14420      4894  75% /
+```
+
+10:19:16 同一轮镜像回收这次生效了，删完闲置镜像，可用空间从 2800 弹回 4894 MiB，30 秒后污点解除。
+
+平时只要磁盘到 85%，kubelet 也会自动把闲置镜像清到 80%。删掉的镜像下次要重拉，所以压力过后新 Pod 往往启动变慢。
+
+我们随后又做了一次补充实测，专门看容器把可写层写满的情况：让 hog 连续写 50 MiB 文件进它的 OverlayFS `upperdir`。
+
+第一次跌破 15% 时，kubelet 先删掉 19 个闲置镜像（26 个剩 7 个），没有赶人就压住了压力。hog 继续写到 3000 MiB 再次破线，kubelet 把它排第一请走，可写层随容器一并删除，磁盘瞬间多出 3000 MiB，quiet 安然留下。
+
+<strong>驱逐只能腾出 Pod 占的地方；磁盘报压时，先查 `df` 和 `du`，分清是闲置镜像、Pod 可写层与日志，还是不属于任何 Pod 的宿主机文件。</strong>
+
+前两种 kubelet 能自救，第三种必须人工清理，而且清完还要等观察期满（默认 5 分钟）污点才会撤。inode 耗尽的原理相同，本课未实测。
+
+## 机器整个没了：另一套时钟，另一套驱逐
+
+如果整台机器突然断电，上面连 kubelet 都不在了，谁来处理它上面的 Pod？
+
+我们部署三份分散在三台节点上的 notes，配好 Service 和一份 `minAvailable: 3` 的 PDB，再在 node-3 上多放一个没有控制器管的 Pod loner。先看一眼准入那一课自动加上的 300 秒容忍，以及 kubelet 那一课见过的租约心跳：
+
+```console
+[node-1]$ cat spread.yaml lost.sh; kubectl apply -f spread.yaml; kubectl rollout status deploy notes | tail -1; kubectl wait --for=condition=Ready pod/loner; kubectl get pods -o wide | cut -c1-75; kubectl get pod loner -o json | jq -c ".spec.tolerations[]"; ...; for i in 1 2 3; do kubectl -n kube-node-lease get lease node-3 -o jsonpath="{.spec.renewTime} {.spec.leaseDurationSeconds}{\"\n\"}"; sleep 10; done
+...
+#!/bin/bash
+# lost.sh <秒数>：在 node-1 上每秒看一次 node-3 和 notes，有变化才打印。租约那一栏是「上次续约到现在几秒」，不算变化
+end=$(($(date +%s)+$1)); last=
+while [ $(date +%s) -lt $end ]; do
+  l=$(kubectl -n kube-node-lease get lease node-3 -o jsonpath='{.spec.renewTime}'); age=$(( $(date +%s) - $(date -d "$l" +%s) ))
+  n=$(kubectl get node node-3 -o json | jq -r '"Ready=" + (.status.conditions[]|select(.type=="Ready").status) + " 污点=" + ([.spec.taints[]? | (.key|split("/")[1]) + ":" + .effect] | join(","))')
+  p=$(kubectl get pods -o json | jq -r '[.items[] | (.metadata.name|sub("notes-[0-9a-z]+-"; "")) + "@" + (.spec.nodeName // "-" | sub("node-"; "")) + (if .metadata.deletionTimestamp then "[要删]" else "" end) + (if any(.status.conditions[]?; .type=="Ready" and .status=="True") then "" else "[未就绪]" end)] | join(" ")')
+  e=$(kubectl get endpointslice -l kubernetes.io/service-name=notes -o json | jq '[.items[].endpoints[]? | select(.conditions.ready)] | length')
+  if [ "$n $p $e" != "$last" ]; then echo "$(date +%T) 续约在 $age 秒前  $n  可接请求 $e 个  $p"; last="$n $p $e"; fi; sleep 1
+done
+...
+NAME                     READY   STATUS    RESTARTS   AGE   IP             
+loner                    1/1     Running   0          2s    198.51.100.165 
+notes-5c4d9d6ff7-fgcsr   1/1     Running   0          2s    198.51.100.164 
+notes-5c4d9d6ff7-klv28   1/1     Running   0          2s    198.51.100.124 
+notes-5c4d9d6ff7-snd4p   1/1     Running   0          2s    198.51.100.24  
+{"effect":"NoExecute","key":"node.kubernetes.io/not-ready","operator":"Exists","tolerationSeconds":300}
+{"effect":"NoExecute","key":"node.kubernetes.io/unreachable","operator":"Exists","tolerationSeconds":300}
+2026-12-26T02:22:10.904559Z 40
+2026-12-26T02:22:21.090082Z 40
+2026-12-26T02:22:31.469528Z 40
+```
+
+接下来在 10:22:50 直接给 node-3 断电，同时每秒通过 Service 发一次请求（共 510 次），10:29:31 再通电。先猜一下结果：
+
+先猜一下：node-3 断电时，notes 有 3 份且 PDB 要求 minAvailable: 3。通过 Service 发出的请求大约会失败多久？替补 Pod 又要等多久才会在别处启动？
+
+1. 请求会失败近 6 分钟，而且 PDB 拦住了驱逐，别处不会补新 Pod
+2. 请求大约在前 45 秒里间歇失败，之后剩余两份稳定服务；补出第三份要等 5 分多钟，且 PDB 不会拦住
+3. 租约写着 40 秒，第 40 秒同时摘流并补出第三份
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+控制面等满自己的失联宽限期（默认 50 秒，不是租约上的 40 秒）就判节点 Unknown，把死节点上的 Pod 标未就绪并从 Service 摘除，因此业务只在头 45 秒左右间歇超时。补建替补要再等 300 秒 NoExecute 容忍期满，污点驱逐标上删除时间戳后 ReplicaSet 才补建，且不问 PDB。
+
+</details>
+
+看断电到通电的全程记录（`000` 是 curl 一秒超时没有收到应答）：
+
+```console
+[node-1]$ ./lost.sh 520 & (for i in $(seq 510); do c=$(curl -s -m 1 -o /dev/null -w "%{http_code}" http://203.0.113.50/); echo "$(date +%T) $c"; sleep 1; done > svc.txt); wait; grep -v " 200" svc.txt | head -20; echo "一共 $(wc -l < svc.txt) 次，不通 $(grep -vc " 200" svc.txt) 次"
+10:22:46 续约在 5 秒前  Ready=True 污点=  可接请求 3 个  loner@3 fgcsr@3 klv28@2 snd4p@1
+10:23:35 续约在 54 秒前  Ready=Unknown 污点=unreachable:NoSchedule,unreachable:NoExecute  可接请求 2 个  loner@3[未就绪] fgcsr@3[未就绪] klv28@2 snd4p@1
+10:28:36 续约在 354 秒前  Ready=Unknown 污点=unreachable:NoSchedule,unreachable:NoExecute  可接请求 2 个  loner@3[要删][未就绪] fgcsr@3[要删][未就绪] klv28@2 snd4p@1 x7sb4@2[未就绪]
+10:28:37 续约在 356 秒前  Ready=Unknown 污点=unreachable:NoSchedule,unreachable:NoExecute  可接请求 3 个  loner@3[要删][未就绪] fgcsr@3[要删][未就绪] klv28@2 snd4p@1 x7sb4@2
+10:29:54 续约在 1 秒前  Ready=True 污点=unreachable:NoExecute  可接请求 3 个  loner@3[要删][未就绪] fgcsr@3[要删][未就绪] klv28@2 snd4p@1 x7sb4@2
+10:29:55 续约在 3 秒前  Ready=True 污点=  可接请求 3 个  klv28@2 snd4p@1 x7sb4@2
+10:22:52 000
+10:22:54 000
+...
+10:23:31 000
+10:23:35 000
+一共 510 次，不通 12 次
+10:22:50 断电
+10:29:31 通电
+[node-1]$ ...; kubectl get events --sort-by=.lastTimestamp -o custom-columns=时间:.lastTimestamp,对象:.involvedObject.name,原因:.reason,内容:.message | grep -iE 'taint|NotReady|loner' | cut -c1-150; ...; kubectl get pods -o wide | cut -c1-75; kubectl get pdb notes
+...
+2026-12-26T02:23:34Z   loner                    NodeNotReady           Node is not ready
+2026-12-26T02:23:34Z   notes-5c4d9d6ff7-fgcsr   NodeNotReady           Node is not ready
+2026-12-26T02:28:35Z   notes-5c4d9d6ff7-fgcsr   TaintManagerEviction   Marking for deletion Pod demo/notes-5c4d9d6ff7-fgcsr
+2026-12-26T02:28:35Z   loner                    TaintManagerEviction   Marking for deletion Pod demo/loner
+...
+NAME                     READY   STATUS    RESTARTS   AGE     IP           
+notes-5c4d9d6ff7-klv28   1/1     Running   0          9m25s   198.51.100.12
+notes-5c4d9d6ff7-snd4p   1/1     Running   0          9m25s   198.51.100.24
+notes-5c4d9d6ff7-x7sb4   1/1     Running   0          3m3s    198.51.100.12
+NAME    MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+notes   3               N/A               0                     9m25s
+```
+
+事件里的 UTC 时刻加 8 小时，四步一环接一环：
+
+- 10:22:41 最后一次续约，10:22:50 断电。头 45 秒里 Service 名单还留着 fgcsr，约三分之一请求撞上死节点，510 次里不通 12 次。
+- 10:23:34（距最后续约 53 秒），节点控制器判 node-3 为 `Unknown`，打上两个 `unreachable` 污点，并把两个 Pod 标未就绪。Service 立刻只留 2 个后端，10:23:35 记下最后一次超时，之后全通。
+- 10:28:35（满 300 秒容忍），污点驱逐控制器给两个 Pod 打上删除时间戳，没理会 PDB。ReplicaSet 立刻在 node-2 补出 x7sb4，1 秒就绪。
+- 10:29:31 通电，10:29:55 node-3 的 kubelet 回来确认旧 Pod 不在了，对象才真正消失、污点撤掉。没有控制器管的 loner 就此没了。
+
+判定失联看的不是租约上写的 40 秒，而是控制面自己的宽限期（默认 50 秒），且按控制面自己的时钟算：
+
+pkg/controller/nodelifecycle/node\_lifecycle\_controller.go:915-927（Kubernetes v1.34.10）
+
+```go
+	// Always update the probe time if node lease is renewed.
+	// Note: If kubelet never posted the node status, but continues renewing the
+	// heartbeat leases, the node controller will assume the node is healthy and
+	// take no action.
+	observedLease, _ := nc.leaseLister.Leases(v1.NamespaceNodeLease).Get(node.Name)
+	if observedLease != nil && (savedLease == nil || savedLease.Spec.RenewTime.Before(observedLease.Spec.RenewTime)) {
+		nodeHealth.lease = observedLease
+		nodeHealth.probeTimestamp = nc.now()
+	}
+
+	if nc.now().After(nodeHealth.probeTimestamp.Add(gracePeriod)) {
+		// NodeReady condition or lease was last set longer ago than gracePeriod, so
+		// update it to Unknown (regardless of its current value) in the master.
+```
+
+只要看到 `RenewTime` 往前走，控制面就记下自己的 `nc.now()`；两台机器系统时钟就算差了几分钟，也不会误判。
+
+还要注意旧对象的去向：10:28:35 后 fgcsr 一直挂着删除时间戳等 node-3 回来确认。
+
+如果机器再也不回来，它就会停在 `Terminating` 直到人工清理或删除节点；StatefulSet 更严格，在第七部分我们见过，不确认旧进程真停不会补同名新 Pod。
+
+另外据官方文档，一旦大面积节点同时失联，控制面会放慢甚至暂停污点驱逐，免得网络抖一下把集群搬空。想让无状态服务断电后更快补建，可以把那两条 `tolerationSeconds` 写短。
+
+## 四种「离开」并排看
+
+平时大家把好几种事都叫「驱逐」，并排放在一张表里就能分清：
+
+| 比较项 | 走驱逐接口（drain） | 节点压力驱逐 | 内核 OOM | 节点失联（污点驱逐） |
+| --- | --- | --- | --- | --- |
+| 谁动手 | API Server 审批后删除 | 本机 kubelet | 本机 Linux 内核 | 控制面控制器 |
+| 凭什么 | 有人主动请走 | 跨过软或硬阈值 | 一页内存都分不出 | 约 50 秒无续约再满 300 秒 |
+| 问不问 PDB | 问，不够回 429 | 不问 | 不问 | 不问 |
+| 先走谁 | 指定的那一个 | 超申请、优先级、超出量 | 内存占比加 oom\_score\_adj | 那台机器上的全部 |
+| 给多久退出 | Pod 自己写的宽限 | 硬 1 秒，软由配置定 | 0 秒 | 机器失联，无从送达 |
+| Pod 对象 | 正常删除 | 留着，Failed / Evicted | 留着，容器原地重启 | 标要删，等机器回来确认 |
+
+<strong>节点压力驱逐是本机 kubelet 救急，失联驱逐是控制面按污点善后，只有走驱逐接口的那一种才会问 PDB。</strong>
+
+下面这张机制图把两条主线画成了过程。先留在「内存赛跑」里点「下一步」，看默认 100 MiB、500 MiB 慢涨和 500 MiB 突增时，水位线、排队和动手的人怎样切换；再切到「断电失联时间线」，走一遍 node-3 的 45 秒摘流、300 秒容忍与通电清理：
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/node-pressure)
+
+## 总结
+
+节点撑不住时，台上其实有三道防线：调度靠扣掉硬阈值和预留量的 `Allocatable` 留余地，本机靠 kubelet 巡查与内核 OOM 赛跑兜底，整机断电则由控制面靠租约宽限、污点和 300 秒容忍接管。
+
+排障时记住四条边界：默认 100 MiB 在这台 2.4 GiB 节点上跑不过内核；kubelet 排队不看 QoS，内核更不看 `PriorityClass`；磁盘压力下先清满 2 分钟的闲置镜像，却清不掉宿主机文件；节点断电只影响头约 45 秒流量，补建替补才要等 5 分多钟。
+
+机器自救以后，往往已经有 Pod 被请走，甚至有几十秒请求超时。平时怎么判断服务算好还是不好、一次故障烧掉了多少容错空间、半夜哪条告警才值得叫醒人？下一课，我们用数字把「好不好」算清楚。
+
+## 换个地方想一想
+
+一台 2.4 GiB 内存的节点把 evictionHard 里的 memory.available 抬到了 500Mi。节点上跑着两个 Pod：A 挂着高优先级 PriorityClass（1000），内存申请 50Mi，稳定占着 750Mi；B 是普通优先级（0），内存申请 600Mi，突然以每秒 2000 MiB 申请内存，不到 2 秒把整机吃光。最可能先被结束的是谁，为什么？
+
+1. kubelet 会按优先级保住 A，先把 B 驱逐掉
+2. 内核 OOM 会先杀掉 A，因为不到 2 秒 kubelet 默认 10 秒巡查来不及出手，而内核不看 PriorityClass，按内存占比加 oom\_score\_adj 打分，申请小得多的 A 修正值更高、总分先超过 B
+3. 内核 OOM 会先杀掉 B，因为 B 此刻占用的物理内存已经超过 A
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+kubelet 默认每 10 秒检查一次水位，2 秒吃光内存时通常是内核先触发整机 OOM。内核不认识 PriorityClass，只按「内存占比千分数 + oom\_score\_adj」打分；A 只申请 50 MiB，修正值高达 980，B 申请 600 MiB，修正值只有 756，因此第一次 OOM 时 A 的总分仍更高、先被杀掉。
+
+</details>
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测，主会话（10:05:12 至 10:31:51），三节点集群，Kubernetes v1.34.10，内核 5.14.0-570.17.1.el9\_6，cgroup v2，swap 为 0；另有补充会话（10:34:57 至 10:38:38）验证可写层写满磁盘，正文以文字交代读数，未与主会话日志混排。压力解除后的观察期为少等由默认 5 分钟改为 30 秒，内存与进程编号阈值按各节需要调整。终端与日志时刻为北京时间，事件里带 Z 的时刻是 UTC，加 8 小时才是北京时间。集群已使用文档网段，未做地址替换。systemReserved、kubeReserved、kernelMemcgNotification、inode 用完与大内存生产节点表现未实测，仅据源码与文档说明。机制图按实测读数与源码规则绘制。源码引自 Kubernetes v1.34.10。
 
-教学推演：节点条件、租约、事件、容忍和用量表述均为教学推演，未在真实集群执行。心跳、阈值、内存排序和默认容忍依据所列文档与参数参考。阈值默认合并、具体文件系统布局和实际时间线需按节点配置读取。
+- [Node-pressure Eviction (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/>)：五类驱逐信号、默认阈值、工作集、软硬驱逐与排队规则
+- [Node-pressure Eviction (latest)](<https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/>)：核对 v1.37/v1.38 大页扣减变化与默认规则稳定性
+- [Nodes (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/architecture/nodes/>)：节点条件、租约心跳、失联宽限与污点
+- [Reserve Compute Resources for System Daemons (v1.34)](<https://v1-34.docs.kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/>)：Capacity、Allocatable、systemReserved 与 kubeReserved 说明
+- [Process ID Limits And Reservations (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/policy/pid-limiting/>)：pid.available 驱逐信号与 podPidsLimit
+- [Garbage Collection (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/architecture/garbage-collection/>)：镜像回收的 85%/80% 阈值与 imageMinimumGCAge
+- [Kubernetes v1.34.10 node\_container\_manager\_linux.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/cm/node_container_manager_linux.go#L252-L299>)：GetNodeAllocatableReservation 与总目录上限的计算差异
+- [Kubernetes v1.34.10 eviction/helpers.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/eviction/helpers.go#L816-L833>)：内存、PID、磁盘三种驱逐排队函数
+- [Kubernetes v1.34.10 eviction\_manager.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/eviction/eviction_manager.go#L415-L424>)：每轮最多驱逐一个 Pod 与软硬宽限期计算
+- [Kubernetes v1.34.10 image\_gc\_manager.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/images/image_gc_manager.go#L485-L491>)：imageMinimumGCAge 与 firstDetected 保护逻辑
+- [Kubernetes v1.34.10 node\_lifecycle\_controller.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/nodelifecycle/node_lifecycle_controller.go#L915-L927>)：节点控制器用自身时钟记录 Lease 续约并判断失联
+- [Kubernetes v1.34.10 opencontainers/cgroups fs2/memory.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/vendor/github.com/opencontainers/cgroups/fs2/memory.go#L227-L234>)：cgroup v2 内存用量只加 anon 与 file 的原因
 
-配套现场实验未制造节点压力，本课只读序列不验证真实驱逐顺序，也没有故意中断心跳。容忍计时、Unknown 与 False、Evicted 与容器重启分别解释，不将示例数值作为当前环境结论。
-
-内容修订：1。
-
-- [Kubernetes 文档：节点（心跳与 node controller）](<https://kubernetes.io/docs/concepts/architecture/nodes/>)
-- [Kubernetes 文档：节点压力驱逐](<https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/>)
-- [Kubernetes 文档：污点与容忍](<https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/>)
-- [Kubernetes 文档：Pod QoS 类](<https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/>)
-- [Kubernetes 参数参考：kube-controller-manager](<https://kubernetes.io/docs/reference/command-line-tools-reference/kube-controller-manager/>)
-- [Kubernetes 参数参考：kubelet](<https://kubernetes.io/docs/reference/command-line-tools-reference/kubelet/>)
-- [Kubernetes API 参考：KubeletConfiguration v1beta1](<https://kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/>)
-
-</details>
-
-## 关联课程与演练
+## 相关的值班
 
 - [DiskPressure 在三台渲染节点之间来回跳](disk-pressure.md)
-- [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
-- [进程以 137 退出，谁杀的？](memory-oom.md)
 
-上一篇：[请求一直成功，发布却卡住了](rollout.md) · 下一篇：[告警面板上的预算和 p99，自己算一遍](observe-slo.md)
+上一篇：[更硬的边界：gVisor 与 Kata](secure-runtime.md) · 下一篇：[用数字描述好不好：指标、直方图与错误预算](observe-slo.md)
 
 ---
 

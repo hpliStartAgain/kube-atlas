@@ -91,9 +91,9 @@ emptyAfter=true（全部样本）
 
 ## 关联阅读
 
-- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
+- [CPU 限额：为什么机器很闲，容器却很慢](cpu-quota.md)
 - [CPU 只用了三成，p99 为什么快到 2 秒？](cpu-latency.md)
-- [pids.max=5，为什么起不了五个子进程？](pids-limit.md)
+- [进程数上限：一行脚本怎样拖垮整台机器](pids-limit.md)
 
 ---
 

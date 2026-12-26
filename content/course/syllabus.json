@@ -1,0 +1,144 @@
+{
+  "parts": [
+    {
+      "title": "一个程序怎样跑起来",
+      "question": "按下回车以后，内核做了什么？",
+      "lessons": [
+        {"id": "process-birth", "title": "程序与进程"},
+        {"id": "syscall", "title": "系统调用：程序怎样请内核办事"},
+        {"id": "files-mounts", "title": "文件、目录树与挂载"},
+        {"id": "socket-path", "title": "一个请求怎样到达进程"}
+      ],
+      "cases": []
+    },
+    {
+      "title": "容器的本质",
+      "question": "怎样让一个进程以为自己独占机器？",
+      "lessons": [
+        {"id": "container-idea", "title": "容器到底是什么"},
+        {"id": "ns-handles", "title": "Namespace：改写进程看到的世界"},
+        {"id": "pid-proc", "title": "PID Namespace"},
+        {"id": "signals", "title": "1 号进程与信号"},
+        {"id": "mount-propagation", "title": "Mount Namespace 与挂载传播"},
+        {"id": "root-switch", "title": "换一个根目录"},
+        {"id": "overlay-copy", "title": "OverlayFS：很多容器共用一份文件"},
+        {"id": "cgroup-tree", "title": "Cgroups：给一组进程记账和设限"},
+        {"id": "cpu-quota", "title": "CPU 限额：为什么机器很闲，容器却很慢"},
+        {"id": "memory-oom", "title": "内存上限与 OOM"},
+        {"id": "page-cache", "title": "页缓存：不算占用的占用"},
+        {"id": "pids-limit", "title": "进程数与 fork 炸弹"},
+        {"id": "capabilities", "title": "把 root 拆开"},
+        {"id": "user-ns", "title": "User Namespace：里面是 root，外面谁也不是"},
+        {"id": "handmade-container", "title": "亲手拼一个容器"}
+      ],
+      "cases": ["cpu-latency", "oom-restart"]
+    },
+    {
+      "title": "从手工到标准",
+      "question": "手工拼的容器，怎样变成人人可用的工具？",
+      "lessons": [
+        {"id": "image-snapshot", "title": "镜像：把根目录交给别人"},
+        {"id": "oci-bundle", "title": "OCI 运行时规范：一份启动说明书"},
+        {"id": "runc-life", "title": "runc：create 与 start 为什么分开"},
+        {"id": "shim-task", "title": "containerd 与 shim：谁在看守容器"}
+      ],
+      "cases": ["pull-fail"]
+    },
+    {
+      "title": "容器网络",
+      "question": "关进独立网络的进程，怎样重新和外界通信？",
+      "lessons": [
+        {"id": "veth-pair", "title": "Network Namespace 与 veth：接出第一根网线"},
+        {"id": "bridge-fdb", "title": "网桥：一台虚拟交换机"},
+        {"id": "netfilter-conntrack", "title": "Netfilter 与连接跟踪"},
+        {"id": "route-nat", "title": "路由与 NAT：走出这台机器"}
+      ],
+      "cases": ["missing-rule"]
+    },
+    {
+      "title": "从一台机器到一个集群",
+      "question": "谁来决定程序在哪跑，坏了谁来补？",
+      "lessons": [
+        {"id": "why-orchestrate", "title": "为什么需要编排"},
+        {"id": "cri-sandbox", "title": "为什么是 Pod"},
+        {"id": "workload-basics", "title": "Deployment 与 ReplicaSet：让 notes 不止一份"},
+        {"id": "declarative-api", "title": "声明式 API 与对象"},
+        {"id": "pod-journey", "title": "一次 apply 的全程"}
+      ],
+      "cases": ["cri-timeout"]
+    },
+    {
+      "title": "让应用互相找得到",
+      "question": "实例一直在变，怎样稳定访问？",
+      "lessons": [
+        {"id": "cni-ipam", "title": "CNI：Pod 的网络是谁接的"},
+        {"id": "vxlan-mtu", "title": "跨主机网络：VXLAN"},
+        {"id": "cni-routing", "title": "不封包的方案：host-gw 与 BGP"},
+        {"id": "probes", "title": "探针：活着不等于能干活"},
+        {"id": "service-path", "title": "Service：给一群会变的 Pod 一个不变的地址"},
+        {"id": "service-dataplane", "title": "四种转发实现"},
+        {"id": "dns-path", "title": "DNS：名字怎样变成地址"},
+        {"id": "ingress-tls", "title": "从集群外进来"},
+        {"id": "network-policy", "title": "网络策略：默认全通，怎样收紧"}
+      ],
+      "cases": ["service-selector", "cni-fail", "probe-loop", "dns-delay", "policy-deny"]
+    },
+    {
+      "title": "配置、数据与变更",
+      "question": "怎样升级，数据怎样留下？",
+      "lessons": [
+        {"id": "config-secret", "title": "配置与密钥"},
+        {"id": "volume-mount", "title": "卷：让数据活得比容器久"},
+        {"id": "pvc-csi", "title": "持久卷与 CSI"},
+        {"id": "stateful-identity", "title": "有身份的应用"},
+        {"id": "daemon-job", "title": "每台一个与跑完就走"},
+        {"id": "rollout", "title": "滚动发布"},
+        {"id": "hpa-pdb", "title": "自动伸缩与中断预算"}
+      ],
+      "cases": ["pvc-pending", "mount-fail", "rollout-stuck"]
+    },
+    {
+      "title": "控制面与节点深潜",
+      "question": "一次 apply 背后，每个组件怎样工作？",
+      "lessons": [
+        {"id": "api-authn", "title": "认证：你是谁"},
+        {"id": "api-rbac", "title": "鉴权：你能做什么"},
+        {"id": "api-admission", "title": "准入：请求被改写和拒绝的地方"},
+        {"id": "raft", "title": "Raft：三台机器怎样对一件事达成一致"},
+        {"id": "etcd-storage", "title": "etcd 怎样存下每一次修改"},
+        {"id": "etcd-watch", "title": "Watch：怎样不漏掉任何一次变化"},
+        {"id": "informer", "title": "Informer：控制器的耳朵"},
+        {"id": "controllers", "title": "控制循环"},
+        {"id": "scheduler", "title": "调度框架"},
+        {"id": "scheduling-policy", "title": "让 Pod 去该去的地方"},
+        {"id": "kubelet-sync", "title": "kubelet：把期望变成进程"},
+        {"id": "pod-qos", "title": "requests 与 limits 怎样落到 cgroup"},
+        {"id": "control-plane-ha", "title": "控制面多副本与选主"}
+      ],
+      "cases": ["pending-fit", "api-storm", "priority-chain"]
+    },
+    {
+      "title": "扩展 Kubernetes",
+      "question": "内置能力不够用时，怎样长出新能力？",
+      "lessons": [
+        {"id": "crd", "title": "CRD：给 API 增加一种对象"},
+        {"id": "operator", "title": "Operator：把运维经验写成控制器"},
+        {"id": "mesh-dataplane", "title": "服务网格：Sidecar 怎样接管流量"},
+        {"id": "mesh-control", "title": "网格的控制面"},
+        {"id": "secure-runtime", "title": "更硬的边界：gVisor 与 Kata"}
+      ],
+      "cases": []
+    },
+    {
+      "title": "让集群长期运转",
+      "question": "机器和集群本身出了问题，怎么办？",
+      "lessons": [
+        {"id": "node-pressure", "title": "节点压力与驱逐"},
+        {"id": "observe-slo", "title": "用数字描述好不好"},
+        {"id": "cluster-ops", "title": "升级、证书与备份"},
+        {"id": "management-plane", "title": "管理很多个集群"}
+      ],
+      "cases": ["disk-pressure"]
+    }
+  ]
+}

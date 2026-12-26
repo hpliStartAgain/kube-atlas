@@ -16,7 +16,7 @@ def main():
   for count,script in [(3,config),(6,fix)]:
    page.locator('#command-input').fill(script);assert '\n' in page.locator('#command-input').input_value();page.locator('#command-input').press('Enter');assert len(saved())==count,saved()
    if count==6:
-    results=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');const a=ctx.archive.attempts.find(a=>a.itemId==='oom-restart');return ctx.replay(a).observations.slice(-3)}");assert len(results)==3 and all(result['code']==0 for result in results),results
+    results=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');const a=ctx.archive.attempts.find(a=>a.itemId==='oom-restart');return ctx.replay(a).observations.slice(-3)}");assert len(results)==3 and all(result['code']==0 for result in results),results
   lines=saved();assert lines[0].startswith('kubectl') and lines[1].startswith('git') and lines[2].startswith('promtool');assert 'patch configmap' in lines[3] and 'scale deployment' in lines[4] and 'rollout restart' in lines[5]
   page.locator('#command-input').fill("# 注释\nkubectl get pods \\\n -n media\nkubectl get configmap imgworker-config -n media -o json")
   page.locator('#command-input').press('Enter');assert len(saved())==8

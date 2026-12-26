@@ -1,0 +1,62 @@
+{
+  "id": "runc-life",
+  "nodes": [
+    "bundle",
+    "create",
+    "入口",
+    "state",
+    "delete"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "用 CLI 退出码判定业务终态",
+      "用最后一条 stdout 判定进程已退出",
+      "用 state 目录是否存在判定仍在运行",
+      "继续查 Task 和业务进程的状态"
+    ]
+  },
+  "revision": 1,
+  "scene": "oci",
+  "steps": [
+    {
+      "command": "runc --root \"$STATE\" list --format json",
+      "focus": 0,
+      "output": "教学推演：[]；STATE 是本次独立 state root，不是服务默认目录。",
+      "title": "先圈定这次实验的对象"
+    },
+    {
+      "command": "runc --root \"$STATE\" create --bundle \"$BUNDLE\" \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"",
+      "focus": 1,
+      "output": "实测节选：status=created。",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "能，初始化进程已经生成了",
+          "不能，还得 start 再看程序输出",
+          "不能，得先等容器进入 stopped",
+          "能，state.pid 证明入口已经执行"
+        ]
+      },
+      "title": "create，然后读状态"
+    },
+    {
+      "command": "runc --root \"$STATE\" start \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\ncat \"$INIT_LOG\"",
+      "focus": 2,
+      "output": "实测节选：status=running；程序打印 phase=started、pid=1、ppid=0。",
+      "title": "start 以后，日志和 PID 对着看"
+    },
+    {
+      "command": "# 固定程序约 3 秒后返回；脚本有界轮询\nrunc --root \"$STATE\" state \"$ID\"",
+      "focus": 3,
+      "output": "实测节选：status=stopped；程序末行 phase=exiting、exitCode=0。",
+      "title": "进程退出以后，再查一次"
+    },
+    {
+      "command": "runc --root \"$STATE\" delete \"$ID\"\nrunc --root \"$STATE\" state \"$ID\"\nrunc --root \"$STATE\" list --format json",
+      "focus": 4,
+      "output": "实测节选：state 返回码=1；list=[]。",
+      "title": "删掉以后，还剩什么"
+    }
+  ]
+}

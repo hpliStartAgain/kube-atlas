@@ -1,96 +1,72 @@
-// runc-life：create 返回 0 时，runc init 还卡在 exec.fifo 前；start 打开 fifo，/lab-init 才真正执行。
+// runc-life：runc create 的三次接力、停在 exec.fifo 上的 1 号，以及 runc start 读走一个字节以后的变化。
 import { frame, css, txt } from './_kit.js';
 
-export const STATES = ['none', 'created', 'running', 'stopped', 'deleted'];
-// 对当前状态执行一个操作：返回新状态、命令输出和返回码。报错文本照 runc 的说法。
-export function op(state, cmd) {
-  const ok = (to, out = '') => ({ to, rc: 0, out });
-  const err = (out) => ({ to: state, rc: 1, out });
-  switch (cmd) {
-    case 'create': return state === 'none' || state === 'deleted' ? ok('created') : err('container with id exists: lab');
-    case 'start': return state === 'created' ? ok('running', 'phase=started pid=1 ppid=0') : state === 'stopped' ? err('cannot start a container that has stopped') : state === 'running' ? err('cannot start an already running container') : err('container does not exist');
-    case 'exit': return state === 'running' ? ok('stopped', 'phase=exiting exitCode=0') : err('');
-    case 'delete': return state === 'stopped' || state === 'created' ? ok('deleted') : state === 'running' ? err('cannot delete container lab that is not stopped: running') : err('container does not exist');
-    case 'state': return state === 'none' || state === 'deleted' ? err('container does not exist') : ok(state, `"status": "${state}"`);
-  }
-  return err('');
+export const LANES = [
+  { k: 'create', t: 'runc create', p: '323' },
+  { k: 's0', t: '0:PARENT', p: '332' },
+  { k: 's1', t: '1:CHILD', p: '334' },
+  { k: 's2', t: '2:INIT', p: '335' },
+  { k: 'start', t: 'runc start', p: '' },
+];
+// 每条泳道在第几步开始、第几步结束（含），null 表示还活着
+export const LIFE = { create: [0, 5], s0: [1, 3], s1: [2, 3], s2: [3, null], start: [7, 7] };
+export const STEPS = [
+  ['runc create 启动，读 config.json，先造好一根命名管道 exec.fifo。', '还没有', '造好了'],
+  ['它生出 0:PARENT。这个进程先等着，等父亲把它放进容器的 cgroup，再往下走。', 'creating', '造好了'],
+  ['0:PARENT 生出 1:CHILD。后者一次要来六类新空间，可新的 PID 空间它自己进不去。', 'creating', '造好了'],
+  ['1:CHILD 再生一个 2:INIT，出生在新空间里，是 1 号。前面两个完成使命，先后退出。', 'creating', '造好了'],
+  ['1 号独自布置屋子：挂载，换根，改主机名，收走能力。', 'creating', '造好了'],
+  ['1 号打开管道的写端，另一头没人，它就睡着了。runc create 退出。', 'created', '一头有人'],
+  ['这是留给别人的时间：网络空间已经在了，把网卡放进去，配好地址。', 'created', '一头有人'],
+  ['runc start 打开另一头，读走一个字节，删掉管道文件，然后退出。', 'created → running', '两头都通'],
+  ['1 号醒来，exec 成 notes。编号没变，机器上已经没有任何 runc 进程。', 'running', '已删除'],
+];
+export function alive(k, i) {
+  const [a, b] = LIFE[k];
+  return i >= a && (b == null || i <= b);
 }
-// 每个状态下还在的东西
-export const objects = (st) => ({
-  'state.json': st === 'created' || st === 'running' || st === 'stopped',
-  cgroup: st === 'created' || st === 'running' || st === 'stopped',
-  'runc init（等 fifo）': st === 'created',
-  '/lab-init': st === 'running',
-});
 
 export default function mount(host, ctx = {}) {
   css('runc-life', '');
-  let st = 'none', log = [];
-  const f = frame(host, 'runc-life', { label: 'runc 容器的状态与各状态下还在的对象', render: draw, onSay: ctx.onSay });
-  const TELL = {
-    create: { ok: 'create 返回 0，status=created。可 /lab-init 一行都还没跑，空间里的 1 号是 runc init，卡在 exec.fifo 前等着。', bad: '同名容器已经在了。' },
-    start: { ok: 'start 打开了 fifo，runc init 原地 exec 成 /lab-init。日志里这才有 phase=started。', bad: '这个状态下不能 start。' },
-    exit: { ok: '程序自己退出了。status=stopped，state.json 和 cgroup 还留着，等你 delete。', bad: '' },
-    delete: { ok: 'delete 之后 state 目录和 cgroup 都清掉了，runc state 返回 1。', bad: '还在跑的容器不让删，要么等它退出，要么加 -f。' },
-    state: { ok: 'runc state 只是读状态，不改任何东西。', bad: 'runc state 返回 1：查无此容器。' },
-  };
-  const run = (cmd) => {
-    const r = op(st, cmd);
-    log.push([cmd === 'exit' ? '（程序退出）' : `$ runc ${cmd} lab`, r.rc, r.out]);
-    if (log.length > 6) log = log.slice(-6);
-    const was = st;
-    st = r.to;
-    f.say(r.rc ? TELL[cmd].bad || '这一步现在做不了。' : TELL[cmd].ok);
-    draw();
-    if (was === 'created' && st === 'running') f.anim(f.svg.querySelector('[data-proc]'), [{ opacity: 0.2, transform: 'scale(.96)' }, { opacity: 1, transform: 'none' }], { duration: 600 });
-  };
-  ['create', 'start', 'state', 'delete'].forEach((c) => f.btn(`runc ${c}`, () => run(c)));
-  const bX = f.btn('等它退出', () => run('exit'));
-  f.btn('重来', () => { st = 'none'; log = []; f.say('bundle 已经准备好，还没有容器。'); draw(); });
-
+  let i = 0;
+  const f = frame(host, 'runc-life', { label: 'runc create 与 runc start 的分工', render: draw, onSay: ctx.onSay });
+  const next = f.btn('下一步', () => { i++; f.say(STEPS[i][0]); draw(); f.anim(f.svg.querySelector('[data-now]'), [{ opacity: 0.2 }, { opacity: 1 }]); });
+  const back = f.btn('重来', () => { i = 0; f.say(STEPS[0][0]); draw(); });
   function draw() {
-    const N = !f.wide, W = f.W, top = 20;
-    // 状态轨
-    const sts = ['created', 'running', 'stopped', 'deleted'], sx = (i) => 30 + ((W - 60) * i) / 3, ty = top + 24;
-    let o = `<line x1="${sx(0)}" x2="${sx(3)}" y1="${ty}" y2="${ty}" stroke="var(--rule)" stroke-width="2"/>`;
-    sts.forEach((s, i) => {
-      const on = st === s;
-      o += `<circle cx="${sx(i)}" cy="${ty}" r="${on ? 10 : 7}" fill="${on ? 'var(--route)' : 'var(--sea)'}" stroke="${on ? 'var(--route)' : 'var(--ink-3)'}" stroke-width="2"/>` + txt(sx(i), ty + 30, s === 'deleted' ? '已删除' : s, 'm', { a: 'middle', f: on ? 'var(--ink)' : 'var(--ink-3)' });
+    const N = !f.wide, W = f.W, x0 = N ? 92 : 170, n = STEPS.length, cw = (W - x0) / n, rh = N ? 46 : 48, y0 = 10;
+    let o = `<rect x="${x0 + i * cw}" y="0" width="${cw}" height="${y0 + LANES.length * rh}" fill="var(--shoal)" opacity=".7" data-now="1"/>`;
+    LANES.forEach((l, j) => {
+      const y = y0 + j * rh, [a, b] = LIFE[l.k], on = alive(l.k, i), end = Math.min(b == null ? i : b, i);
+      const born = i >= a, name = l.k === 's2' && i >= 8 ? 'notes' : l.t;
+      o += txt(0, y + 18, name, 'm', { z: N ? 12 : 14, w: on ? 600 : 400, f: on ? 'var(--ink)' : 'var(--ink-3)' });
+      if (l.p) o += txt(0, y + 34, l.k === 's2' ? `${l.p}，里面 1 号` : l.p, 's', { z: N ? 11 : 12 });
+      o += `<path d="M${x0} ${y + 20}H${W}" stroke="var(--rule)" stroke-width="1"/>`;
+      if (!born) return;
+      const x1 = x0 + a * cw + 3, x2 = x0 + (end + 1) * cw - 3;
+      const wait = l.k === 's2' && i >= 5;
+      const seg = (p, q, fill, stroke, dash) => `<rect x="${p}" y="${y + 9}" width="${q - p}" height="22" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="1.4"${dash ? ' stroke-dasharray="4 3"' : ''}/>`;
+      if (!wait) o += seg(x1, x2, on ? 'var(--route-wash)' : 'var(--land)', on ? 'var(--route)' : 'var(--ink-3)');
+      else {
+        const w1 = x0 + 5 * cw, w2 = x0 + (Math.min(i, 7) + 1) * cw;
+        o += seg(x1, w1, 'var(--route-wash)', 'var(--route)') + seg(w1, w2 - (i > 7 ? 0 : 3), 'var(--sea)', 'var(--route)', 1);
+        if (!N || i >= 6) o += txt((w1 + w2) / 2, y + 25, N ? '等' : '睡着等', 't', { a: 'middle', z: 12 });
+        if (i > 7) o += seg(w2, x2, 'var(--ok)', 'var(--ok)');
+      }
+      if (!on) o += `<path d="M${x2 + 3} ${y + 10}V${y + 30}" stroke="var(--ink-3)" stroke-width="2"/>`;
     });
-    // 容器内部
-    const by = ty + 56, bh = N ? 118 : 120, bw = N ? W : W * 0.5;
-    o += `<rect x="0" y="${by}" width="${bw}" height="${bh}" fill="${st === 'none' || st === 'deleted' ? 'none' : 'var(--shoal-2)'}" stroke="var(--rule)"${st === 'none' || st === 'deleted' ? ' stroke-dasharray="4 4"' : ''}/>` + txt(10, by + 20, '容器的 Namespace 与 cgroup', 't');
-    const px = 16, py = by + 46;
-    if (st === 'created') {
-      o += `<g data-proc><rect x="${px}" y="${py}" width="${N ? 150 : 180}" height="46" rx="2" fill="var(--sea)" stroke="var(--ink-2)"/>${txt(px + 10, py + 20, 'runc init', 'm')}${txt(px + 10, py + 38, 'pid 1，阻塞中', 's')}</g>`;
-      const gx = px + (N ? 166 : 206);
-      o += `<line x1="${px + (N ? 150 : 180)}" x2="${gx}" y1="${py + 23}" y2="${py + 23}" stroke="var(--ink-3)" stroke-dasharray="3 3"/><rect x="${gx}" y="${py + 4}" width="10" height="38" fill="var(--warn)"/>` + txt(gx + 16, py + 20, 'exec.fifo', 's', { f: 'var(--warn)' }) + txt(gx + 16, py + 38, '没人打开', 's', { f: 'var(--warn)' });
-    } else if (st === 'running') {
-      o += `<g data-proc><rect x="${px}" y="${py}" width="${N ? 150 : 180}" height="46" rx="2" fill="var(--sea)" stroke="var(--route)" stroke-width="1.6"/>${txt(px + 10, py + 20, '/lab-init', 'm')}${txt(px + 10, py + 38, 'pid 1，ppid 0', 's')}</g>`;
-    } else if (st === 'stopped') {
-      o += `<rect x="${px}" y="${py}" width="${N ? 150 : 180}" height="46" rx="2" fill="none" stroke="var(--ink-3)" stroke-dasharray="4 3"/>` + txt(px + 10, py + 28, '进程已退出', 't');
-    } else o += txt(px, py + 26, st === 'deleted' ? '什么都没了' : '还没有容器', 't', { f: 'var(--ink-3)' });
-    // 还在的对象
-    const ox = N ? 0 : bw + 40, oy = N ? by + bh + 30 : by + 4, ob = objects(st);
-    o += txt(ox, oy + 12, '还在的东西', 'h');
-    Object.entries(ob).forEach(([k, v], i) => {
-      const y = oy + 40 + i * 24;
-      o += `<rect x="${ox}" y="${y - 11}" width="12" height="12" rx="2" fill="${v ? 'var(--ok)' : 'none'}" stroke="${v ? 'var(--ok)' : 'var(--ink-3)'}"/>` + txt(ox + 20, y, k, 'm', { f: v ? 'var(--ink)' : 'var(--ink-3)' });
-    });
-    // 终端
-    const ly = (N ? oy + 40 + 4 * 24 : by + bh) + 22, lh = 19;
-    o += `<rect x="0" y="${ly}" width="${W}" height="${Math.max(2, log.length * 2) * lh + 14}" fill="var(--sea)" stroke="var(--rule)"/>`;
-    let yy = ly + 22;
-    if (!log.length) { o += txt(10, yy, '$ 还没有命令', 's', { f: 'var(--ink-3)' }); yy += lh; }
-    log.forEach(([c, rc, out]) => {
-      o += txt(10, yy, c, 's', { f: 'var(--ink)' }) + txt(W - 10, yy, `rc=${rc}`, 's', { a: 'end', f: rc ? 'var(--bad)' : 'var(--ok)' });
-      yy += lh;
-      if (out) { o += txt(10, yy, N && out.length > 44 ? out.slice(0, 43) + '…' : out, 's', { f: rc ? 'var(--bad)' : 'var(--ink-2)' }); yy += lh; }
-    });
-    f.draw(o, Math.max(ly + Math.max(2, log.length * 2) * lh + 14, yy) + 4);
-    bX.set({ disabled: st !== 'running' });
+    if (i >= 7) {
+      const xf = x0 + 7.5 * cw, ya = y0 + 4 * rh + 8, yb = y0 + 3 * rh + 33;
+      o += `<path d="M${xf} ${ya}V${yb + 2}" stroke="var(--route)" stroke-width="1.8" marker-end="${f.arrow('route')}"/>`;
+    }
+    if (i >= 6) o += `<path d="M${x0 + 6.5 * cw} ${y0 + 3 * rh - 16}V${y0 + 3 * rh + 7}" stroke="var(--ok)" stroke-width="1.8" marker-end="${f.arrow('ok')}"/>` + txt(x0 + 6.5 * cw, y0 + 3 * rh - 22, '接网线', 't', { a: 'middle', z: N ? 11.5 : 13, f: 'var(--ink)' });
+    const yb = y0 + LANES.length * rh + 24, S = STEPS[i];
+    const kv = (x, y, k, v) => txt(x, y, k, 't') + txt(x + (N ? 92 : 100), y, v, 'm', { w: 500 });
+    o += kv(0, yb, '容器的状态', S[1]) + (N ? kv(0, yb + 22, 'exec.fifo', S[2]) : kv(W * 0.42, yb, 'exec.fifo', S[2]));
+    f.draw(o, yb + (N ? 30 : 10));
+    next.set({ disabled: i >= n - 1 });
+    back.set({ disabled: !i });
   }
   draw();
-  f.say('bundle 已经准备好，还没有容器。按顺序试，也可以故意按错。');
+  f.say(STEPS[0][0]);
   return { update() {}, destroy: () => f.destroy() };
 }

@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "api-admission",
+  "nodes": [
+    "kubectl",
+    "API Server",
+    "认证",
+    "授权",
+    "准入",
+    "etcd"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "查这个用户是不是缺了 RoleBinding",
+      "换个镜像、改拉取策略后再试",
+      "重启 kube-apiserver，试着恢复 webhook",
+      "查 webhook 的端点和 failurePolicy"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl auth whoami\nkubectl auth can-i --list -n atlas-admit",
+      "focus": 2,
+      "output": "USERNAME: kubernetes-admin\nGROUPS: [system:masters system:authenticated]\n（教学推演样例，实际身份以集群为准）\nResources   Verbs\npods        [get list watch create delete]\n...",
+      "title": "先看请求用的是谁的身份"
+    },
+    {
+      "command": "kubectl create namespace atlas-admit\nkubectl -n atlas-admit create serviceaccount limited-sa\nkubectl --as=system:serviceaccount:atlas-admit:limited-sa auth can-i create pods -n atlas-admit\nkubectl --as=system:serviceaccount:atlas-admit:limited-sa -n atlas-admit run test --image=busybox:1.36.1 --dry-run=server --command -- sleep 1",
+      "focus": 3,
+      "output": "no\nError from server (Forbidden): pods is forbidden: User \"system:serviceaccount:atlas-admit:limited-sa\" cannot create resource \"pods\" in API group \"\" in the namespace \"atlas-admit\"",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "401 Unauthorized，认不出请求身份",
+          "准入 webhook 拒绝了这个请求",
+          "422 校验失败，Pod 的 spec 不合法",
+          "403 Forbidden，授权层拒绝创建"
+        ]
+      },
+      "title": "用 limited-sa 的身份发一次创建"
+    },
+    {
+      "command": "kubectl label namespace atlas-admit pod-security.kubernetes.io/enforce=restricted\nkubectl -n atlas-admit apply --dry-run=server -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: privileged-test\nspec:\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    securityContext:\n      privileged: true\nEOF\nkubectl -n atlas-admit run ok-test --image=busybox:1.36.1 --dry-run=server --command -- sleep 1",
+      "focus": 4,
+      "output": "Error from server (Forbidden): pods \"privileged-test\" is forbidden: violates PodSecurity \"restricted:latest\": privileged (container \"app\" must not set securityContext.privileged=true)\npod/ok-test created (server dry run)",
+      "title": "restricted 下的拒绝，和一份合规请求放一起看"
+    },
+    {
+      "command": "# 仅在获准读取审计日志时执行（只读）：\n# 在审计日志中按 user.username 与 objectRef 检索本次请求\nkubectl -n atlas-admit get events",
+      "focus": 1,
+      "output": "audit: stage=ResponseComplete, responseStatus.code=403, user.username=system:serviceaccount:atlas-admit:limited-sa, verb=create, objectRef.resource=pods\n（教学推演样例）",
+      "title": "用审计记录对上同一次请求"
+    },
+    {
+      "command": "kubectl -n atlas-admit create role pod-creator --verb=create,get,list --resource=pods\nkubectl -n atlas-admit create rolebinding limited-sa-pods --role=pod-creator --serviceaccount=atlas-admit:limited-sa\nkubectl --as=system:serviceaccount:atlas-admit:limited-sa auth can-i create pods -n atlas-admit\nkubectl --as=system:serviceaccount:atlas-admit:limited-sa -n atlas-admit run test --image=busybox:1.36.1 --dry-run=server --command -- sleep 1",
+      "focus": 3,
+      "output": "yes\npod/test created (server dry run)",
+      "title": "授权补上了，再看对象约束"
+    }
+  ]
+}

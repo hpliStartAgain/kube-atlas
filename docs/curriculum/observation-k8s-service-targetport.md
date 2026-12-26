@@ -254,7 +254,7 @@ kubectl -n "$NS" exec client -- wget -T 2 -q -O - "http://$SERVICE_IP:80/"
 ## 关联阅读
 
 - [两个 Pod 都是 Ready，为什么首页还打不开？](service-selector.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
+- [Service：给一群会变的 Pod 一个不变的地址](service-path.md)
 
 ---
 

@@ -635,9 +635,9 @@ journalctl -u containerd --since '-30min' --no-pager | grep -E 'CreateContainer 
 <details>
 <summary>继续读相关主题</summary>
 
-- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
-- [容器配置查得到，Task 列表里却没有它](shim-task.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
+- [为什么是 Pod](cri-sandbox.md)
+- [containerd 与 shim：容器身后的守门人](shim-task.md)
+- [kubelet：把一行字变成一个进程](kubelet-sync.md)
 - [同一个镜像标签，为什么只有一半副本拉得下来？](pull-fail.md)
 
 </details>

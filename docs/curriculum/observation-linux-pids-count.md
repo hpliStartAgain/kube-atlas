@@ -116,8 +116,8 @@ pids.events max 增量=0
 
 ## 关联阅读
 
-- [pids.max=5，为什么起不了五个子进程？](pids-limit.md)
-- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
+- [进程数上限：一行脚本怎样拖垮整台机器](pids-limit.md)
+- [Namespace：同一个问题，内核为什么给出不同的答案](ns-handles.md)
 
 ---
 

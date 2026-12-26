@@ -1,0 +1,136 @@
+{
+  "contrast": true,
+  "id": "route-nat",
+  "nodes": [
+    "客户端",
+    "入站",
+    "路由",
+    "出站",
+    "后端"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "VIP 的邻居解析和链路状态",
+      "DNAT 的匹配计数和规则顺序",
+      "后端的监听端口和进程状态",
+      "后端的返回路由和客户端回复元组"
+    ]
+  },
+  "revision": 1,
+  "scene": "network",
+  "steps": [
+    {
+      "command": "ip route show table main\nip route get 203.0.113.20 from 192.0.2.10 iif client0",
+      "focus": 2,
+      "output": "教学推演：main 中 203.0.113.0/24 dev backend0；default via 198.51.100.1 dev uplink0。目标选 backend0，不走默认路由。",
+      "title": "带上真实的输入去查路由"
+    },
+    {
+      "command": "ip rule show\nip route show table 100\nip route get 203.0.113.20 from 192.0.2.10 iif client0 mark 0x1",
+      "focus": 2,
+      "output": "教学推演：100: fwmark 0x1 lookup 100；32766: from all lookup main。table 100 含经 uplink1 的路由；相同目标可能选 uplink1。",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "用这条规则在 table 100 找到的有效路由",
+          "跨所有路由表挑目标前缀最长的那条",
+          "比较两张表的 metric 以后再决定路径"
+        ]
+      },
+      "title": "带上 mark，会查哪张表"
+    },
+    {
+      "command": "nft list ruleset\n# 只读对照：DNAT 198.51.100.80:80 → 203.0.113.20:8080\n# POSTROUTING SNAT 源 → 203.0.113.1:51000",
+      "focus": 1,
+      "output": "教学推演，TCP：\n客户端发送 192.0.2.10:41000 → 198.51.100.80:80\nDNAT 后 192.0.2.10:41000 → 203.0.113.20:8080\nSNAT 后 203.0.113.1:51000 → 203.0.113.20:8080",
+      "title": "每转换一次，记一组地址和端口"
+    },
+    {
+      "command": "conntrack -L -p tcp\n# 仅比对本次实验流对应记录",
+      "focus": 3,
+      "output": "教学推演：\noriginal: src=192.0.2.10 dst=198.51.100.80 sport=41000 dport=80\nreply: src=203.0.113.20 dst=203.0.113.1 sport=8080 dport=51000",
+      "title": "把 conntrack 的两个方向对上"
+    },
+    {
+      "command": "ip route get 203.0.113.1\n# 在隔离复现的客户端、转发点、后端比较同一连接的双向四元组",
+      "focus": 0,
+      "output": "教学推演：\n后端回包 203.0.113.20:8080 → 203.0.113.1:51000\n节点反向应用映射后，客户端收到 198.51.100.80:80 → 192.0.2.10:41000。",
+      "title": "顺着后端的回复往回走"
+    }
+  ],
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "原始目的",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "DNAT 后查路由",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "选定出接口",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "forward",
+        "label": "SNAT 后发出",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "回复线上元组",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "撤销源转换",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "return",
+        "label": "回复路由",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "撤销目的转换",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "请求侧",
+        "nodes": [
+          0
+        ]
+      },
+      {
+        "label": "转发节点",
+        "nodes": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "label": "服务侧",
+        "nodes": [
+          4
+        ]
+      }
+    ]
+  }
+}

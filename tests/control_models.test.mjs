@@ -276,6 +276,7 @@ test('action histories can be popped and serialized with identical computed resu
 
 // 课堂帧使用实际课程源文件，验证每一步的观察、回看与自由推演分界。
 import { readFileSync } from 'node:fs';
+import { earlier } from './helpers/lessons.mjs';
 import journey from '../web/models/journey.js';
 import controllers from '../web/models/controllers.js';
 import scheduler from '../web/models/scheduler.js';
@@ -294,7 +295,7 @@ const FRAME_DEFS = new Map([
 const courses = Object.fromEntries(
   [...FRAME_DEFS.keys()].map((id) => [
     id,
-    JSON.parse(readFileSync(new URL(`../content/cluster/${id}.json`, import.meta.url), 'utf8')),
+    earlier(id),
   ])
 );
 const at = (id, index, ctx = {}) =>

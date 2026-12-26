@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "management-plane",
+  "nodes": [
+    "管理面",
+    "cluster agent 与隧道",
+    "下游 API Server",
+    "下游控制器",
+    "工作负载 Pod",
+    "业务请求"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "立即重启全部下游工作负载",
+      "认定下游宕机，开始灾备切换",
+      "优先定位管理通道，查 agent 与隧道",
+      "升级下游 Kubernetes 来修复"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl config get-contexts\nkubectl config current-context",
+      "focus": 0,
+      "output": "（教学推演样例：列出管理面上下文与下游直连上下文，当前上下文以实际为准）",
+      "title": "先看清 context 走的是哪条路"
+    },
+    {
+      "command": "kubectl --context=<downstream> get --raw '/readyz?verbose'\nkubectl --context=<downstream> get nodes\nkubectl --context=<downstream> get pods -A --field-selector=status.phase!=Running",
+      "focus": 2,
+      "output": "readyz check passed\nnodes Ready\n非 Running Pod 列表为空（教学推演样例）",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "下游工作负载立即停止",
+          "所有下游 Pod 都被驱逐",
+          "下游 API 自动变成只读并拒绝写入",
+          "工作负载继续运行，相关管理操作受阻"
+        ]
+      },
+      "title": "从直连入口读下游"
+    },
+    {
+      "command": "kubectl --context=<downstream> -n atlas-mgmt exec client -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 5,
+      "output": "atlas-web\n（教学推演样例；需先按 lab 创建后端与客户端）",
+      "title": "从下游客户端发一次业务请求"
+    },
+    {
+      "command": "helm list -n atlas-mgmt\nhelm history atlas-web -n atlas-mgmt\nhelm upgrade atlas-web ./chart -n atlas-mgmt --dry-run",
+      "focus": 0,
+      "output": "（教学推演样例：release 状态 deployed/failed；dry-run 渲染清单不应用）",
+      "title": "Helm 的 release 记录单独读"
+    },
+    {
+      "command": "kubectl --context=<downstream> -n cattle-system get pods\nkubectl --context=<downstream> -n cattle-system logs deploy/cattle-cluster-agent --tail=50",
+      "focus": 1,
+      "output": "（教学推演样例：cattle-cluster-agent Running 或异常；日志含隧道连接错误）",
+      "title": "再查 agent 和管理侧的连接记录"
+    }
+  ]
+}

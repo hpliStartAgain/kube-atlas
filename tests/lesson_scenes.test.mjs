@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: MIT
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { EARLIER, earlier } from './helpers/lessons.mjs';
 import { lessonSceneIds, lessonSceneState } from '../web/models/lesson-scenes.js';
 import { modelKind, validateModelValues } from '../web/models.js';
 
-const lessons = ['kernel', 'runtime', 'cluster'].flatMap((group) =>
-  readdirSync(new URL(`../content/${group}/`, import.meta.url))
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => JSON.parse(readFileSync(new URL(`../content/${group}/${f}`, import.meta.url), 'utf8')))
-);
+const lessons = EARLIER.map(earlier);
 const targets = lessons.filter((item) => modelKind(item) === 'generic');
 
 test('all 19 actual generic lessons have mechanisms; specialized models and topology keep their resolution', () => {
   assert.deepEqual([...lessonSceneIds].sort(), targets.map((l) => l.id).sort());
-  assert.deepEqual(
-    ['kernel', 'runtime', 'cluster'].map((g) => targets.filter((l) => l.group === g).length),
-    [8, 2, 9]
-  );
+  assert.equal(targets.length, 19);
   for (const item of lessons.filter((l) => modelKind(l) !== 'generic'))
     assert.equal(lessonSceneState(item), null);
   assert.equal(typeof globalThis.document, 'undefined', 'Node import must not access the DOM');

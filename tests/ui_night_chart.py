@@ -47,12 +47,16 @@ def server():
     finally: s.shutdown();s.server_close();worker.join()
 
 def item(identifier): return json.loads((ROOT/'web/data/items'/f'{identifier}.json').read_text())
+def lesson_ids(rewritten):
+    # Lessons move from the revision 1 page to the article page as their text arrives.
+    index=json.loads((ROOT/'web/data/index.json').read_text())
+    return [i['id'] for i in index if i['group']!='incidents' and ('sections' in item(i['id']))==rewritten]
 def archive_fixture():
     source="""
 import fs from 'node:fs';import {newAttempt,appendEvent,emptyArchive} from './web/state.js';
 const load=id=>JSON.parse(fs.readFileSync(`web/data/items/${id}.json`));
 const add=(a,i,t,d={})=>appendEvent(a,i,t,d,()=>true);
-const l=load('pid-proc'),c=load('service-selector');let a=newAttempt(l),b=newAttempt(c),done=newAttempt(c);
+const l=JSON.parse(fs.readFileSync('content/revision-1/pid-proc.json')),c=load('service-selector');let a=newAttempt(l),b=newAttempt(c),done=newAttempt(c);
 if(l.steps[0].predict)a=add(a,l,'predict',{index:0,choice:l.steps[0].predict.answer});
 a=add(a,l,'execute',{index:0});a=add(a,l,'model',{values:{},text:'旧图中的一次观察'});a.notes='<script>literal note</script>';
 for(const id of c.required)b=add(b,c,'probe',{id});b=add(b,c,'hypothesis',{index:c.hypotheses.findIndex(h=>h.correct)});b=add(b,c,'fix',{index:c.fixes.findIndex(f=>f.correct)});
@@ -68,7 +72,7 @@ def command(page,line,action=False):
     box=page.locator('#command-input');box.fill(line);box.press('Enter')
     assert not page.locator('#notice').is_visible(),page.locator('#notice').inner_text() if page.locator('#notice').is_visible() else ''
     if action:
-        result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
+        result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
 
 def service(page,base,from_home=True):
     if from_home:
@@ -95,16 +99,28 @@ def service(page,base,from_home=True):
     no_overflow(page)
 
 def lesson(page,base,identifier):
-    data=item(identifier);print('LESSON',identifier,flush=True);page.goto(base+'#/learn/'+identifier);page.wait_for_selector('.fig[data-ready=true]',timeout=10000)
+    data=item(identifier);print('LESSON',identifier,flush=True);page.goto(base+'#/learn/'+identifier)
+    if 'sections' in data:article(page,base,data)
+    else:earlier_lesson(page,base,data)
+    page.locator('#quiz .choice').nth(data['quiz']['answer']).click();assert '读完了' in page.locator('.completion').inner_text()
+    page.reload();page.wait_for_selector('.completion');assert '读完了' in page.locator('.completion').inner_text()
+    no_overflow(page)
+
+def article(page,base,data):
+    page.wait_for_selector('.article')
+    for i,s in enumerate(data['sections']):
+        page.locator(f'#section-{i+1}').evaluate('e=>e.scrollIntoView()')
+        page.wait_for_function("([key,id,i])=>JSON.parse(localStorage.getItem(key)).attempts.some(a=>a.itemId===id&&a.events.some(e=>e.type==='execute'&&e.data.index===i))",arg=["kube-atlas:v1:"+urlsplit(base).path,data['id'],i])
+    for i,q in enumerate(data['predictions']):page.locator('.article>section:not(#quiz) .prediction').nth(i).locator('.choice').nth(q['answer']).click()
+
+def earlier_lesson(page,base,data):
+    page.wait_for_selector('.fig[data-ready=true]',timeout=10000)
     for i,s in enumerate(data['steps']):
         section=page.locator(f'#step-{i}')
         if 'predict' in s:section.locator('.choice').nth(s['predict']['answer']).click()
         section.scroll_into_view_if_needed()
         page.wait_for_function("([key,i])=>JSON.parse(localStorage.getItem(key)).attempts.some(a=>a.itemId===location.hash.split('/').at(-1)&&a.events.some(e=>e.type==='execute'&&e.data.index===i))",arg=["kube-atlas:v1:"+urlsplit(base).path,i])
         assert section.locator('.terminal-output').is_visible()
-    page.locator('#quiz .choice').nth(data['quiz']['answer']).click();assert '读完了' in page.locator('.completion').inner_text()
-    page.reload();page.wait_for_selector('.completion');assert '读完了' in page.locator('.completion').inner_text()
-    no_overflow(page)
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--artifacts',type=Path,required=True);args=parser.parse_args();out=args.artifacts;out.mkdir(parents=True,exist_ok=True)
@@ -147,16 +163,15 @@ def main():
         nested=origin+'/kube-atlas/';page.goto(nested);page.wait_for_selector('.home-open');page.goto(nested+'#/records');page.wait_for_selector('.records');page.locator('input[type=file]').set_input_files(old);page.get_by_role('button',name='合并记录',exact=True).click();page.wait_for_selector('dialog',state='detached')
         page.goto(nested+'#/case/service-selector');page.wait_for_selector('#command-input');command(page,'kubectl get pods -n atlas-lab');report['journeys'].append('subpath import and free terminal')
         # Every page kind, in both appearances and at desktop / narrow widths.
-        samples=[('home','#/'),('courses','#/courses'),('cases','#/cases'),('case','#/case/service-selector'),('lesson','#/learn/overlay-copy'),('labs','#/labs'),('lab','#/labs/linux-pid-proc'),('records','#/records'),('404','#/missing')]
+        samples=[('home','#/'),('courses','#/courses'),('article','#/learn/process-birth'),('cases','#/cases'),('case','#/case/service-selector'),('lesson','#/learn/overlay-copy'),('labs','#/labs'),('lab','#/labs/linux-pid-proc'),('records','#/records'),('404','#/missing')]
         for width in [1440,390,360]:
             page.set_viewport_size({'width':width,'height':900 if width==1440 else 844})
             for theme in ['dark','light']:
                 for name,route in samples:
-                    page.goto(base+route);page.wait_for_selector('main h1');
-                    
+                    page.goto(base+route);page.wait_for_selector('main h1')
                     if page.locator('html').get_attribute('data-theme')!=theme:page.locator('#theme-toggle').click()
                     assert page.locator('html').get_attribute('data-theme')==theme
-                    if name=='lesson':page.wait_for_selector('.fig[data-ready=true]')
+                    if name=='lesson' and page.locator('.article').count()==0:page.wait_for_selector('.fig[data-ready=true]')
                     page.evaluate('document.fonts.ready');no_overflow(page)
                     path=out/f'{name}-{width}-{theme}.png';page.screenshot(path=str(path),full_page=False);report['screenshots'].append(path.name)
                     if name=='case' and width==1440:assert page.locator('#resolve').bounding_box()['y']+page.locator('#resolve').bounding_box()['height']<=900

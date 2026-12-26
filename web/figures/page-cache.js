@@ -1,95 +1,64 @@
-// page-cache：同一个内存框里，文件页可以回写后丢掉，tmpfs 页没有磁盘可退。
+// page-cache：一个 80 MB 的文件流过 50 MB 的组。写进内存是脏页，抄到磁盘变干净，撞线时先丢干净的。
 import { frame, css, txt } from './_kit.js';
 
-const MiB = 1048576;
-export const LIMIT = 50; // MiB，memory.limit_in_bytes=52428800
-// 实测：写 80 MiB 普通文件后 usage=51138560、cache 50720768、inactive_file 50716672
-export const MEASURED = { usage: 51138560, cache: 50720768, inactive: 50716672, ws: 421888 };
-const CAP = MEASURED.cache / MiB, BASE = (MEASURED.usage - MEASURED.cache) / MiB, DIRTY = 4;
-
-// 写入 mib 后框里各部分（MiB）。mode：file 普通文件 / tmpfs。只有 file 且 80 MiB 时是实测。
-export function level(mode, mib) {
-  if (mode === 'file') {
-    const file = Math.min(mib, CAP), dirty = Math.min(file, DIRTY);
-    return { mode, mib, base: BASE, file, dirty, shmem: 0, dropped: mib - file, disk: mib - dirty, usage: BASE + file, ws: BASE, full: false, measured: mib === 80 };
-  }
-  const room = LIMIT - BASE, shmem = Math.min(mib, room);
-  return { mode, mib, base: BASE, file: 0, dirty: 0, shmem, dropped: 0, disk: 0, usage: BASE + shmem, ws: BASE + shmem, full: mib > room, measured: false };
-}
-const mb = (v) => (v < 10 ? v.toFixed(2) : v.toFixed(1)) + ' MiB';
+export const CELL = 4, CELLS = 20, LIMIT = 48; // MB；上限按 48 画，便于整格
+export const init = () => ({ w: 0, dirty: 0, lo: 0, anon: 0, hit: 0 });
+// 文件第 lo..w-1 格还在内存里，最后 dirty 格是脏的
+const mem = (s) => (s.w - s.lo) * CELL;
+export function squeeze(s) { let n = 0; while (mem(s) + s.anon > LIMIT && s.lo < s.w) { s.lo++; n++; } s.dirty = Math.min(s.dirty, s.w - s.lo); if (n) s.hit++; return n; }
+export function write(s) { if (s.w >= CELLS) return -1; s.w += 2; s.dirty = 2; return squeeze(s); }
+export function sync(s) { s.dirty = 0; }
+export function eat(s) { s.anon = 28; return squeeze(s); }
 
 export default function mount(host, ctx = {}) {
-  css('page-cache', `.fig-page-cache-pg{transition:y .25s,height .25s}`);
-  let mode = 'file', mib = 80;
-  const f = frame(host, 'page-cache', { label: '内存框里的文件页和 tmpfs 页', render: draw, onSay: ctx.onSay });
-  f.range('写入量', { min: 0, max: 80, step: 4, value: mib, fmt: (v) => v + ' MiB' }, (v) => { mib = v; draw(); talk(); });
-  f.seg('写到', [['file', '普通文件'], ['tmpfs', 'tmpfs']], mode, (v) => { mode = v; draw(); talk(); });
+  css('page-cache', '');
+  const HELLO = '一个 80 MB 的文件，每格 4 MB。先写几次看看，数据最先到的是上面一行。';
+  let s = init();
+  const f = frame(host, 'page-cache', { label: '文件内容在内存与磁盘上的位置', render: draw, onSay: ctx.onSay });
+  const bW = f.btn('再写 8 MB', () => {
+    const n = write(s);
+    f.say(n > 0 ? `撞线了。内核丢掉最早写的 ${n * CELL} MB，它们在磁盘上有原件，程序照常往下写。` : '新写的在内存里，还是脏的。先前写的已经由后台抄到了磁盘。');
+    draw(true);
+  });
+  const bS = f.btn('sync', () => { sync(s); f.say('脏页抄到了磁盘，变成干净的。内存里的那一份还留着。'); draw(); });
+  const bE = f.btn('程序要 28 MB', () => {
+    const n = eat(s);
+    f.say(n ? `程序要的是匿名页。内核丢掉 ${n * CELL} MB 干净的文件页，把地方让给它，谁也没有被杀。` : '地方够用，直接给。'); draw(true);
+  });
+  const bR = f.btn('重来', () => { s = init(); f.say(HELLO); draw(); });
 
-  function talk() {
-    const L = level(mode, mib);
-    if (mode === 'file') f.say(mib <= CAP ? `还没到上限，写进去的 ${mib} MiB 都留在缓存里，随时能丢。` : `框里只剩约 ${Math.round(L.file)} MiB 文件页。更早写的已经回写到磁盘，页被丢掉，dd 照样以 0 退出。`);
-    else f.say(L.full ? 'tmpfs 的页没有磁盘可退，又没有 swap，水位顶到上限就回收不动了，再写组里就要 OOM（示意）。' : `tmpfs 写进去 ${mib} MiB，这部分一页都回收不掉。`);
-  }
-
-  function draw() {
-    const N = !f.wide, W = f.W, L = level(mode, mib);
-    const top = 34, th = N ? 230 : 250, tw = N ? 96 : 170, scale = th / 56, yOf = (v) => top + th - v * scale;
-    let o = txt(0, 18, N ? '组内存' : '这个组的内存', 'h');
-    o += `<rect x="0" y="${top}" width="${tw}" height="${th}" fill="var(--sea)" stroke="var(--ink-3)"/>`;
-    const seg = (from, to, fill, stroke) => to > from ? `<rect class="fig-page-cache-pg" x="1" y="${yOf(to)}" width="${tw - 2}" height="${(to - from) * scale}" fill="${fill}" stroke="${stroke || 'none'}"/>` : '';
-    const a = L.base, b = a + L.shmem, d = b + L.file;
-    o += seg(0, a, 'var(--land-line)') + seg(a, b, 'var(--land)', 'var(--land-line)') + seg(b, d - L.dirty, 'var(--shoal-2)') + seg(d - L.dirty, d, 'var(--shoal-2)', 'var(--warn)');
-    const ly = yOf(LIMIT);
-    o += `<line x1="0" x2="${tw + 6}" y1="${ly}" y2="${ly}" stroke="${L.full ? 'var(--bad)' : 'var(--ink)'}" stroke-width="1.5"/>`;
-    o += txt(4, ly - 6, '上限 50 MiB', 's', { f: L.full ? 'var(--bad)' : 'var(--ink)' });
-    // 右侧：被写的文件，每格 2 MiB
-    const sx = tw + (N ? 18 : 90), sw = W - sx - 2, cols = N ? 10 : 40, gap = 3, cw = (sw - gap * (cols - 1)) / cols, ch = N ? 24 : 34, sy = top + (N ? 22 : 30);
-    o += txt(sx, 18, mode === 'file' ? (N ? '文件，每格 2 MiB' : '写出去的文件，每格 2 MiB') : 'tmpfs 里的文件，每格 2 MiB', 'h');
-    const n = mib / 2, cached = Math.round(L.file / 2), keep = Math.floor((LIMIT - L.base) / 2);
-    let wx0 = Infinity, wx1 = 0, wy1 = 0;
-    for (let i = 0; i < 40; i++) {
-      const x = sx + (i % cols) * (cw + gap), y = sy + Math.floor(i / cols) * (ch + gap);
-      let fill = 'none', stroke = 'var(--rule)', extra = '';
-      if (i < n) {
-        if (mode === 'file') {
-          const inMem = i >= n - cached;
-          fill = inMem ? 'var(--shoal-2)' : 'var(--land)';
-          stroke = inMem ? (i >= n - L.dirty / 2 ? 'var(--warn)' : 'var(--ink-3)') : 'var(--land-line)';
-          if (inMem) { wx0 = Math.min(wx0, x); wx1 = Math.max(wx1, x + cw); wy1 = Math.max(wy1, y + ch); }
-        } else if (i < keep) { fill = 'var(--land)'; stroke = 'var(--land-line)'; }
-        else { fill = f.hatch; stroke = 'var(--bad)'; }
-      }
-      o += `<rect x="${x}" y="${y}" width="${cw}" height="${ch}" fill="${fill}" stroke="${stroke}"${extra}/>`;
+  function draw(hot) {
+    const N = !f.wide, W = f.W, x0 = N ? 0 : 96, gap = N ? 2 : 4, cw = (W - x0 - 2 - gap * (CELLS - 1)) / CELLS, ch = 34;
+    const X = (i) => x0 + 1 + i * (cw + gap), m = mem(s), used = m + s.anon;
+    let o = '';
+    // 组的用量条
+    const bx = x0 + 1, bw = W - x0 - 2, sx = (v) => bx + (bw * v) / 56, by = N ? 40 : 26;
+    o += txt(0, N ? 16 : by + 22, N ? '这个组的内存' : '组的内存', 'h');
+    o += txt(sx(LIMIT) + 6, by - 8, '上限', 's', { a: 'end' });
+    o += `<rect x="${bx}" y="${by}" width="${sx(LIMIT) - bx}" height="${ch}" fill="var(--sea)" stroke="var(--rule)"/><rect x="${sx(LIMIT)}" y="${by}" width="${sx(56) - sx(LIMIT)}" height="${ch}" fill="${f.hatch}"/>`;
+    if (s.anon) o += `<rect x="${bx + 1}" y="${by + 3}" width="${sx(s.anon) - bx - 2}" height="${ch - 6}" fill="var(--route-wash)" stroke="var(--route)"/>` + txt((bx + sx(s.anon)) / 2, by + 22, `匿名页 ${s.anon} MB`, 't', { a: 'middle', f: 'var(--ink)' });
+    if (m) o += `<rect x="${sx(s.anon) + 1}" y="${by + 3}" width="${sx(used) - sx(s.anon) - 2}" height="${ch - 6}" fill="var(--shoal-2)" stroke="var(--ink-3)"/>` + (m >= 16 || !N ? txt((sx(s.anon) + sx(used)) / 2, by + 22, `文件页 ${m} MB`, 't', { a: 'middle', f: 'var(--ink)' }) : '');
+    o += `<line x1="${sx(LIMIT)}" x2="${sx(LIMIT)}" y1="${by - 4}" y2="${by + ch + 4}" stroke="var(--ink)" stroke-width="2.5"/>`;
+    // 文件的两行
+    const y1 = by + ch + (N ? 48 : 34), y2 = y1 + ch + (N ? 40 : 18);
+    o += N ? txt(0, y1 - 10, '文件，在内存里的', 'h') + txt(0, y2 - 10, '文件，在磁盘上的', 'h') : txt(0, y1 + 22, '在内存里', 'h') + txt(0, y2 + 22, '在磁盘上', 'h');
+    for (let i = 0; i < CELLS; i++) {
+      const inMem = i < s.w && i >= s.lo, dirty = inMem && i >= s.w - s.dirty, disk = i < s.w && !dirty;
+      o += `<rect${hot && dirty ? ' data-new' : ''} x="${X(i)}" y="${y1}" width="${cw}" height="${ch}" fill="${dirty ? 'var(--route)' : inMem ? 'var(--shoal-2)' : 'none'}" stroke="${inMem ? (dirty ? 'var(--route)' : 'var(--ink-3)') : 'var(--rule)'}"/>`;
+      o += `<rect x="${X(i)}" y="${y2}" width="${cw}" height="${ch}" fill="${disk ? 'var(--land)' : 'none'}" stroke="${disk ? 'var(--land-line)' : 'var(--rule)'}"/>`;
     }
-    const rows = Math.ceil(40 / cols), sy1 = sy + rows * (ch + gap);
     // 图例
-    const leg = mode === 'file'
-      ? [['var(--land)', 'var(--land-line)', '只在磁盘上'], ['var(--shoal-2)', 'var(--ink-3)', '还在内存里，可丢'], ['var(--shoal-2)', 'var(--warn)', '脏页，先回写']]
-      : [['var(--land)', 'var(--land-line)', '只能留在内存里'], [f.hatch, 'var(--bad)', '放不下了']];
-    let lx = sx;
-    leg.forEach(([fl, st, t], i) => {
-      const y = sy1 + 14 + (N ? i * 20 : 0);
-      o += `<rect x="${lx}" y="${y - 10}" width="12" height="12" fill="${fl}" stroke="${st}"/>` + txt(lx + 18, y + 1, t, 't');
-      if (!f.wide) return;
-      lx += 40 + t.length * 13;
+    const ly = y2 + ch + 26, L = [['var(--route)', '脏页，只在内存'], ['var(--shoal-2)', '干净，可以丢'], ['var(--land)', '磁盘上的原件']];
+    L.forEach(([c, t], i) => {
+      const x = N ? (i % 2) * 150 : x0 + 1 + i * 170, y = ly + (N ? Math.floor(i / 2) * 22 : 0);
+      o += `<rect x="${x}" y="${y - 11}" width="13" height="13" fill="${c}" stroke="var(--ink-3)"/>` + txt(x + 20, y, t, 't');
     });
-    if (mode === 'file' && n > 0 && f.wide) {
-      const by = sy - 6, mid = (wx0 + wx1) / 2;
-      o += `<path d="M${wx0} ${by + 4}V${by}H${wx1}V${by + 4}" fill="none" stroke="var(--route)" stroke-width="1.5"/>`;
-      o += `<path d="M${mid} ${by}V${by - 8}H${tw + 44}L${tw + 8} ${Math.max(yOf(d) + 14, by)}" fill="none" stroke="var(--route)" stroke-width="1.5" stroke-dasharray="6 5" marker-end="${f.arrow()}"/>`;
-    }
-    // 读数
-    const rx = sx, ry = sy1 + (N ? 22 + leg.length * 20 : 70);
-    const rws = mode === 'file'
-      ? [['memory.usage', L.measured ? MEASURED.usage + ' B' : mb(L.usage)], ['inactive_file', L.measured ? MEASURED.inactive + ' B' : mb(L.file)], ['working set', L.measured ? MEASURED.ws + ' B' : mb(L.base)], ['dd 退出码', '0']]
-      : [['memory.usage', mb(L.usage)], ['shmem', mb(L.shmem)], ['working set', mb(L.ws)], ['再写', L.full ? '回收不动' : '还能写']];
-    const kx = N ? 0 : rx, ky = N ? Math.max(ry, top + th + 30) : ry;
-    rws.forEach(([k, v], i) => { o += txt(kx, ky + i * 24, k, 't') + txt(kx + (N ? 120 : 150), ky + i * 24, v, 'm', { f: v === '回收不动' ? 'var(--bad)' : undefined }); });
-    const note = L.measured ? ['80 MiB 普通文件为实测，', 'working set = usage − inactive_file'] : ['示意：按 80 MiB 实测比例推算'];
-    note.forEach((t, i) => { o += txt(kx, ky + rws.length * 24 + 2 + i * 18, t, 's', { f: 'var(--ink-3)' }); });
-    f.draw(o, Math.max(top + th + 12, ky + rws.length * 24 + note.length * 18 + 8));
+    f.draw(o, ly + (N ? 30 : 8));
+    if (hot) f.svg.querySelectorAll('[data-new]').forEach((e) => f.anim(e, [{ transform: 'translateY(-14px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 400 }));
+    bW.set({ disabled: s.w >= CELLS || s.anon > 0, text: s.w >= CELLS ? '写完了' : '再写 8 MB' });
+    bS.set({ disabled: !s.dirty }); bE.set({ disabled: !s.w || s.anon > 0 }); bR.set({ disabled: !s.w });
   }
   draw();
-  talk();
+  f.say(HELLO);
   return { update() {}, destroy: () => f.destroy() };
 }

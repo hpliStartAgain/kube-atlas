@@ -1,0 +1,61 @@
+{
+  "id": "image-snapshot",
+  "nodes": [
+    "索引",
+    "manifest",
+    "blob",
+    "快照",
+    "rootfs"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "两者的快照关联和目标路径的挂载来源",
+      "镜像 tag 和 index 里的平台描述符",
+      "两者的 cgroup 路径和资源控制文件",
+      "进程 UID 和目标目录的读写权限"
+    ]
+  },
+  "revision": 1,
+  "scene": "overlay",
+  "steps": [
+    {
+      "command": "uname -m\nctr -n \"$CTRD_NS\" content get \"$INDEX_DIGEST\"",
+      "focus": 0,
+      "output": "教学推演：index.manifests 有 linux/amd64 与 linux/arm64 两项；当前节点为 x86_64，选择 linux/amd64 descriptor。",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "内容都齐了，内核会转换指令集",
+          "平台只影响索引，解包后就能执行",
+          "还得看平台兼容性或有没有仿真支持"
+        ]
+      },
+      "title": "先挑对节点的平台"
+    },
+    {
+      "command": "ctr -n \"$CTRD_NS\" content get \"$MANIFEST_DIGEST\"\nctr -n \"$CTRD_NS\" content get \"$CONFIG_DIGEST\"",
+      "focus": 1,
+      "output": "教学推演：manifest.config 指向配置 blob，layers 按应用顺序列出压缩层；config.rootfs.diff_ids 列出解压流摘要。",
+      "title": "descriptor 到底指着什么"
+    },
+    {
+      "command": "ctr -n \"$CTRD_NS\" content ls\nctr -n \"$CTRD_NS\" images check",
+      "focus": 2,
+      "output": "教学推演：所需 manifest/config/layers 均 complete；镜像检查仍显示未 unpack 或指定 snapshotter 下未准备。",
+      "title": "下载完整了，解包是另一回事"
+    },
+    {
+      "command": "ctr -n \"$CTRD_NS\" snapshots --snapshotter overlayfs ls\nctr -n \"$CTRD_NS\" containers info \"$OWN_ID\"",
+      "focus": 3,
+      "output": "教学推演：目标镜像 blob 已齐，但层应用报 no space left on device；目标 committed snapshot 不完整，无法准备 active snapshot。",
+      "title": "到 snapshotter 那边看层是怎么叠上去的"
+    },
+    {
+      "command": "# 阅读同一镜像的两个容器信息及各自 rootfs 挂载\nctr -n \"$CTRD_NS\" containers info \"$OWN_A\"\nctr -n \"$CTRD_NS\" containers info \"$OWN_B\"",
+      "focus": 4,
+      "output": "教学推演：两者使用相同镜像与父 committed snapshots，各有不同 active snapshot key；A 修改 /etc/demo 后，B 仍读到原内容。",
+      "title": "两个实例，写入各落在哪"
+    }
+  ]
+}

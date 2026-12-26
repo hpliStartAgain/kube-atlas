@@ -1,216 +1,1261 @@
 {
-  "contrast": {
-    "axes": [
-      {
-        "choices": [
-          "仍在运行",
-          "已经退出"
-        ],
-        "label": "节点上的容器"
-      },
-      {
-        "choices": [
-          "已同步最新状态",
-          "回报中断"
-        ],
-        "label": "最新状态回报"
-      }
-    ],
-    "cells": [
-      {
-        "check": "用同一个容器 ID 去对 CRI 状态、task PID 和 API 的 containerStatuses，各自的采样时间也记下来。",
-        "signal": "节点仍运行，API 也显示运行",
-        "why": "节点上的现状已经报上去了，这次采样两边一致。这只说明容器还在跑，业务请求通不通还得另验。"
-      },
-      {
-        "check": "节点进程、CRI 采样时间和 kubelet 的上报错误一起查，光看 API 的运行字段不够。",
-        "signal": "节点仍运行，API 留着旧运行态",
-        "why": "回报断了，但进程没因此停。API 里的旧值碰巧和节点眼下一致，看不出回报还正不正常。"
-      },
-      {
-        "check": "用同一个容器 ID 对 CRI 的退出时间、退出码和 API 的 terminated 字段。",
-        "signal": "节点已退出，API 已显示终止",
-        "why": "kubelet 已经发现退出，也报上去了。这个窗口内设定不重启，所以 API 能看到终止状态。"
-      },
-      {
-        "check": "把节点上 CRI 的退出记录和 API 的容器状态放在一起，再找同一时段 kubelet 的上报失败记录。",
-        "signal": "节点已退出，API 还显示运行",
-        "why": "退出还没报上去，旧的运行态盖住了节点上的变化。旧的容器状态也好，Pod phase 也好，都证明不了进程此刻还活着。"
-      }
-    ],
-    "cues": [
-      "这条状态是什么时候采的",
-      "当前状态怎么和期望比",
-      "谁发现了容器的变化",
-      "用哪个 ID 对同一个容器",
-      "哪个进程属于这个容器",
-      "限额写在哪一层 cgroup"
-    ],
-    "fixed": "同一个 Pod UID、一个业务容器，容器之前已经报过运行。观察窗口内不重启、不替换，API 这边只比容器状态字段。变的只有两样：节点上的容器退没退出，最新状态能不能报上去。",
-    "question": "API 里还显示在跑，节点上的容器就一定还在吗？"
-  },
-  "deep": [
-    {
-      "body": "kubelet 调谐的入口是 SyncPod（v1.34.0 pkg/kubelet/kubelet.go 第 1899 行），它拿到 Pod 的期望对象、mirror Pod，以及来自 PLEG 或缓存的 podStatus。先处理终止、静态 Pod 这类状态和前置工作，再把容器同步交给运行时管理器。当前 sandbox 不就绪就重建，镜像不在就先拉，然后才创建、启动容器。\n\n容器启动可以顺着 startContainer 往下看（v1.34.0 pkg/kubelet/kuberuntime/kuberuntime_container.go 第 199 行），拉镜像、生成配置，再经 CRI 的 CreateContainer、StartContainer 启动。再往下，containerd 的 RunPodSandbox（v1.7.29 pkg/cri/server/sandbox_run.go 第 59 行）负责建立并启动 Pod 级的 sandbox。\n\nSyncPod 为什么要接一个 podStatus 进来，而不是每次调谐自己去查一遍运行时？因为 PLEG 这些采集路径维护着缓存，调谐直接复用拿到的状态，省掉重复查询。代价是 API、缓存和容器状态各有各的采样时间，排查时要按对象和时间分开看。\n\n同一个 Pod 的动作由 pod worker 串行处理，免得并发更新互相穿插，不同的 Pod 可以并行。kubelet 用自己的客户端证书向 API Server 写回本节点 Pod 的状态，能碰哪些对象、做哪些动作，由 Node 授权器等规则限定。",
-      "title": "SyncPod 怎么把期望交给运行时"
-    },
-    {
-      "body": "PLEG 全称 Pod Lifecycle Event Generator，让 kubelet 知道容器生命周期起了变化。v1.34.0 通用 PLEG 的 genericPlegRelistPeriod 是 1 秒（kubelet.go 第 206 行），健康检查阈值 3 分钟。Evented PLEG 以 CRI 事件为主，relist 周期 300 秒，阈值 10 分钟（第 210–211 行）。集群开了 Evented PLEG 的话，状态延迟就不能都拿 1 秒轮询来解释。\n\nrelist 发现容器起来或退出，就生成事件，触发对应 Pod 的调谐。节点上的执行结果还要经状态管理器写回 API Server，kubectl 才读得到，中间可能差几秒，回报失败时旧值还会留得更久。状态是哪次采样得来的，和进程现在活不活着，是两个问题。\n\n节点心跳还包括 Node .status 的更新，以及 kube-node-lease 命名空间里的 Lease。node-status-update-frequency 默认 10 秒，节点失联后的具体行为在 node-pressure 课里讲。这些心跳和容器状态回报有关系，但不是同一个字段。\n\n静态 Pod 不经过调度绑定，来自节点本地的 manifest 目录。kubelet 把它起起来，再建一个 mirror Pod 给 API 那边看。删了 mirror Pod，投影会重建，要真正去掉静态 Pod 得去处理本地 manifest，这是节点侧的操作。\n\n有人想改静态 Pod，就去 patch mirror Pod，结果修改可能被拒，也可能被覆盖回去。容器退出也不等于 Pod 被删，restartPolicy=Always 时，kubelet 可以在原 Pod 里把容器重新拉起来，Pod UID 不变。",
-      "title": "容器退了，API 为什么可能还没跟上"
-    }
+  "cases": [
+    "cri-timeout",
+    "oom-restart"
   ],
-  "group": "cluster",
+  "evidence": "2026-12-26 实测，连续一段会话（04:07:13 至 04:23:42）。三节点集群，Kubernetes v1.34.10，containerd v2.4.3，内核 5.14.0-570.17.1.el9_6，cgroup v2。node-2 的 kubelet 日志级别临时调到 4。日志是北京时间，API 里的时刻是 UTC，差 8 小时。机制图的四条线照实测时刻画，心跳按 10 秒一次示意。源码引自 Kubernetes v1.34.10。",
+  "group": "course",
   "id": "kubelet-sync",
-  "lab": {
-    "cleanup": "先看清 atlas-kubelet 只归本课，再执行 kubectl delete namespace atlas-kubelet --wait=true，然后执行 kubectl get namespace atlas-kubelet --ignore-not-found，应当没有输出。节点侧观察只读，不建额外对象。做过可选观察的话，清理后再只读看一眼本次的 task 和 cgroup 路径是不是没了，CRI 里已停止对象的元数据要考虑异步 GC，单独记录。",
-    "commands": [
-      "kubectl create namespace atlas-kubelet",
-      "kubectl -n atlas-kubelet apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: web-a\n  labels: {app: web}\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"printf '%s\\n' atlas-web-a > /work/index.html; exec httpd -f -p 8080 -h /work\"]\n    ports: [{containerPort: 8080}]\n    resources:\n      requests: {cpu: 10m, memory: 16Mi}\n      limits: {cpu: 100m, memory: 32Mi}\n    volumeMounts: [{name: work, mountPath: /work}]\n  volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]\nEOF",
-      "kubectl -n atlas-kubelet wait --for=condition=Ready pod/web-a --timeout=65s",
-      "kubectl -n atlas-kubelet get pod web-a -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].containerID} {.status.qosClass}'",
-      "kubectl -n atlas-kubelet describe pod web-a",
-      "kubectl -n atlas-kubelet exec web-a -- wget -T 2 -q -O - http://127.0.0.1:8080/",
-      "# 可选（仅获授权的实验节点，只读）：crictl inspect <container-id>；crictl inspectp <sandbox-id>；ctr -n k8s.io tasks ls；读取本次容器 /proc/<pid>/cgroup 与 cpu.max、memory.max"
-    ],
-    "expect": "应看到 Pod Ready、qosClass=Burstable。用本课的 containerd 环境时，containerID 形如 containerd://<id>，describe 里能看到 Scheduled、Pulled、Created、Started，容器里自己请求一次会返回 atlas-web-a。获准做节点侧观察后，可以看到 Pod UID 和 CRI 标签一致、containerID 和 sandboxID 不同，cpu.max 是 10000 100000，memory.max 是 33554432。换了运行时或节点配置，值要结合环境记录来看，不能直接套这个样本。",
-    "requires": "用可丢弃的测试集群，kubectl 要有权限建临时 Namespace atlas-kubelet 和 Pod。节点上已经缓存了 busybox:1.36.1 或等价镜像。crictl/ctr 观察是可选的，只在获准登录的实验节点上做，全程只读，默认实验不需要宿主权限。Namespace 必须由本课独占创建。碰到这几种情况就先停下：同名 Namespace 不归本课，镜像拉不到，准入拒绝，或者 65 秒还没 Ready。弄清归属以后再清理。"
-  },
-  "minutes": 30,
-  "nodes": [
-    "API Server",
-    "kubelet",
-    "PLEG",
-    "CRI（containerd）",
-    "shim 与容器进程",
-    "cgroup"
-  ],
-  "order": 6,
-  "question": "API 里有个 Running 的 Pod。节点上哪个进程是它的，CPU 和内存限额又写在哪儿？",
-  "quiz": {
-    "answer": 3,
-    "choices": [
-      "先查节点是否有 MemoryPressure 等压力条件",
-      "查 Service 端点是否已移除这个 Pod",
-      "查镜像仓库是否限流，造成拉取失败或超时",
-      "查容器 lastState 和 kubelet 事件"
-    ],
-    "prompt": "Pod 一直显示 Running，应用却不响应，restartCount 还在往上涨。要解释这些重启，先读哪组信息最直接？",
-    "reason": "先看 lastState.terminated 的 reason、exitCode，再看 kubelet 的 BackOff、Unhealthy 这些事件，分清是 OOMKilled、普通退出，还是探针触发的终止。137 常跟被杀有关，但光凭退出码定不了 OOM，要有 reason 和别的证据配合。\n\n想到节点压力的人，是把驱逐和重启混在了一起。节点压力会引起驱逐，但驱逐不会让原 Pod 里的 restartCount 往上涨，要看 Evicted、Pod 终态和节点条件。端点变化只解释流量资格，说明不了容器为什么重启。镜像拉取失败一般表现为 ErrImagePull/ImagePullBackOff，得有对应事件。先拿到退出和重启的直接证据，再顺着原因往外查。"
-  },
-  "related": [
-    "cri-sandbox",
-    "shim-task",
-    "cpu-quota",
-    "pod-journey",
-    "cri-timeout"
-  ],
-  "revision": 1,
-  "scene": "runtime",
-  "source": {
-    "factDate": "2026-12-15",
-    "kind": "现场实测",
-    "links": [
-      {
-        "title": "Kubernetes 文档：容器运行时接口（CRI）",
-        "url": "https://kubernetes.io/docs/concepts/architecture/cri/"
-      },
-      {
-        "title": "Kubernetes 文档：节点",
-        "url": "https://kubernetes.io/docs/concepts/architecture/nodes/"
-      },
-      {
-        "title": "Kubernetes 文档：静态 Pod",
-        "url": "https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/"
-      },
-      {
-        "title": "v1.34.0 源码：kubelet SyncPod",
-        "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/kubelet/kubelet.go#L1899"
-      },
-      {
-        "title": "v1.34.0 源码：容器创建 startContainer",
-        "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/kubelet/kuberuntime/kuberuntime_container.go#L199"
-      },
-      {
-        "title": "containerd v1.7.29 源码：RunPodSandbox",
-        "url": "https://github.com/containerd/containerd/blob/v1.7.29/pkg/cri/server/sandbox_run.go#L59"
-      }
-    ],
-    "note": "步骤 1–3 和步骤 5 来自公开实验观察《从 Pod UID 追到节点进程与限额》（k8s-cri-task-cgroup），事实日期为 2026-12-15。对象关联、task PID 一致性和 cgroup 数值为实测值，真实 Namespace、地址、UID、容器 ID 与进程身份已省略。节点侧检查在该实验节点获授权后只读执行。\n\n步骤 4 的事件与条件为教学推演，PLEG 周期依据 v1.34.0 源码。shim 参数关联只描述 containerd 1.7.29 的本次样本，不推广到所有运行时。实验 Pod 经 API 直接创建，不是静态 Pod，静态 Pod 部分仅解释机制。containerd metadata 没有单独采集，不据现有投影补造其他观察。",
-    "testedEnvironment": "Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点可丢弃测试集群"
-  },
-  "steps": [
+  "intro": [
     {
-      "command": "kubectl -n atlas-lab get pod web-a -o json\n# 以下节点侧命令仅在获准登录实验节点时执行（只读）：\ncrictl --timeout 5s inspect <own-container-id>\ncrictl --timeout 5s inspectp <own-sandbox-id>",
-      "evidence": "公开实验观察 k8s-cri-task-cgroup 第 1 步，采于 2026-12-15。环境是 Kubernetes v1.34.10、containerd 1.7.29。节点侧检查是在这台实验节点拿到授权后只读执行的，普通集群实验不需要宿主权限。",
-      "explain": "两个 Matches 字段都是 true，API 里的 Pod UID 分别和业务容器的标签、sandbox 的元数据挂上了。containerIDEqualsSandboxID=false，说明容器和 sandbox 是两个 CRI 对象，它们的 ID 也都不是 Pod UID。\n\n这个样本里，sandbox 先占住 Pod 的网络命名空间，业务容器再加进去。几种 ID 靠标签和元数据关联，数值本身各是各的。",
-      "focus": 3,
-      "note": "这里展示的是实测字段的投影，真实 ID 已省略。节点侧命令只查已经认定属于本实验的对象。",
-      "output": "{\n  \"containerState\": \"CONTAINER_RUNNING\",\n  \"sandboxState\": \"SANDBOX_READY\",\n  \"podUIDMatchesContainerLabel\": true,\n  \"podUIDMatchesSandboxMetadata\": true,\n  \"containerIDEqualsSandboxID\": false\n}",
-      "predict": {
-        "answer": 0,
-        "choices": [
-          "两者是不同对象，业务容器加入先创建的 sandbox",
-          "两者 ID 相同，一个 sandbox 对象就表示整个 Pod",
-          "sandbox ID 与 Pod UID 相同，只是名称不同",
-          "业务容器 ID 就是节点上 pause 进程的 PID"
-        ],
-        "prompt": "同一个 Pod，分别去查 CRI 的 sandbox 和业务容器。这两个的 ID 是什么关系？",
-        "reason": "RunPodSandbox 先建 Pod 级的 sandbox，CreateContainer 再建业务容器、加进对应的环境。实测 containerIDEqualsSandboxID=false，两个 CRI 对象没有合成一个。用 crictl inspect 和 inspectp 各读各的就能看出来。VM 类 sandbox 之类的运行时实现会不一样，但 CRI 对象的身份照样分得开。\n\n觉得 sandbox ID 就是 Pod UID 的，是把「能关联」当成了「相等」。Pod UID 靠标签和元数据挂到 CRI 对象上，数值不用相等，标签缺了还得另找关联信息。PID 是进程的身份，用来找 /proc 和 cgroup，也不是容器 ID。下一步会拿 task PID 和容器宿主 PID 对上，把进程接到这组对象上。"
-      },
-      "title": "用 Pod UID 去对容器和 sandbox",
-      "why": "把 API 里的 Pod UID 和节点上 CRI 的检查结果摆在一起，看标签和元数据怎么把它们连起来，也就知道后面该查哪些对象。"
+      "text": [
+        "上一课停在一行字上。etcd 里写着，有个 Pod 应该在某台机器上，",
+        {
+          "code": "nodeName"
+        },
+        " 已经填好了。可是到那台机器上去看，什么进程都没有。"
+      ],
+      "type": "text"
     },
     {
-      "command": "# 节点侧只读，仅在获授权时执行：\nctr -n k8s.io tasks ls\n# 仅投影本次容器对应的行，读取 /proc/<own-pid>/status 与父进程 cmdline",
-      "evidence": "公开实验观察 k8s-cri-task-cgroup 第 2 步，采于 2026-12-15。task 状态、PID 一致性和 shim 参数的关联都是实测值，只展示本次匹配对象的字段。",
-      "explain": "taskStatus=RUNNING、taskPIDEqualsContainerPID=true，匹配到的 containerd task 正在跑，task PID 和 CRI 给出的容器宿主 PID 是同一个。podContainerIDEqualsMatchedTaskID=true，API 里的容器 ID 也挂到了这条 task 上。\n\n这个样本的父进程是 containerd-shim-runc-v2，参数里对得上 sandbox ID，对不上业务容器 ID。这个 shim 是按 sandbox 起的，别由此以为每个容器都有自己的 shim。",
-      "focus": 4,
-      "note": "这只是 containerd 1.7.29 下的一次观察，换了运行时，父进程结构不一定一样。真实进程身份已省略。",
-      "output": "{\n  \"taskStatus\": \"RUNNING\",\n  \"taskPIDEqualsContainerPID\": true,\n  \"shimBinary\": \"containerd-shim-runc-v2\",\n  \"shimArgumentMatchesSandboxID\": true,\n  \"shimArgumentMatchesContainerID\": false,\n  \"podContainerIDEqualsMatchedTaskID\": true\n}",
-      "title": "从容器 ID 找到 task PID 和它的父进程",
-      "why": "找到对应的 task，再看它的 PID 和父进程，后面才能顺着 /proc 找到这个容器实际用的 cgroup。"
+      "text": [
+        "每台机器上都有一个一直开着的程序，叫 kubelet。看到这行字，把它变成进程，就是它的事。"
+      ],
+      "type": "text"
     },
     {
-      "command": "# 节点侧只读，仅在获授权时执行：\n# 读取本次容器 /proc/<own-pid>/cgroup 与对应 cgroup v2 文件",
-      "evidence": "公开实验观察 k8s-cri-task-cgroup 第 3 步，采于 2026-12-15。cgroup v2 层级、cpu.max、memory.max、pids.max 和 pids.current 都是保存下来的实测值。containerd metadata 没有单独采，这里只保留已有的对象关联。",
-      "explain": "cpu.max 是 10000 100000，每 100 ms 周期最多拿 10 ms CPU，也就是 0.1 核，对应 limits.cpu=100m。memory.max=33554432 是 32 MiB，对应 limits.memory=32Mi。这两项是实测读数。\n\n配套的实验模板给 web-a 配的是 CPU requests=10m、memory requests=16Mi，CPU limits=100m、memory limits=32Mi，本课 lab 的清单里也是这些值。requests 小于 limits，所以是 Burstable QoS，落在这里的 burstable Pod slice 下面。\n\npids.current=7 是当时的任务数，pids.max=1644765 是这个容器 cgroup 当时的读数。CPU 和内存的 limits 管不到 PID，单看这个 pids.max，也看不出节点的全局配置。PID 限额从哪来，要去看各层 cgroup、kubelet 的 podPidsLimit 和节点配置。",
-      "focus": 5,
-      "output": "{\n  \"hierarchy\": \"cgroup v2 / kubepods.slice / burstable Pod slice / container scope\",\n  \"cpu.max\": \"10000 100000\",\n  \"memory.max\": \"33554432\",\n  \"pids.max\": \"1644765\",\n  \"pids.current\": \"7\"\n}",
-      "title": "把 API 的 limits 对到 cgroup 文件上",
-      "why": "身份对上了，再读这个容器自己的 cpu.max、memory.max 和 PID 读数，看 API 里写的资源配置在内核里变成了什么。"
-    },
-    {
-      "command": "kubectl -n atlas-lab describe pod web-a\nkubectl -n atlas-lab get pod web-a -o jsonpath='{.status.conditions}'\nkubectl -n atlas-lab get events --field-selector involvedObject.name=web-a",
-      "explain": "Scheduled 来自调度器，Pulled、Created、Started 来自 kubelet，Ready 和 ContainersReady 是 API 里显示的条件。一个旧的 Running 证明不了进程此刻还活着。\n\nkubelet 靠 PLEG 感知容器变化，生成事件交给 pod worker。SyncPod 拿期望和当前状态比，经 CRI 去执行动作，状态管理器再把容器状态、Pod IP 和条件回报给 API Server。v1.34.0 通用 PLEG 每 1 秒 relist 一次，健康阈值是 3 分钟，Evented PLEG 的时序见深读。\n\n排查时先看有没有绑定。没绑定查调度，绑了没起来查 kubelet 事件和 CRI，反复退出查 lastState 和退避，节点失联查 Lease 和 NodeReady。静态 Pod 来自本地 manifest，API 里那个是只读的 mirror Pod 投影，删了投影，节点上的静态 Pod 还在。",
-      "focus": 1,
-      "note": "这组条件和事件是教学推演。",
-      "output": "Conditions: PodScheduled=True, Initialized=True, Ready=True, ContainersReady=True\nEvents: Scheduled（调度器）→ Pulled/Created/Started（kubelet）\n（教学推演样例）",
-      "title": "节点上的状态，怎么变成 kubectl 看到的 status",
-      "why": "把容器状态、Pod 条件和事件的来源对照着看，分清节点上已经发生了什么，API 最近一次收到的回报又是什么。"
-    },
-    {
-      "command": "# 实验脚本清理后，节点侧只读复核：\n# ctr tasks ls 中本次 task、/sys/fs/cgroup 中本次路径、crictl 中本次 sandbox/container",
-      "evidence": "公开实验观察 k8s-cri-task-cgroup 第 4 步，采于 2026-12-15。本实验的 Namespace 精确清理后，只读复核看到 task、cgroup，以及所有尝试对应的 sandbox 和容器元数据最终都归零。",
-      "explain": "清理后 ownTaskRemaining=0、ownCgroupRemaining=false，本次的进程任务和 cgroup 都没了。稍后再看，allAttemptSandboxesRemaining 和 allAttemptContainerMetadataRemaining 也都是 0。\n\n已停止容器的 CRI 元数据可能要等 kubelet 异步 GC 才消失。进程和 cgroup 还在，跟已停止对象的记录还在，是两种不一样的残留，要按对象身份和采样时间分开判断。Namespace 没了，不代表这些都清干净了。",
-      "focus": 3,
-      "note": "这是同一次实验保存下来的清理观察。",
-      "output": "{\n  \"ownTaskRemaining\": 0,\n  \"ownCgroupRemaining\": false,\n  \"allAttemptSandboxesRemaining\": 0,\n  \"allAttemptContainerMetadataRemaining\": 0\n}",
-      "title": "清理以后，进程和元数据各走到哪一步",
-      "why": "删掉 API 对象后，分别去看本次的 task、cgroup 和 CRI 记录，看运行资源和异步清理的元数据各自清到了哪一步。"
+      "text": [
+        "第五部分里，我们从外面看过一个 Pod 的一生，也到 containerd 那一侧看过沙箱和容器。这一课站到 kubelet 里面，看它怎样想、怎样做。"
+      ],
+      "type": "text"
     }
   ],
-  "summary": "从 API 里的 Pod UID 出发，在节点上找到 sandbox、业务容器、task 和 cgroup，看这几样靠什么串起来。最后对照 kubelet 的回报链路，弄清 API 里的状态是什么时候的。",
+  "lead": [
+    "etcd 里写着，这个 Pod 应该在 node-2 上。可是写在纸上的东西，要有人去做。这一课站到 node-2 的 kubelet 里面，看它怎样对着清单干活，崩了怎么重来，删掉怎么收拾。最后把它身边的 containerd 卡住，看一台还在按时报平安的机器，到底还能不能干活。"
+  ],
+  "minutes": 32,
+  "order": 59,
+  "part": 8,
+  "predictions": [
+    {
+      "answer": 2,
+      "choices": [
+        [
+          "收到 SIGTERM 退出，kubelet 再起一个新的"
+        ],
+        [
+          "退出，不再回来"
+        ],
+        [
+          "什么也不会发生，还是原来那个进程"
+        ]
+      ],
+      "prompt": [
+        "我在 node-1 上用 ",
+        {
+          "code": "kubectl delete"
+        },
+        " 删掉 ",
+        {
+          "code": "notes-static-node-2"
+        },
+        "，node-2 上那个 notes 进程会怎么样？"
+      ],
+      "reason": [
+        "删掉的只是 API Server 里的影子。kubelet 认的是机器上那份文件，文件还在，「应该有什么」就没有变，进程不用动。它只会发现影子没了，再去补一个。"
+      ]
+    },
+    {
+      "answer": 2,
+      "choices": [
+        [
+          "节点变成 NotReady，正在跑的 notes 也访问不到了"
+        ],
+        [
+          "节点变成 NotReady，notes 还能访问"
+        ],
+        [
+          "节点还是 Ready，notes 还能访问，只有 late 起不来"
+        ]
+      ],
+      "prompt": [
+        "containerd 冻住一分钟以后，node-2 会是什么样子？"
+      ],
+      "reason": [
+        "notes 的父亲是 shim，containerd 停住碰不到它。kubelet 也还在，照样报平安。它发给 containerd 的请求没有回音，可是没有回音不等于失败，它只能等着，所以这时候它自己也还不知道出事了。"
+      ]
+    }
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      [
+        "重启这台机器，让它尽快恢复 Ready"
+      ],
+      [
+        "到机器上查 containerd 为什么不答话，先不动正在跑的 Pod"
+      ],
+      [
+        "查这台机器到 API Server 的网络"
+      ]
+    ],
+    "prompt": [
+      "值班时一台机器变成 NotReady，message 是 ",
+      {
+        "code": "container runtime is down"
+      },
+      "。它的租约还在每 10 秒更新一次，上面的业务访问都正常。先做什么？"
+    ],
+    "reason": [
+      "租约在更新，说明 kubelet 活着，到 API Server 的网络也是通的，第三项可以放下。原因是 kubelet 自己写的，指着容器运行时，就从那里查起。正在跑的容器由 shim 看着，现在还是好的，重启机器会把它们全停掉。不过也别拖太久，NoExecute 污点默认只容忍 300 秒。"
+    ]
+  },
+  "revision": 2,
+  "sections": [
+    {
+      "blocks": [
+        {
+          "text": [
+            "我们回到三台真的机器上：node-1 是控制面，node-2 和 node-3 干活。这一课的 Pod 我都固定在 node-2，这样只要盯着一台机器的日志就够了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "有一件事要先交代。kubelet 平时只记很少的日志，看不到每一步在做什么。我把 node-2 上的日志级别临时调到了 4，做完再改回去。你在自己的集群上看不到下面这么多行，是正常的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在提交一个 notes。它只有一个容器，挂着一个临时目录，每秒做一次就绪检查："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ date +%T.%3N; kubectl apply -f notes.yaml -f svc.yaml; kubectl wait --for=condition=Ready pod/notes --timeout=60s; date +%T.%3N\n04:07:16.019\npod/notes created\nservice/notes created\npod/notes condition met\n04:07:17.558",
+          "type": "code"
+        },
+        {
+          "text": [
+            "从提交到就绪，一秒半。这一秒半里 kubelet 做了什么？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "klog.sh"
+            },
+            " 是我写的小脚本，从 kubelet 的日志里挑出某个 Pod 的行，只留三样：时刻、写这行日志的源文件、内容。长编号都截到前 12 位。先看前一半："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ./klog.sh \"$(cat t0)\" notes\n04:07:16.335 kubelet.go \"SyncLoop ADD\" source=\"api\" pods=[\"demo/notes\"]\n04:07:16.336 kubelet.go \"SyncPod enter\" \n...\n04:07:16.355 status_manager.go \"Status for pod updated successfully\" statusVersion=1 phase=Pending\n04:07:16.533 operation_generator.go \"MountVolume.SetUp succeeded for volume \\\"data\\\" \"\n04:07:16.547 operation_generator.go \"MountVolume.SetUp succeeded for volume \\\"kube-api-access-9s7m4\\\" \"\n04:07:16.647 volume_manager.go \"All volumes are attached and mounted for pod\"\n04:07:16.647 kuberuntime_manager.go \"computePodActions got for pod\" podActions=\"KillPod: true, CreateSandbox: true, Attempt: 0, ContainersToStart: [0],ContainersToUpdate: map[], ContainersToKill: map[]\"\n...\n04:07:16.647 kuberuntime_manager.go \"Creating PodSandbox for pod\"",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "SyncLoop ADD"
+            },
+            " 是它收到了这个 Pod，",
+            {
+              "code": "source=\"api\""
+            },
+            " 说明是从 API Server 那里听来的。离提交才过去 0.3 秒，这里面还包括了调度。1 毫秒以后，",
+            {
+              "code": "SyncPod enter"
+            },
+            "，它开始办了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它先往 API Server 写回一个 ",
+            {
+              "code": "Pending"
+            },
+            "，让大家知道这件事有人接了。然后准备目录：",
+            {
+              "code": "data"
+            },
+            " 是我写的临时目录，",
+            {
+              "code": "kube-api-access"
+            },
+            " 开头的那个，是每个 Pod 自带的令牌目录。容器一启动就要用它们，所以得先挂好。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "接下来是最要紧的一行，",
+            {
+              "code": "computePodActions"
+            },
+            "。它把应该有什么、机器上实际有什么，放在一起比一比，算出还差哪几步。答案是 ",
+            {
+              "code": "CreateSandbox: true"
+            },
+            "，要建一个沙箱；",
+            {
+              "code": "ContainersToStart: [0]"
+            },
+            "，要启动第 0 个容器，也就是 notes。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "同一行里的 ",
+            {
+              "code": "KillPod: true"
+            },
+            " 看着吓人，其实没有杀掉任何东西。沙箱还不存在的时候，它用这个标志表示要从头来。后面几个空的 ",
+            {
+              "code": "map[]"
+            },
+            " 可以跳过。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "算完就动手。看后一半："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "04:07:16.846 kuberuntime_manager.go \"Created PodSandbox for pod\" podSandboxID=\"889bb1251551\"\n04:07:16.847 kuberuntime_manager.go \"Creating container in pod\" containerType=\"container\" container=\"notes\"\n04:07:16.934 kubelet.go \"SyncPod exit\" isTerminal=false\n...\n04:07:17.532 kubelet.go \"SyncLoop (PLEG): event for pod\" event={\"Type\":\"ContainerStarted\",\"Data\":\"07bebc01cdfc\"}\n...\n04:07:17.532 kubelet.go \"SyncPod enter\" \n...\n04:07:17.532 kuberuntime_manager.go \"computePodActions got for pod\" podActions=\"KillPod: false, CreateSandbox: false, Attempt: 0, ContainersToStart: [],ContainersToUpdate: map[], ContainersToKill: map[]\"\n04:07:17.532 kubelet.go \"SyncPod exit\" isTerminal=false\n04:07:17.542 status_manager.go \"Status for pod updated successfully\" statusVersion=2 phase=Running\n...\n04:07:17.551 status_manager.go \"Status for pod updated successfully\" statusVersion=3 phase=Running",
+          "type": "code"
+        },
+        {
+          "text": [
+            "沙箱建好了，编号 ",
+            {
+              "code": "889bb1251551"
+            },
+            "，接着建容器。",
+            {
+              "code": "16.934"
+            },
+            "，",
+            {
+              "code": "SyncPod exit"
+            },
+            "，这一轮办完了，前后 0.6 秒。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "17.532"
+            },
+            "，它知道容器起来了，于是又对了一遍。这一次 ",
+            {
+              "code": "CreateSandbox: false"
+            },
+            "，",
+            {
+              "code": "ContainersToStart: []"
+            },
+            "，什么都不差。它把 ",
+            {
+              "code": "Running"
+            },
+            " 写回 API Server，9 毫秒以后就绪了，再写一次。你用 kubectl 看到的状态，就是它这样写上去的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "不过，中间动手的那几步，kubelet 是请 containerd 做的，它自己不起进程。换到 containerd 的日志，看同一段时间里它收到了什么："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ journalctl -u containerd --since \"$(cat t0)\" -o short-precise --no-hostname | grep -E 'RunPodSandbox|CreateContainer|StartContainer' | ...\n04:07:16.650 \"RunPodSandbox for name:\\\"notes\\\" uid:\\\"b7070357-f404-4252-8580-d1ebd94cb0cd\\\" namespace:\\\"demo\\\"\"\n04:07:16.846 \"RunPodSandbox for name:\\\"notes\\\" uid:\\\"b7070357-f404-4252-8580-d1ebd94cb0cd\\\" namespace:\\\"demo\\\" returns sandbox id \\\"889bb1251551\\\"\"\n04:07:16.851 \"CreateContainer within sandbox \\\"889bb1251551\\\" for container name:\\\"notes\\\"\"\n04:07:16.857 \"CreateContainer within sandbox \\\"889bb1251551\\\" for name:\\\"notes\\\" returns container id \\\"07bebc01cdfc\\\"\"\n04:07:16.858 \"StartContainer for \\\"07bebc01cdfc\\\"\"\n04:07:16.933 \"StartContainer for \\\"07bebc01cdfc\\\" returns successfully\"",
+          "type": "code"
+        },
+        {
+          "text": [
+            "这就是第五部分见过的三句话：建沙箱，建容器，启动容器。每一句都有两行，前一行是收到，后一行是办完。到 ",
+            {
+              "code": "16.933"
+            },
+            "，notes 已经在跑了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在退后一步，看整件事。应该有什么，实际有什么，差什么补什么，做完再对一遍。这正是控制器那一课的循环。",
+            {
+              "strong": [
+                "kubelet 也是一个控制器，只不过它管的是一台机器上的进程。"
+              ]
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "源码把补的次序写成了一段注释："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/kubelet/kuberuntime/kuberuntime_manager.go:1205-1214"
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "// SyncPod syncs the running pod into the desired pod by executing following steps:\n//\n//  1. Compute sandbox and container changes.\n//  2. Kill pod sandbox if necessary.\n//  3. Kill any containers that should not be running.\n//  4. Create sandbox if necessary.\n//  5. Create ephemeral containers.\n//  6. Create init containers.\n//  7. Resize running containers (if InPlacePodVerticalScaling==true)\n//  8. Create normal containers.",
+          "type": "code"
+        },
+        {
+          "text": [
+            "第 1 步是算差什么，后面七步才是动手，用不着的就跳过。第 5 步是临时加进去调试用的容器，第 6 步是 init 容器，第 7 步是不重建 Pod 就改它的资源，下一课会用到。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "kubelet 给每个 Pod 单独派了一个工人来走这几步，所以一个 Pod 卡在拉镜像上，不会让别的 Pod 跟着等。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "你可能注意到，中间空着一段。容器 ",
+            {
+              "code": "16.933"
+            },
+            " 就启动好了，kubelet 到 ",
+            {
+              "code": "17.532"
+            },
+            " 才有动静。这 0.6 秒它在等什么？先放一放，下下节就讲。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "从收到一行字，到进程跑起来"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "先学一个值班时常用的本事。别人给你一个 Pod 的名字，你怎样在机器上找到它的进程？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "从 API Server 问起，要它的 UID、容器编号和地址："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl get pod notes -o jsonpath='{.metadata.uid}{\"\\n\"}{.status.containerStatuses[0].containerID}{\"\\n\"}{.status.podIP}{\"\\n\"}'\nb7070357-f404-4252-8580-d1ebd94cb0cd\ncontainerd://07bebc01cdfc01736fa2a745afc8fbad020fc413db7da56ddf8df5b94f2e1204\n198.51.100.101",
+          "type": "code"
+        },
+        {
+          "text": [
+            "名字删掉以后可以再用，UID 每个 Pod 都不一样，所以机器上的东西都按 UID 放。",
+            {
+              "code": "containerd://"
+            },
+            " 说的是这个容器归谁管。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "到 node-2 上，",
+            {
+              "code": "levels.sh"
+            },
+            " 拿着名字，用 crictl 查出沙箱和容器的编号，再问出进程号，然后去 ",
+            {
+              "code": "/proc"
+            },
+            " 里读出其余几项："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ./levels.sh notes\nPod UID     b7070357-f404-4252-8580-d1ebd94cb0cd\nsandbox     889bb12515513204cf2454c94f32fcf662f85b302915c1954f80c2b4d1bf8d61\n容器        07bebc01cdfc01736fa2a745afc8fbad020fc413db7da56ddf8df5b94f2e1204\npause 进程  213265    notes 进程  213294\nnotes 的 cgroup  /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-podb7070357_f404_4252_8580_d1ebd94cb0cd.slice/cri-containerd-07bebc01cdfc01736fa2a745afc8fbad020fc413db7da56ddf8df5b94f2e1204.scope\npause 的 cgroup  /kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-podb7070357_f404_4252_8580_d1ebd94cb0cd.slice/cri-containerd-889bb12515513204cf2454c94f32fcf662f85b302915c1954f80c2b4d1bf8d61.scope\n父进程       213240 /usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id 889bb12515513204cf2454c94f32fcf662f85b302915c1954f80c2b4d",
+          "type": "code"
+        },
+        {
+          "text": [
+            "从上往下是一条链：一个 Pod UID，对着一个沙箱、一个容器；沙箱里跑着 pause，容器里跑着 notes，各有进程号。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看 cgroup 那一行。中间有一段 ",
+            {
+              "code": "kubepods-besteffort-pod"
+            },
+            "，后面跟着的就是 UID，只是横线换成了下划线。最后一段 ",
+            {
+              "code": "cri-containerd-"
+            },
+            " 后面，就是容器编号。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以反过来也能找。机器上有个进程占了很多 CPU，你读一下 ",
+            {
+              "code": "/proc/<进程号>/cgroup"
+            },
+            "，就知道它是哪个 Pod、哪个容器的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "最后留意「父进程」。notes 的父亲是 shim，既不是 kubelet，也不是 containerd。第三部分我们就是这样说的：容器活多久，看 shim。这一点请先记着，本课最后一节要用。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "拿着 UID，找到那个进程"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "现在回到那空着的 0.6 秒。kubelet 在等下一次点名。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它每隔一秒，向 containerd 要一份全部容器的名单，和上一份比一比。做这件事的部件叫 PLEG，是 Pod Lifecycle Event Generator 的缩写，意思是 Pod 生命周期事件的生成器。比较的部分很短："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/kubelet/pleg/generic.go:194-204"
+            },
+            "，节选"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "func generateEvents(logger klog.Logger, podID types.UID, cid string, oldState, newState plegContainerState) []*PodLifecycleEvent {\n\tif newState == oldState {\n\t\treturn nil\n\t}\n\t// ……\n\tswitch newState {\n\tcase plegContainerRunning:\n\t\treturn []*PodLifecycleEvent{{ID: podID, Type: ContainerStarted, Data: cid}}\n\tcase plegContainerExited:\n\t\treturn []*PodLifecycleEvent{{ID: podID, Type: ContainerDied, Data: cid}}\n\t// ……",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "oldState"
+            },
+            " 是上一份名单里的样子，",
+            {
+              "code": "newState"
+            },
+            " 是这一份的。两次一样，就没有事。变成在跑了，报一个 ",
+            {
+              "code": "ContainerStarted"
+            },
+            "；变成退出了，报一个 ",
+            {
+              "code": "ContainerDied"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以容器死了，它不会马上知道。会晚多少？我起了 8 个只会睡觉的容器，每隔 1.37 秒杀掉一个，故意和一秒错开，再对照 containerd 和 kubelet 各是几点知道的："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ./pleg.sh '2026-12-26 04:07:26' '2026-12-26 04:07:41'\n57f4f0677f5a  containerd 04:07:29.278  kubelet 04:07:29.695  差 0.42 秒\nb9445d586e67  containerd 04:07:30.649  kubelet 04:07:31.707  差 1.06 秒\n069ab7f3488d  containerd 04:07:32.022  kubelet 04:07:32.712  差 0.69 秒\n29d7d5d5fe0b  containerd 04:07:33.395  kubelet 04:07:33.726  差 0.33 秒\n9312ebc282c0  containerd 04:07:34.768  kubelet 04:07:35.737  差 0.97 秒\n4d1d26d93a08  containerd 04:07:36.139  kubelet 04:07:36.745  差 0.61 秒\n37e8023153e2  containerd 04:07:37.511  kubelet 04:07:37.757  差 0.25 秒\ndc7a6c192eca  containerd 04:07:38.883  kubelet 04:07:39.775  差 0.89 秒",
+          "type": "code"
+        },
+        {
+          "text": [
+            "第一列是容器编号。containerd 一死就知道，因为有 shim 告诉它。kubelet 晚了 0.25 到 1.06 秒，全看死的那一刻落在两次点名中间的什么位置。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "单看 kubelet 那一列的小数部分，695、707、712，一直到 775，一个挨着一个。这就是每秒一次的节拍，每次点名自己还要花十几毫秒，所以慢慢往后挪。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "为什么不让 containerd 一有事就来说一声？通知可能漏掉，漏了就再也不知道；名单这次没拿到，下次还能对出来。这和控制器断线后重新 List 是同一个道理。由运行时主动通知的办法也有，在 v1.34 里还是默认关闭的试验功能。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "现在可以把 kubelet 里面的样子说全了。它有一个大循环，叫 syncLoop，几样东西都能把它叫醒：API Server 那边的 Pod 变了，点名点出了变化，探针有了结果，还有隔一阵把没办完的 Pod 再过一遍。不管被谁叫醒，接下来做的都是上一节那一套，对一遍，补差的。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "每秒点一次名，才知道谁死了"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "容器退出了，就该重新启动。可是，如果它一起来就死呢？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "crash"
+            },
+            " 这个 Pod 睡 2 秒就退出，退出码是 1。",
+            {
+              "code": "restarts.sh"
+            },
+            " 盯着它，每多一次启动就记一行，状态里写着要等多久，也一起抄下来。这里的时刻来自 API，是 UTC，加上 8 小时才对得上前面的日志："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ cat crash.yaml; kubectl apply -f crash.yaml; ./restarts.sh 500\n...\n  containers: [{name: crash, image: \"registry.k8s.io/e2e-test-images/busybox:1.36.1-1\", command: [sh, -c, \"sleep 2; exit 1\"]}]\npod/crash created\n第一次启动 20:07:45\n第 1 次重启：上次退出 20:07:47，这次启动 20:07:47，中间等了 0 秒\n    back-off 10s\n第 2 次重启：上次退出 20:07:49，这次启动 20:08:01，中间等了 12 秒\n    back-off 20s\n第 3 次重启：上次退出 20:08:03，这次启动 20:08:33，中间等了 30 秒\n    back-off 40s\n第 4 次重启：上次退出 20:08:35，这次启动 20:09:19，中间等了 44 秒\n    back-off 1m20s\n第 5 次重启：上次退出 20:09:21，这次启动 20:10:54，中间等了 93 秒\n    back-off 2m40s\n第 6 次重启：上次退出 20:10:56，这次启动 20:13:48，中间等了 172 秒\n    back-off 5m0s",
+          "type": "code"
+        },
+        {
+          "text": [
+            "第一次立刻就重启了。从第二次开始要等，写着的等待是 10 秒、20 秒、40 秒，每次翻倍，到 5 分钟就不再加了。上限是 5 分钟，第七次我没有等到。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "实际等的是 12、30、44、93、172 秒，都比写着的长，多的有十来秒。时间到了并没有闹钟去叫它，要等下一次轮到这个 Pod，才会真的启动。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "这时候去看这个 Pod："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl get pod crash; kubectl get events --field-selector involvedObject.name=crash -o custom-columns=次数:.count,原因:.reason,内容:.message\nNAME    READY   STATUS             RESTARTS        AGE\ncrash   0/1     CrashLoopBackOff   6 (2m14s ago)   8m20s\n次数       原因          内容\n...\n7        Started     Started container crash\n26       BackOff     Back-off restarting failed container crash in pod crash_demo(6db549e8-068f-452f-be74-ace2606c648c)",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "CrashLoopBackOff"
+            },
+            " 听上去像一种错误，它的意思其实是正在等下一次重启。真正的错误在上一次退出里，要看退出码，和 ",
+            {
+              "code": "kubectl logs --previous"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "BackOff"
+            },
+            " 有 26 次，也别被它吓到。那是 kubelet 来看过 26 次，发现还没到点。真正启动过的只有 7 次。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "知道了这个，有个常见的困惑就解开了。配置改好了，容器却好几分钟没有动静，它多半还在等。不想等，就把 Pod 删掉，让控制器重建一个。等待从 10 秒重新算起也有条件，要连续跑满大约 10 分钟再退出才行。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "崩了又崩，越等越久"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "停一个容器，先发 ",
+            {
+              "code": "SIGTERM"
+            },
+            "，等一段宽限，还不走再发 ",
+            {
+              "code": "SIGKILL"
+            },
+            "，这是信号那一课讲过的。一个 Pod 里有两个容器，还写了 preStop，这段宽限怎么算？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "bye"
+            },
+            " 的宽限是 10 秒，里面有两个脾气不同的容器："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "yaml",
+          "text": "  terminationGracePeriodSeconds: 10\n  containers:\n  - name: notes                                       # 听得懂 SIGTERM\n    image: docker.io/library/notes:v2\n    lifecycle: {preStop: {sleep: {seconds: 3}}}\n  - name: deaf                                        # 对 SIGTERM 装作没听见\n    image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1\n    command: [sh, -c, \"trap '' TERM; while true; do sleep 1; done\"]",
+          "type": "code"
+        },
+        {
+          "text": [
+            "notes 听得懂 ",
+            {
+              "code": "SIGTERM"
+            },
+            "，停之前先等 3 秒，滚动发布那一课用的就是这个写法。deaf 对 ",
+            {
+              "code": "SIGTERM"
+            },
+            " 装作没听见。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "删掉它，看 kubelet 的日志："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ./klog.sh \"$(cat t1)\" bye ...\n04:16:15.642 kubelet.go \"SyncLoop DELETE\" source=\"api\" pods=[\"demo/bye\"]\n...\n04:16:15.642 kuberuntime_container.go \"Running preStop hook\" containerName=\"notes\" containerID=\"containerd://63d94559dc9d\"\n...\n04:16:15.643 kuberuntime_container.go \"Killing container with a grace period\" containerName=\"deaf\" containerID=\"containerd://f3b9856dc27c\" gracePeriod=10\n...\n04:16:18.643 kuberuntime_container.go \"PreStop hook completed\" containerName=\"notes\" containerID=\"containerd://63d94559dc9d\"\n04:16:18.643 kuberuntime_container.go \"Killing container with a grace period\" containerName=\"notes\" containerID=\"containerd://63d94559dc9d\" gracePeriod=7\n04:16:18.716 kuberuntime_container.go \"Container exited normally\" containerName=\"notes\" containerID=\"containerd://63d94559dc9d\"\n...\n04:16:25.708 kuberuntime_container.go \"Container exited normally\" containerName=\"deaf\" containerID=\"containerd://f3b9856dc27c\"\n...\n04:16:26.206 kubelet.go \"Pod termination unmounted volumes\" \n...\n04:16:26.214 kubelet.go \"Pod termination removed cgroups\" \n...\n04:16:26.229 status_manager.go \"Pod fully terminated and removed from etcd\"",
+          "type": "code"
+        },
+        {
+          "text": [
+            "答案在两个 ",
+            {
+              "code": "gracePeriod"
+            },
+            " 里。deaf 是 10，notes 是 7，少掉的 3 秒就是 preStop 花掉的。倒计时在收到删除的那一刻就开始了，preStop 也算在里面。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "notes 还剩 7 秒，用了不到 0.1 秒就退出了。deaf 等满了 10 秒。它那一行也写着 ",
+            {
+              "code": "exited normally"
+            },
+            "，别当真，containerd 的日志里记着，",
+            {
+              "code": "25.657"
+            },
+            " 它是被强行杀掉的，退出码 137。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "两个都停了，还没有完。沙箱要拆，卷要卸，cgroup 要删，都收拾干净了，最后一行才说，对象从 etcd 里去掉了。我那条 ",
+            {
+              "code": "kubectl delete"
+            },
+            " 一共等了 10.7 秒，几乎全是在等 deaf。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "一个不理 ",
+                {
+                  "code": "SIGTERM"
+                },
+                " 的容器，会拖住整个 Pod。"
+              ]
+            },
+            " 你的发布总是慢，不妨先去看看有没有这样的容器。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "删除时的十秒，花在哪里"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "到这里为止，kubelet 的清单都是从 API Server 听来的。那 API Server 自己由谁来启动？它要是也做成 Pod，在它起来之前，又没有地方可以提交。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以 kubelet 还会看另一个地方，就是本机的一个目录，",
+            {
+              "code": "/etc/kubernetes/manifests"
+            },
+            "。里面放着什么 Pod，它就运行什么。这样的叫静态 Pod。我在 node-2 上放一份进去，再看日志："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ cat static.yaml; date +%T.%3N; cp static.yaml /etc/kubernetes/manifests/notes-static.yaml\napiVersion: v1\nkind: Pod\nmetadata: {name: notes-static, namespace: demo, labels: {app: notes-static}}\nspec:\n  containers: [{name: notes, image: \"docker.io/library/notes:v2\"}]\n04:16:29.171\n[node-2]$ ./klog.sh \"-15s\" notes-static ...\n04:16:29.230 kubelet.go \"SyncLoop ADD\" source=\"file\" pods=[\"demo/notes-static-node-2\"]\n04:16:29.240 kubelet.go \"Creating a mirror pod for static pod\"\n...\n04:16:30.218 kubelet.go \"SyncLoop (PLEG): event for pod\" event={\"Type\":\"ContainerStarted\",\"Data\":\"aeac2f95b1cb\"}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "文件放进去 59 毫秒，它就看到了，这次写的是 ",
+            {
+              "code": "source=\"file\""
+            },
+            "。后面的事和刚才一样，对一遍，补上。除了这两个来源，还可以让它从一个网址上取，道理相同。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "第二行是新东西，",
+            {
+              "code": "Creating a mirror pod"
+            },
+            "。它去 API Server 那里登记了一个影子，好让你用 kubectl 也看得到。官方叫镜像 Pod，这里的「镜像」是镜子里的像，和容器镜像没有关系。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "影子长这样，我去掉了几条注解："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl get pod notes-static-node-2 -o json | jq ...\n{\"name\":\"notes-static-node-2\",\"uid\":\"3cdf8c93-5db0-4941-a8eb-cc25c9438f55\",\"annotations\":{...,\"kubernetes.io/config.source\":\"file\"},\"owner\":\"Node\"}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "名字后面加上了机器名，注解里写着它来自文件，主人是 Node，没有哪个控制器管着它。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 0,
+          "type": "predict"
+        },
+        {
+          "text": [
+            "删一次看看："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl delete pod notes-static-node-2; sleep 3; kubectl get pod notes-static-node-2 -o custom-columns='名字:.metadata.name,UID:.metadata.uid,建于:.metadata.creationTimestamp,容器启动于:.status.containerStatuses[0].state.running.startedAt'\npod \"notes-static-node-2\" deleted from demo namespace\n名字                    UID                                    建于                     容器启动于\nnotes-static-node-2   07366abe-b79f-42f3-8746-6b58bbee909e   2026-12-25T20:16:36Z   2026-12-25T20:16:29Z\n[node-2]$ crictl ps --name notes -o json | ...; date +%T; rm /etc/kubernetes/manifests/notes-static.yaml; sleep 25; crictl pods --name notes-static | wc -l\nnotes-static-node-2 aeac2f95b1cb\nnotes 07bebc01cdfc\n04:16:39\n1\n[node-1]$ kubectl get pod notes-static-node-2\nError from server (NotFound): pods \"notes-static-node-2\" not found",
+          "type": "code"
+        },
+        {
+          "text": [
+            "UID 换了，影子是 20:16:36 新建的，容器却还是 20:16:29 启动的那个。编号 ",
+            {
+              "code": "aeac2f95b1cb"
+            },
+            "，和刚才日志里的一样。（它下面那个 notes 是第一节留下的。）"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "真要停掉它，得去删文件。04:16:39 删掉，25 秒以后，",
+            {
+              "code": "crictl pods"
+            },
+            " 只剩一行表头，node-1 上也查不到了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "用 kubeadm 装的集群，API Server、etcd、调度器和 controller-manager 都是这样起来的。所以 API Server 自己倒了，kubelet 也能把它拉起来，用不着先问谁。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "不问 API Server，也能跑一个 Pod"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "最后一个问题。控制面离得远，它怎么知道 node-2 还好好的？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "办法是让 kubelet 定时报平安。每台机器在 API Server 那里有一个很小的对象，叫租约，内容差不多就是一个时间。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它和 etcd 的租约同名，却是两回事。etcd 的租约到了时间，键会自动消失；这一个只是普通的对象，不会自己消失，过没过期，要看上面的时间有没有按时更新。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我每隔 5 秒读一次，连同节点状态里的时间一起打印："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ kubectl -n kube-node-lease get lease node-2 -o jsonpath='{.spec}{\"\\n\"}'; ...\n{\"holderIdentity\":\"node-2\",\"leaseDurationSeconds\":40,\"renewTime\":\"2026-12-25T20:17:05.063961Z\"}\n04:17:06\n  租约 2026-12-25T20:17:05.063961Z\n  节点状态 2026-12-25T20:13:04Z\n...\n04:17:16\n  租约 2026-12-25T20:17:15.354633Z\n  节点状态 2026-12-25T20:13:04Z\n...\n04:17:27\n  租约 2026-12-25T20:17:25.629923Z\n  节点状态 2026-12-25T20:13:04Z",
+          "type": "code"
+        },
+        {
+          "text": [
+            "租约的时间是 17:05、17:15、17:25，每 10 秒续一次。",
+            {
+              "code": "leaseDurationSeconds"
+            },
+            " 是 40，从最后一次续约算起，过了 40 秒就算过期。控制面判定一台机器失联，用的是自己的一个参数，StatefulSet 那一课断网，是 50 多秒以后才判的。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "节点状态要大得多，写着容量、镜像和各种状况，所以没有变化时，默认 5 分钟才写一次。上一次是 20:13:04，四分钟以前。有变化，会马上写。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "请想一想，报平安的是谁？是 kubelet。可是干活要靠它和 containerd 两个。要是 containerd 卡住了，kubelet 自己还好好的，会怎么样？"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "我用 ",
+            {
+              "code": "SIGSTOP"
+            },
+            " 把 node-2 的 containerd 冻住。这个信号躲不开，进程还在，只是一步也走不了。然后提交一个新的 Pod，叫 ",
+            {
+              "code": "late"
+            },
+            "，也放在这台机器上："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ date +%T; kill -STOP $(pidof containerd); ps -o pid,stat,comm -p $(pidof containerd)\n04:17:42\n    PID STAT COMMAND\n    928 Tsl  containerd\n[node-1]$ kubectl apply -f late.yaml\npod/late created",
+          "type": "code"
+        },
+        {
+          "text": [
+            {
+              "code": "STAT"
+            },
+            " 里的 ",
+            {
+              "code": "T"
+            },
+            "，就是被停住了。"
+          ],
+          "type": "text"
+        },
+        {
+          "index": 1,
+          "type": "predict"
+        },
+        {
+          "text": [
+            "过了三分多钟，我到两边各看一眼："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ date +%T; pgrep -a notes; timeout 5 crictl ps; echo 退出码 $?\n04:21:04\n213294 /notes\n退出码 124\n[node-1]$ ... kubectl describe node node-2 | grep -E \"^  Ready|Taints\"\nTaints:             node.kubernetes.io/not-ready:NoExecute\n  Ready                False   Sat, 26 Dec 2026 04:19:50 +0800   Sat, 26 Dec 2026 04:19:50 +0800   KubeletNotReady              container runtime is down\n[node-2]$ date +%T; kill -CONT $(pidof containerd)\n04:21:18",
+          "type": "code"
+        },
+        {
+          "text": [
+            "notes 的进程还在，进程号 213294，和第二节看到的是同一个。",
+            {
+              "code": "crictl ps"
+            },
+            " 5 秒没有等到回答，被 ",
+            {
+              "code": "timeout"
+            },
+            " 掐断了，这种情况退出码是 124。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "节点这时候已经是 ",
+            {
+              "code": "NotReady"
+            },
+            "，原因写着 ",
+            {
+              "code": "container runtime is down"
+            },
+            "，还加了一个污点。然后我把 containerd 放开。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "中间到底是哪一刻变的？冻住之前，我就让 ",
+            {
+              "code": "frozen.sh"
+            },
+            " 每秒看一次，有变化才打印一行。各列是节点状态、直接访问 notes 的结果、notes 是否就绪和在不在 Service 的名单里、",
+            {
+              "code": "late"
+            },
+            " 的状态，最后附上离上次续约过了几秒："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-1]$ cat f.txt; ...\n04:17:38 Ready=True KubeletReady | 直接访问 notes 200 | notes Ready=True 名单=true | late  | 心跳 3 秒前\n04:17:44 Ready=True KubeletReady | 直接访问 notes 200 | notes Ready=True 名单=true | late Pending/ContainerCreating | 心跳 9 秒前\n04:19:52 Ready=False KubeletNotReady | 直接访问 notes 200 | notes Ready=True 名单=true | late Pending/ContainerCreating | 心跳 2 秒前\n04:21:21 Ready=False KubeletNotReady | 直接访问 notes 200 | notes Ready=True 名单=true | late Running/ | 心跳 0 秒前\n04:21:29 Ready=True KubeletReady | 直接访问 notes 200 | notes Ready=True 名单=true | late Running/ | 心跳 8 秒前",
+          "type": "code"
+        },
+        {
+          "text": [
+            "04:17:42 冻住，04:19:52 才看到节点变成 ",
+            {
+              "code": "NotReady"
+            },
+            "。",
+            {
+              "code": "late"
+            },
+            " 后面斜杠前是阶段，斜杠后是等待的原因，跑起来以后原因就空了。中间那两分钟，一行都没有打印，说明这几样一样都没有变：节点一直说自己 Ready，",
+            {
+              "code": "late"
+            },
+            " 一直停在 ",
+            {
+              "code": "ContainerCreating"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "每一行里，直接访问 notes 都是 200。业务没有受影响。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "再看最后一列。它只在打印时才记，所以我只有五次读数：3、9、2、0、8 秒前，都在 10 秒以内。最要紧的是第三次：containerd 已经冻了两分多钟，节点也变成了 ",
+            {
+              "code": "NotReady"
+            },
+            "，可是租约 2 秒前刚刚续过。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那两分钟里，kubelet 在做什么？看它的日志，我挑出四行："
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ journalctl -u kubelet --since \"$(cat t2)\" -o cat | grep -E ...\n04:19:43.383 log.go:32] \"ListPodSandbox with filter from runtime service failed\" err=\"rpc error: code = DeadlineExceeded desc = context deadline exceeded\" filter=\"<nil>\"\n...\n04:19:44.436 kubelet.go:2457] \"Skipping pod synchronization\" err=\"container runtime is down\"\n...\n04:19:50.847 kubelet_node_status.go:645] \"Recording event message for node\" node=\"node-2\" event=\"NodeNotReady\"\n...\n04:20:45.747 kubelet.go:2457] \"Skipping pod synchronization\" err=\"[container runtime is down, PLEG is not healthy: pleg was last seen active 3m3.366651018s ago; threshold is 3m0s]\"",
+          "type": "code"
+        },
+        {
+          "text": [
+            "它在等。发给 containerd 的请求，默认要等满 2 分钟才算失败，所以到 04:19:43 才第一次报 ",
+            {
+              "code": "DeadlineExceeded"
+            },
+            "，等超时了。要是 containerd 整个退出了，连接马上断掉，按理说很快就会出错；卡住的，反而要等这么久。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "1 秒以后，",
+            {
+              "code": "Skipping pod synchronization"
+            },
+            "，它不再处理任何 Pod。这是大循环开头的一道门："
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            {
+              "code": "pkg/kubelet/kubelet.go:2455-2461"
+            },
+            "，节选"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "go",
+          "text": "\tfor {\n\t\tif err := kl.runtimeState.runtimeErrors(); err != nil {\n\t\t\tklog.ErrorS(err, \"Skipping pod synchronization\")\n\t\t\t// ……\n\t\t\tcontinue\n\t\t}",
+          "type": "code"
+        },
+        {
+          "text": [
+            "每转一圈，先问 ",
+            {
+              "code": "runtimeErrors"
+            },
+            " 有没有毛病。它查的是 containerd 最近答过话没有，点名是不是还点得成。有一样不行，这一圈就不做了，睡一会儿再来。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "写节点的 ",
+            {
+              "code": "Ready"
+            },
+            " 之前，kubelet 也会问它一遍，所以节点上写的原因和日志里的一模一样。再过一分钟，点名超过 3 分钟没有成功，日志里又多了一句 ",
+            {
+              "code": "PLEG is not healthy"
+            },
+            "。以后你在机器上看到这句话，就知道该去看容器运行时了。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "那个卡在半路的 ",
+            {
+              "code": "late"
+            },
+            " 呢？"
+          ],
+          "type": "text"
+        },
+        {
+          "language": "console",
+          "text": "[node-2]$ ./klog.sh \"$(cat t2)\" late | head -20\n04:17:43.271 kubelet.go \"SyncLoop ADD\" source=\"api\" pods=[\"demo/late\"]\n...\n04:17:43.582 kuberuntime_manager.go \"Creating PodSandbox for pod\"\n04:21:18.523 kuberuntime_manager.go \"Created PodSandbox for pod\" podSandboxID=\"1622e42af344\"\n...\n04:21:18.607 kubelet.go \"SyncPod exit\" isTerminal=false",
+          "type": "code"
+        },
+        {
+          "text": [
+            "04:17:43 说要建沙箱，04:21:18 沙箱建好，中间隔了三分半。containerd 一放开，它就接着做完了，没有人去重启 kubelet。节点又过了大约 11 秒才恢复 ",
+            {
+              "code": "Ready"
+            },
+            "。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "下面把这三分多钟画成四条线。点「往前走」，时间往右推，先看 containerd 冻住的时候哪条线变了，哪条线一直没有变。"
+          ],
+          "type": "text"
+        },
+        {
+          "id": "kubelet-sync",
+          "type": "figure"
+        },
+        {
+          "text": [
+            {
+              "strong": [
+                "心跳只说明 kubelet 还活着，还连得上 API Server，不说明这台机器还能起新的 Pod。"
+              ]
+            }
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "所以看到 ",
+            {
+              "code": "NotReady"
+            },
+            "，先分清是哪一种。一种像今天这样，kubelet 自己说我不行了，租约还在续，",
+            {
+              "code": "message"
+            },
+            " 里写着原因，那就到这台机器上去查 containerd。另一种是它不说话了，控制面等够了时间，替它写上去的，那是 StatefulSet 那一课断网时的样子，要先查机器和网络。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "今天这种，已经在跑的业务是好的，别急着重启机器。但也不能一直放着：那个污点的效果是 ",
+            {
+              "code": "NoExecute"
+            },
+            "，普通 Pod 默认只能忍 300 秒，这次我赶在那之前放开了。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "报平安，和能干活，是两件事"
+      ]
+    },
+    {
+      "blocks": [
+        {
+          "text": [
+            "kubelet 手里有一份清单，来自 API Server，也来自本机的目录。它不断地拿清单和机器上的实际情况比，缺了就请 containerd 去建，多了就停掉。启动、重启、删除，走的是同一个循环。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "它的耳目有限。容器死了，要等每秒一次的点名才知道；containerd 卡住，要等满两分钟才知道。所以你看到的状态，总比真正发生的事晚一点。"
+          ],
+          "type": "text"
+        },
+        {
+          "text": [
+            "还有一个词，我一直没有解释。找进程的时候，cgroup 的路径里写着 ",
+            {
+              "code": "kubepods-besteffort"
+            },
+            "。kubelet 为每个 Pod 建一层 cgroup，建的时候还要往里面填数。YAML 里的申请和上限，到了这里变成了什么？下一课，我们一个文件一个文件地对。"
+          ],
+          "type": "text"
+        }
+      ],
+      "title": [
+        "总结"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "note": "重启退避、宽限时间、preStop 与停止的次序",
+      "title": "Pod Lifecycle",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/"
+    },
+    {
+      "note": "静态 Pod 的目录与网址来源、镜像 Pod",
+      "title": "Create static Pods",
+      "url": "https://v1-34.docs.kubernetes.io/docs/tasks/configure-pod-container/static-pod/"
+    },
+    {
+      "note": "每个节点一个租约，用作心跳",
+      "title": "Leases",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/architecture/leases/"
+    },
+    {
+      "note": "节点状态的更新间隔与 Ready 的含义",
+      "title": "Nodes",
+      "url": "https://v1-34.docs.kubernetes.io/docs/concepts/architecture/nodes/"
+    },
+    {
+      "note": "staticPodPath、runtimeRequestTimeout、nodeLeaseDurationSeconds 的默认值",
+      "title": "Kubelet Configuration (v1beta1)",
+      "url": "https://v1-34.docs.kubernetes.io/docs/reference/config-api/kubelet-config.v1beta1/"
+    },
+    {
+      "note": "SyncPod 的八步，以及 L1655-L1670 的重启退避",
+      "title": "Kubernetes v1.34.10 kuberuntime_manager.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/kuberuntime/kuberuntime_manager.go#L1205-L1214"
+    },
+    {
+      "note": "两次名单怎样比较，3 分钟没有成功就判为不健康",
+      "title": "Kubernetes v1.34.10 pleg/generic.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/pleg/generic.go#L180-L204"
+    },
+    {
+      "note": "大循环开头的检查，以及 L1005-L1008 退避清零的条件",
+      "title": "Kubernetes v1.34.10 kubelet.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/kubelet.go#L2453-L2470"
+    },
+    {
+      "note": "runtimeErrors 查哪几件事",
+      "title": "Kubernetes v1.34.10 runtime.go",
+      "url": "https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/runtime.go#L117-L136"
+    }
+  ],
+  "summary": "etcd 里写着，这个 Pod 应该在 node-2 上。可是写在纸上的东西，要有人去做。这一课站到 node-2 的 kubelet 里面，看它怎样对着清单干活，崩了怎么重来，删掉怎么收拾。最后把它身边的 containerd 卡住，看一台还在按时报平安的机器，到底还能不能干活。",
   "tags": [
     "kubelet",
     "PLEG",
     "CRI",
-    "sandbox",
-    "containerd",
-    "shim",
-    "cgroup",
-    "SyncPod",
     "静态 Pod",
-    "状态回报"
+    "CrashLoopBackOff",
+    "优雅终止",
+    "心跳",
+    "NotReady"
   ],
-  "title": "API 里的 Running Pod，在节点上是哪个进程"
+  "terms": [
+    "syncLoop",
+    "computePodActions",
+    "PLEG",
+    "CrashLoopBackOff",
+    "静态 Pod",
+    "镜像 Pod",
+    "节点租约",
+    "容器运行时失去响应"
+  ],
+  "title": "kubelet：把一行字变成一个进程"
 }

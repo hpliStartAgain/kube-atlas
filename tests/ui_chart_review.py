@@ -21,7 +21,7 @@ def main():
      def execute(line,action=False):
       input=page.locator('#command-input');input.fill(line);input.press('Enter');assert not page.locator('#notice').is_visible(),page.locator('#notice').inner_text()
       if action:
-       result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
+       result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
      for probe in data['probes']:
       execute(probe['command'])
      page.locator('.pin').first.click()

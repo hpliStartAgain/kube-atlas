@@ -1,0 +1,62 @@
+{
+  "contrast": true,
+  "id": "volume-mount",
+  "nodes": [
+    "镜像",
+    "可写层",
+    "挂载点",
+    "卷",
+    "Pod"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "镜像 tag、应用版本和启动参数",
+      "节点空闲磁盘、inode 和目录权限",
+      "CPU limit、重启间隔和探针参数",
+      "Pod UID、卷类型和实际挂载来源"
+    ]
+  },
+  "revision": 1,
+  "scene": "storage",
+  "steps": [
+    {
+      "command": "kubectl -n \"$NS\" get pod \"$OWN_POD\" -o yaml\n# 读取同一容器内 /proc/self/mountinfo",
+      "focus": 2,
+      "output": "教学推演：镜像原含 /data/default.txt；运行配置将 emptyDir 挂到 /data，容器内最初看到空目录。",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "可写层已经把镜像里的原文件删了",
+          "挂载以后这个路径改为显示卷的内容",
+          "kubelet 把镜像里的原文件搬到了卷里"
+        ]
+      },
+      "title": "先看 /data 实际挂的是什么"
+    },
+    {
+      "command": "# 仅在自有可丢弃实验中记录两个路径\n# /tmp/root-marker：未挂卷的根层路径\n# /data/volume-marker：emptyDir 挂载内路径",
+      "focus": 1,
+      "output": "教学推演：本次写入分别进入容器 active snapshot 与 Pod 卷；两个文件名相近，所有者和生命周期不同。",
+      "title": "两次写入，各归谁"
+    },
+    {
+      "command": "# 阅读替换前后 Pod UID、容器 ID、restartCount 与文件检查结果\nkubectl -n \"$NS\" get pod \"$OWN_POD\" -o json",
+      "focus": 4,
+      "output": "教学推演：Pod UID 相同，容器 ID 改变；根层 marker 不再保证存在；同一 emptyDir 的 volume-marker 仍在。",
+      "title": "Pod UID 没变，只换了容器"
+    },
+    {
+      "command": "# 阅读新旧 Pod 的 UID、volumes 与 PVC claimName\n# 不在真实集群中为本课删除 Pod",
+      "focus": 3,
+      "output": "教学推演：新 Pod UID；新 emptyDir 初始为空。新 Pod 引用仍绑定的同一 PVC 时，数据可继续存在，前提是卷仍在且挂载成功。",
+      "title": "换成了一个新 Pod UID"
+    },
+    {
+      "command": "kubectl -n \"$NS\" get pvc \"$OWN_CLAIM\" -o yaml\nkubectl get pv \"$OWN_PV\" -o yaml\n# 只读检查 reclaimPolicy、claimRef 与挂载事件",
+      "focus": 3,
+      "output": "教学推演：Retain 与 Delete 对释放后的回收有不同含义；卸载容器 bind mount 本身不删除其来源目录。",
+      "title": "卸载和后端回收，分开查"
+    }
+  ]
+}

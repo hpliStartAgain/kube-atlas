@@ -638,9 +638,9 @@ sleep 60; kubectl get pod slow -n "$NS"
 <details>
 <summary>继续读相关主题</summary>
 
-- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
-- [TERM 发出去了，进程怎么还在？](signals.md)
+- [探针：活着不等于能干活](probes.md)
+- [kubelet：把一行字变成一个进程](kubelet-sync.md)
+- [1 号进程与信号：为什么停一个容器总要等十秒](signals.md)
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 </details>

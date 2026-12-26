@@ -1,0 +1,62 @@
+{
+  "id": "controllers",
+  "nodes": [
+    "informer 缓存",
+    "工作队列",
+    "ReplicaSet 控制器",
+    "API Server",
+    "Pod"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "把期望扩到 5，冲淡未就绪副本的影响",
+      "查另外两个 Pod 的就绪探针和容器状态",
+      "删掉 ReplicaSet，让 Deployment 重建",
+      "重启 kube-controller-manager"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl create namespace atlas-ctrl\nkubectl -n atlas-ctrl apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: atlas-web\nspec:\n  replicas: 2\n  selector:\n    matchLabels: {app: web}\n  template:\n    metadata:\n      labels: {app: web}\n    spec:\n      containers:\n      - name: app\n        image: busybox:1.36.1\n        command: [\"/bin/sh\",\"-ec\",\"exec httpd -f -p 8080 -h /tmp\"]\nEOF\nkubectl -n atlas-ctrl wait --for=condition=Available deployment/atlas-web --timeout=90s\nkubectl -n atlas-ctrl get replicaset -o wide",
+      "focus": 2,
+      "output": "NAME                    DESIRED   CURRENT   READY   AGE\natlas-web-6f7d9c8b5f    2         2         2       30s\n（教学推演样例，哈希为示意）",
+      "title": "先把三列副本数读明白"
+    },
+    {
+      "command": "kubectl -n atlas-ctrl delete pod -l app=web --field-selector=status.phase=Running --wait=false\nkubectl -n atlas-ctrl get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,STATUS:.status.phase'\nkubectl -n atlas-ctrl get events --sort-by=.lastTimestamp",
+      "focus": 1,
+      "output": "原 Pod Terminating；新 Pod atlas-web-6f7d9c8b5f-<新后缀> ContainerCreating，UID 不同\nEvents: SuccessfulCreate  Created pod: atlas-web-6f7d9c8b5f-<新后缀>\n（教学推演样例）",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "把原 Pod 恢复回来，沿用原来的名字和 UID",
+          "等到固定周期的全量同步之后才处理",
+          "把 Deployment 的期望副本数减掉 1",
+          "新建一个 Pod 补上数量，新对象换了 UID"
+        ]
+      },
+      "title": "删掉以后，盯住对象和事件"
+    },
+    {
+      "command": "kubectl -n atlas-ctrl scale deployment/atlas-web --replicas=5\nkubectl -n atlas-ctrl get replicaset -o wide\nkubectl -n atlas-ctrl get events --sort-by=.lastTimestamp",
+      "focus": 2,
+      "output": "DESIRED 5，CURRENT 逐步 2→3→5，READY 随后跟上\nEvents: 多条 SuccessfulCreate\n（教学推演样例）",
+      "title": "扩到 5，看数量怎么跟上来"
+    },
+    {
+      "command": "kubectl -n atlas-ctrl get events --field-selector type=Warning\nkubectl -n atlas-ctrl get replicaset -o jsonpath='{.status.conditions}'",
+      "focus": 1,
+      "output": "（健康时无 Warning 事件；教学推演样例：若配额不足会出现 FailedCreate，消息含 exceeded quota）\nReplicaSet 条件：ReplicaFailure 仅在持续失败时出现",
+      "title": "看到 FailedCreate，再决定要不要重试"
+    },
+    {
+      "command": "kubectl -n atlas-ctrl get deployment atlas-web -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.spec.replicas} {.status.replicas} {.status.readyReplicas} {.status.availableReplicas}'\nkubectl -n atlas-ctrl scale deployment/atlas-web --replicas=2",
+      "focus": 0,
+      "output": "2 2 2 2 2 2\n（教学推演样例）",
+      "title": "GET 和 scale 谁先谁后，按记录读"
+    }
+  ]
+}

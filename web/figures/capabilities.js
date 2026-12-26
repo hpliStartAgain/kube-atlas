@@ -1,67 +1,50 @@
-// capabilities：CapEff 是一张位图；drop ALL、禁止 exec 增权、Seccomp 是三个开关，各改各的那一行。
+// capabilities：CapEff 是一张位图。换一套能力，看同一个 root 能做成哪几件事。
 import { frame, css, txt } from './_kit.js';
 
 export const CAPS = ['chown', 'dac_override', 'dac_read_search', 'fowner', 'fsetid', 'kill', 'setgid', 'setuid', 'setpcap', 'linux_immutable', 'net_bind_service', 'net_broadcast', 'net_admin', 'net_raw', 'ipc_lock', 'ipc_owner', 'sys_module', 'sys_rawio', 'sys_chroot', 'sys_ptrace', 'sys_pacct', 'sys_admin', 'sys_boot', 'sys_nice', 'sys_resource', 'sys_time', 'sys_tty_config', 'mknod', 'lease', 'audit_write', 'audit_control', 'setfcap', 'mac_override', 'mac_admin', 'syslog', 'wake_alarm', 'block_suspend', 'audit_read', 'perfmon', 'bpf', 'checkpoint_restore'];
-export const PRESETS = { docker: '00000000a80425fb', wide: '0000003fffffffff', none: '0000000000000000' };
+export const PRESETS = { host: '000001ffffffffff', docker: '00000000a80425fb', none: '0000000000000000' };
+export const OPS = [['改系统时间', 25], ['改主机名、挂载', 21], ['装内核模块', 16], ['改文件的主人', 0], ['发底层网络包', 13], ['监听 80 端口', 10]];
 export const decode = (hex) => { const v = BigInt('0x' + hex), out = []; for (let i = 0; i < 64; i++) if ((v >> BigInt(i)) & 1n) out.push(i); return out; };
 export const encode = (bits) => bits.reduce((a, i) => a | (1n << BigInt(i)), 0n).toString(16).padStart(16, '0');
-export const status = (s) => ({ CapEff: encode(s.bits), NoNewPrivs: s.nnp ? 1 : 0, Seccomp: s.seccomp ? 2 : 0 });
 
 export default function mount(host, ctx = {}) {
   css('capabilities', '');
-  const s = { bits: decode(PRESETS.docker), nnp: false, seccomp: false, pick: null };
-  const f = frame(host, 'capabilities', { label: 'CapEff 能力位图与另外两个开关', tap, render: draw, onSay: ctx.onSay });
+  let bits = decode(PRESETS.docker), pick = null;
+  const f = frame(host, 'capabilities', { label: 'CapEff 位图和它允许做的事', tap, render: draw, onSay: ctx.onSay });
   function tap(k) {
-    const i = +k;
-    s.pick = i;
-    s.bits = s.bits.includes(i) ? s.bits.filter((b) => b !== i) : [...s.bits, i].sort((a, b) => a - b);
-    pre.set(null);
-    f.say(`第 ${i} 位是 CAP_${(CAPS[i] || '').toUpperCase()}。${s.bits.includes(i) ? '置 1' : '清 0'} 之后十六进制跟着变，下面两行一个字没动。`);
+    const i = +k; pick = i;
+    bits = bits.includes(i) ? bits.filter((b) => b !== i) : [...bits, i].sort((a, b) => a - b);
+    seg.set(null);
+    f.say(`第 ${i} 位是 CAP_${CAPS[i].toUpperCase()}，现在${bits.includes(i) ? '有了' : '没有了'}。`);
     draw();
   }
-  const pre = f.seg('能力', [['docker', '普通容器'], ['wide', '宽权限'], ['none', 'drop ALL']], 'docker', (v) => {
-    s.bits = decode(PRESETS[v]);
-    s.pick = null;
-    f.say(v === 'docker' ? '旧普通容器：14 位是 1。' : v === 'wide' ? '更宽权限的两组样本：38 位是 1。那台 4.9 内核一共就认识 38 个能力。' : 'drop ALL 之后 CapEff 全是 0。NoNewPrivs 和 Seccomp 还是原样。');
-    draw();
-  });
-  f.seg('allowPrivilegeEscalation', [[true, 'true'], [false, 'false']], true, (v) => { s.nnp = !v; f.say(v ? 'NoNewPrivs 回到 0。' : 'NoNewPrivs 变成 1，exec 再也拿不到更多权限。可 Seccomp 还是 0，它没有顺手装上过滤器。'); draw(); });
-  f.seg('seccompProfile', [[false, 'Unconfined'], [true, 'RuntimeDefault']], false, (v) => { s.seccomp = v; f.say(v ? 'Seccomp 变成 2，过滤模式。具体拦哪些 syscall 由运行时和版本决定。' : 'Seccomp 回到 0。'); draw(); });
+  const SAY = { host: '宿主机上的 root，41 份全有，什么都能做。', docker: '容器里默认的 root，只剩 14 份。编号还是 0。', none: '一份都不剩。编号仍然是 0，却和普通用户差不多了。' };
+  const seg = f.seg('这个 root', [['host', '宿主机上'], ['docker', '容器里'], ['none', '全部去掉']], 'docker', (v) => { bits = decode(PRESETS[v]); pick = null; f.say(SAY[v]); draw(); });
 
   function draw() {
-    const N = !f.wide, W = f.W, st = status(s), hex = st.CapEff;
-    const per = N ? 16 : 44, rows = N ? 3 : 1, gap = N ? 6 : 8, ng = per / 4;
-    const cw = (W - gap * (ng - 1)) / per, chh = N ? 30 : 34, top = 22;
+    const N = !f.wide, W = f.W, hex = encode(bits), per = N ? 16 : 44, rows = N ? 3 : 1, gap = N ? 6 : 8, ng = per / 4;
+    const cw = (W - gap * (ng - 1)) / per, ch = N ? 30 : 32, top = 26;
     let o = '';
     for (let r = 0; r < rows; r++) {
-      const hi = (N ? 47 - r * 16 : 43), y = top + r * (chh + 52) + 24;
+      const hi = N ? 47 - r * 16 : 43, y = top + r * (ch + 44) + 20;
       for (let j = 0; j < per; j++) {
-        const bit = hi - j, x = j * cw + Math.floor(j / 4) * gap, on = s.bits.includes(bit), real = bit < CAPS.length;
-        if (j % 4 === 0) {
-          const d = hex[15 - Math.floor(bit / 4)];
-          o += txt(x + (cw * 4) / 2, y - 8, d, 'm', { a: 'middle', z: N ? 15 : 17, w: 500, f: d === '0' ? 'var(--ink-3)' : 'var(--route)' });
-        }
-        const sel = s.pick === bit;
-        const g = `<rect class="fk-f" x="${x + 1}" y="${y}" width="${cw - 2}" height="${chh}" rx="2" fill="${on ? 'var(--route)' : real ? 'var(--sea)' : 'none'}" stroke="${sel ? 'var(--route)' : real ? 'var(--ink-3)' : 'var(--rule)'}" stroke-width="${sel ? 2.5 : 1}"/>` + txt(x + cw / 2, y + chh / 2 + 4, on ? '1' : '0', 's', { a: 'middle', f: on ? 'var(--sea)' : 'var(--ink-3)', z: N ? 11.5 : 12 });
-        o += real ? f.hit(String(bit), `第 ${bit} 位 CAP_${CAPS[bit].toUpperCase()}，${on ? '1' : '0'}`, g, on) : g;
-        if (bit % 8 === 0) o += txt(x + cw / 2, y + chh + 16, String(bit), 's', { a: 'middle', z: 11.5 });
+        const b = hi - j, x = j * cw + Math.floor(j / 4) * gap, on = bits.includes(b), real = b < CAPS.length;
+        if (j % 4 === 0) { const d = hex[15 - Math.floor(b / 4)]; o += txt(x + (cw * 4) / 2, y - 8, d, 'm', { a: 'middle', z: 16, w: 500, f: d === '0' ? 'var(--ink-3)' : 'var(--route)' }); }
+        const g = `<rect class="fk-f" x="${x + 1}" y="${y}" width="${cw - 2}" height="${ch}" fill="${on ? 'var(--route)' : real ? 'var(--sea)' : 'none'}" stroke="${pick === b ? 'var(--ink)' : real ? 'var(--ink-3)' : 'var(--rule)'}" stroke-width="${pick === b ? 2.5 : 1}"/>`;
+        o += real ? f.hit(String(b), `第 ${b} 位 CAP_${CAPS[b].toUpperCase()}，${on ? '有' : '没有'}`, g, on) : g;
+        if (b % 8 === 0) o += txt(x + cw / 2, y + ch + 15, String(b), 's', { a: 'middle', z: 11.5 });
       }
     }
-    let y = top + rows * (chh + 52) + 6;
-    const name = s.pick != null ? `第 ${s.pick} 位：CAP_${CAPS[s.pick].toUpperCase()}` : `${s.bits.length} 位是 1：${s.bits.slice(0, N ? 3 : 8).map((b) => CAPS[b]).join(' ')}${s.bits.length > (N ? 3 : 8) ? ' …' : ''}`;
-    o += txt(0, y, name, 't', { f: 'var(--ink)' });
-    // /proc/self/status 三行，各由一个字段决定
-    y += 30;
-    o += `<rect x="0" y="${y}" width="${W}" height="${N ? 96 : 98}" fill="var(--sea)" stroke="var(--rule)"/>`;
-    const rowsS = [['CapEff:', hex, 'capabilities'], ['NoNewPrivs:', String(st.NoNewPrivs), 'allowPrivilegeEscalation'], ['Seccomp:', String(st.Seccomp), 'seccompProfile']];
-    rowsS.forEach(([k, v, by], i) => {
-      const yy = y + 26 + i * 26;
-      o += txt(14, yy, k, 's') + txt(N ? 110 : 140, yy, v, 'm', { f: v !== '0' && v !== '0000000000000000' ? 'var(--route)' : 'var(--ink)' });
-      if (!N) o += txt(W - 14, yy, `← 只由 ${by} 决定`, 't', { a: 'end' }).replace('← ', '');
+    const y0 = top + rows * (ch + 44) + 26, cols = N ? 1 : 3, w = W / cols;
+    OPS.forEach(([t, b], i) => {
+      const x = (i % cols) * w, y = y0 + Math.floor(i / cols) * 30, ok = bits.includes(b);
+      o += `<circle cx="${x + 7}" cy="${y - 5}" r="5" fill="${ok ? 'var(--ok)' : 'none'}" stroke="${ok ? 'var(--ok)' : 'var(--ink-3)'}" stroke-width="1.5"/>`;
+      o += txt(x + 22, y, t, 't', { f: ok ? 'var(--ink)' : 'var(--ink-3)' }) + txt(x + (N ? 134 : 134), y, ok ? '可以' : '被拒绝', 't', { f: ok ? 'var(--ok)' : 'var(--bad)' });
+      if (N) o += txt(W, y, CAPS[b], 's', { a: 'end' }); else o += txt(x + 188, y, CAPS[b], 's');
     });
-    f.draw(o, y + (N ? 96 : 98) + 2);
+    f.draw(o, y0 + Math.ceil(OPS.length / cols) * 30 - 16);
   }
   draw();
-  f.say('点任意一格改一位，或者换个预设。三个开关分开改，看每一行跟谁走。');
+  f.say(SAY.docker + '点任意一格，可以加上或拿走那一份。');
   return { update() {}, destroy: () => f.destroy() };
 }

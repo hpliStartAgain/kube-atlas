@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "pvc-csi",
+  "nodes": [
+    "PVC",
+    "StorageClass 与 provisioner",
+    "PV",
+    "Attach 控制器",
+    "kubelet 卷管理器",
+    "CSI 节点插件"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "更换 StorageClass，重新供应和绑定 PV",
+      "查 CSI 插件与 VolumeAttachment",
+      "删除并重建 PVC，重新绑定",
+      "扩大 PVC 容量，再次挂载"
+    ]
+  },
+  "revision": 1,
+  "scene": "storage",
+  "steps": [
+    {
+      "command": "kubectl get storageclass\nkubectl -n atlas-store get pvc data -o wide\nkubectl -n atlas-store describe pvc data",
+      "focus": 1,
+      "output": "storageclass: provisioner=driver.example.csi, volumeBindingMode=WaitForFirstConsumer, reclaimPolicy=Delete\npvc/data: STATUS Pending, VOLUME <none>\nEvents: waiting for first consumer to be created before binding\n（教学推演样例）",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "存储后端故障，导致动态供应失败",
+          "创建 PVC 的权限不足，请求被拒绝",
+          "等待首个消费者的调度选择，可能是正常等待",
+          "StorageClass 名称错误，无法匹配"
+        ]
+      },
+      "title": "先读绑定模式和 PVC 事件"
+    },
+    {
+      "command": "kubectl -n atlas-store apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: writer\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 3600\"]\n    volumeMounts: [{name: data, mountPath: /data}]\n  volumes:\n  - name: data\n    persistentVolumeClaim:\n      claimName: data\nEOF\nkubectl -n atlas-store get pvc data -o wide\nkubectl get pv",
+      "focus": 2,
+      "output": "pvc/data: STATUS Bound, VOLUME pvc-<uid>\npv/pvc-<uid>: STATUS Bound, CLAIM atlas-store/data, RECLAIM POLICY Delete\n（教学推演样例）",
+      "title": "让 writer 用上 data，再看绑定"
+    },
+    {
+      "command": "kubectl get volumeattachments\nkubectl -n atlas-store describe pod writer\nkubectl -n atlas-store get pod writer -o jsonpath='{.status.conditions}'",
+      "focus": 3,
+      "output": "volumeattachment: ATTACHER driver.example.csi, PV pvc-<uid>, NODE node-1, ATTACHED true\npod events: SuccessfulAttachVolume（示例）→ Started\n（教学推演样例）",
+      "title": "绑定之后，接着查节点关联和挂载"
+    },
+    {
+      "command": "kubectl -n atlas-store exec writer -- sh -c 'echo atlas > /data/probe.txt && cat /data/probe.txt'\nkubectl -n atlas-store get pvc data -o jsonpath='{.metadata.finalizers}'",
+      "focus": 4,
+      "output": "atlas\n[\"kubernetes.io/pvc-protection\"]\n（教学推演样例）",
+      "title": "读写一个文件，再看保护标记"
+    },
+    {
+      "command": "kubectl get pv -o custom-columns='NAME:.metadata.name,RECLAIM:.spec.persistentVolumeReclaimPolicy,STATUS:.status.phase'\nkubectl get storageclass -o custom-columns='NAME:.metadata.name,RECLAIM:.reclaimPolicy'",
+      "focus": 2,
+      "output": "RECLAIM Delete：PVC 删除后 PV 与底层卷随之删除\nRECLAIM Retain：PVC 删除后 PV 保留为 Released，需管理员手动回收\n（教学推演样例）",
+      "title": "删之前，先弄清卷会怎么回收"
+    }
+  ]
+}

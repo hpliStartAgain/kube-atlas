@@ -633,9 +633,9 @@ sudo ip rule add from 198.51.100.0/24 lookup 32100 priority 32100 && sudo system
 <details>
 <summary>继续读相关主题</summary>
 
-- [后端已经回包了，客户端为什么还在等？](route-nat.md)
-- [ADD 失败了，那个 IP 还占着吗？](cni-ipam.md)
-- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
+- [路由与 NAT：让容器走出这台机器](route-nat.md)
+- [CNI：Pod 的网络是谁接的](cni-ipam.md)
+- [Network Namespace 与 veth：给容器接出第一根网线](veth-pair.md)
 - [扩容后，只有 node-b 上的新 Pod 一直起不来](cni-fail.md)
 
 </details>

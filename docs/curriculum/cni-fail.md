@@ -615,9 +615,9 @@ DEL 与 GC 的语义以 CNI 规范 1.1.0 为准，host-local 的文件布局与�
 <details>
 <summary>继续读相关主题</summary>
 
-- [ADD 失败了，那个 IP 还占着吗？](cni-ipam.md)
-- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
-- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
+- [CNI：Pod 的网络是谁接的](cni-ipam.md)
+- [为什么是 Pod](cri-sandbox.md)
+- [Network Namespace 与 veth：给容器接出第一根网线](veth-pair.md)
 - [清晨一批节点接连失联，新补的节点却没事](missing-rule.md)
 
 </details>

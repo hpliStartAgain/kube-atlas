@@ -104,10 +104,10 @@ hostLinksEqual=true
 
 ## 关联阅读
 
-- [左边发出去了，右边没收到，帧卡在了哪一段？](veth-pair.md)
-- [第一次通信，网桥还不认识对方，帧往哪儿走？](bridge-fdb.md)
-- [后端已经回包了，客户端为什么还在等？](route-nat.md)
-- [ADD 失败了，那个 IP 还占着吗？](cni-ipam.md)
+- [Network Namespace 与 veth：给容器接出第一根网线](veth-pair.md)
+- [网桥：宿主机里的一台虚拟交换机](bridge-fdb.md)
+- [路由与 NAT：让容器走出这台机器](route-nat.md)
+- [CNI：Pod 的网络是谁接的](cni-ipam.md)
 
 ---
 

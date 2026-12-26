@@ -25,7 +25,8 @@ PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / "scripts"))
 import build
 from build_render import encoded
-from build_validate import Invalid, NETWORK_IDS, SPECIALIZED_IDS, SYLLABUS, load_json, normalized_command, validate_item
+from build_course import SYLLABUS_PATH, replay_view
+from build_validate import EARLIER_IDS, EARLIER_LESSONS, INCIDENTS, Invalid, NETWORK_IDS, SPECIALIZED_IDS, load_json, normalized_command, validate_item
 
 
 def fixture_item(group, identifier, order):
@@ -59,13 +60,83 @@ def fixture_item(group, identifier, order):
     return item
 
 
+ARTICLE = """---
+id: {id}
+title: 新写的 {id}
+lead: 先遇到麻烦，再给机制。
+tags: 进程, 编号, 示例, 测试
+terms: 进程
+cases: service-selector
+evidence: 测试数据
+---
+开场一段。
+
+::figure pid-proc
+
+## 第一次尝试
+
+先看 `ps` 的输出，**结论是编号变了**。
+
+```console
+$ printf article
+article output
+```
+
+::predict
+Q: 会看到什么？
+- 甲
+- 乙
+A: 1
+R: 预测的理由
+::
+
+## 总结
+
+::table
+写法 | 含义
+`a` | 甲
+::
+
+::quiz
+Q: 换个场景呢？
+- 丙
+- 丁
+A: 0
+R: 课后题的理由
+::
+::sources
+- 官方文档 | https://kubernetes.io/docs/ | 核对定义
+::
+"""
+
+
+def write_article(root, identifier, **changes):
+    text = ARTICLE.format(id=identifier)
+    for old, new in changes.values():
+        assert old in text, old
+        text = text.replace(old, new, 1)
+    path = root / "content/course" / (identifier + ".md")
+    path.write_text(text)
+    return path
+
+
 def fixture_tree(root):
     for name in ("LICENSE", "LICENSE-CONTENT"):
         (root / name).write_bytes((PROJECT / name).read_bytes())
-    for group, ids in SYLLABUS.items():
-        (root / "content" / group).mkdir(parents=True)
+    for group, ids in {**EARLIER_LESSONS, "incidents": INCIDENTS}.items():
+        directory = root / "content" / ("incidents" if group == "incidents" else "revision-1")
+        directory.mkdir(parents=True, exist_ok=True)
         for order, identifier in enumerate(ids, 1):
-            (root / "content" / group / (identifier + ".json")).write_bytes(encoded(fixture_item(group, identifier, order)))
+            (directory / (identifier + ".json")).write_bytes(encoded(fixture_item(group, identifier, order)))
+    parts = [{"title": f"部分 {n}", "question": f"问题 {n}？", "lessons": [{"id": x, "title": "计划 " + x} for x in ids], "cases": []}
+             for n, ids in enumerate(EARLIER_LESSONS.values(), 1)]
+    parts[0]["lessons"].insert(0, {"id": "process-birth", "title": "计划中的第一课"})
+    parts[1]["cases"] = INCIDENTS[:9]
+    parts[2]["cases"] = INCIDENTS[9:]
+    (root / "content/course").mkdir()
+    (root / SYLLABUS_PATH).write_bytes(encoded({"parts": parts}))
+    (root / "web/figures").mkdir(parents=True)
+    (root / "web/figures/pid-proc.js").write_text("export default () => {};\n")
     for group, required in build.REQUIRED_LABS.items():
         directory = root / "labs" / group
         directory.mkdir(parents=True)
@@ -117,7 +188,7 @@ class BuildTests(unittest.TestCase):
         build.build(self.root, check=True)
         self.assertEqual(first, tree_state(self.root))
         version = json.loads((self.root / "web/data/version.json").read_text())
-        self.assertEqual(version["counts"], dict(kernel=11, runtime=11, cluster=18, incidents=17, observations=2))
+        self.assertEqual(version["counts"], dict(lessons=40, planned=41, incidents=17, observations=2))
         self.assertNotIn(str(self.root), (self.root / "web/data/version.json").read_text())
 
     def test_check_reports_missing_obsolete_and_changed_without_writing(self):
@@ -258,13 +329,15 @@ class BuildTests(unittest.TestCase):
             self.assertIn(f"| {a} | {b} | 已就绪 {a} | 第 {index+1} 个组合 | 核对实际就绪数 |", book)
 
     def test_catalog_missing_reference_order_and_duplicate_id(self):
-        self.edit("pid-proc", lambda x: x.update(order=1, related=["missing-object"]))
-        (self.root / "content/runtime/pid-proc.json").write_bytes(encoded(fixture_item("runtime", "pid-proc", 12)))
+        self.edit("pid-proc", lambda x: x.update(related=["missing-object"]))
+        self.edit("service-selector", lambda x: x.update(order=1))
+        (self.root / "content/revision-1/copy.json").write_bytes(encoded(fixture_item("kernel", "pid-proc", 2)))
+        (self.root / "content/revision-1/cni-ipam.json").unlink()
         with self.assertRaises(Invalid) as caught:
             build.build(self.root)
-        for message in ("duplicate ID", "missing target missing-object", "duplicate order", "expected syllabus position"):
+        for message in ("ID does not match filename", "missing target missing-object", "expected position 6", "missing required IDs: cni-ipam"):
             self.assertIn(message, str(caught.exception))
-        self.assertFalse((self.root / "web").exists())
+        self.assertFalse((self.root / "web/data").exists())
 
     def test_strict_json(self):
         for value in (b'{"x":1,"x":2}', b'{"x":NaN}', b'\xff', b'[] trailing'):
@@ -288,6 +361,62 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(len(json.loads((self.root / "web/data/observations.json").read_text())), 3)
         with self.assertRaisesRegex(Invalid, "missing required IDs"):
             build.build(self.root)
+
+    def test_article_replaces_revision_1_text_and_keeps_its_replay_data(self):
+        build.build(self.root)
+        self.assertFalse((self.root / "web/data/revision-1").exists())
+        write_article(self.root, "pid-proc")
+        original = json.loads((self.root / "content/revision-1/pid-proc.json").read_text())
+        build.build(self.root)
+        read = lambda name: json.loads((self.root / "web/data" / name).read_text())
+        entry = next(x for x in read("index.json") if x["id"] == "pid-proc")
+        self.assertEqual((entry["revision"], entry["part"], entry["sectionCount"], entry["quizAnswer"], entry["cases"]), (2, 1, 2, 0, ["service-selector"]))
+        self.assertEqual(read("version.json")["revisions"]["pid-proc"], 2)
+        self.assertEqual(read("revision-1/pid-proc.json"), json.loads(encoded(replay_view(original))))
+        self.assertNotIn("summary", read("revision-1/pid-proc.json"))
+        self.assertEqual([x.name for x in (self.root / "web/data/revision-1").iterdir()], ["pid-proc.json"])
+        self.assertIn("article output", next(x["text"] for x in read("search.json") if x["id"] == "pid-proc"))
+        body = (self.root / "docs/curriculum/pid-proc.md").read_text()
+        visible, _ = reader_sections(body)
+        for hidden in ("预测的理由", "课后题的理由"):
+            self.assertIn(hidden, body)
+            self.assertNotIn(hidden, visible)
+        self.assertIn("| `a` | 甲 |", body)
+        # The trimmed source file gives byte-identical site data.
+        before = (self.root / "web/data/revision-1/pid-proc.json").read_bytes()
+        (self.root / "content/revision-1/pid-proc.json").write_bytes(encoded(replay_view(original)))
+        build.build(self.root)
+        self.assertEqual(before, (self.root / "web/data/revision-1/pid-proc.json").read_bytes())
+
+    def test_trimmed_lesson_needs_its_article(self):
+        self.edit("pid-proc", lambda x: None)
+        path = self.root / "content/revision-1/pid-proc.json"
+        path.write_bytes(encoded(replay_view(json.loads(path.read_text()))))
+        with self.assertRaisesRegex(Invalid, "pid-proc.json: only the replay data is left"):
+            build.build(self.root)
+        broken = json.loads(path.read_text())
+        broken["steps"][0]["predict"]["answer"] = 9
+        path.write_bytes(encoded(broken))
+        with self.assertRaisesRegex(Invalid, r"steps\[0\].predict.answer"):
+            build.build(self.root)
+
+    def test_unwritten_lessons_are_outlined_and_block_release(self):
+        build.build(self.root)
+        self.assertNotIn("process-birth", [x["id"] for x in json.loads((self.root / "web/data/index.json").read_text())])
+        first = json.loads((self.root / "web/data/syllabus.json").read_text())[0]["lessons"]
+        self.assertEqual(first[:2], [{"id": "process-birth", "title": "计划中的第一课"}, {"id": "ns-handles"}])
+        self.assertIn("计划中的第一课（正在写）", (self.root / "docs/curriculum/README.md").read_text())
+        with self.assertRaisesRegex(Invalid, "41 of 41 lessons unwritten"):
+            build.build(self.root, require_complete=True)
+        for identifier in ["process-birth", *EARLIER_IDS]:
+            write_article(self.root, identifier)
+        with self.assertRaisesRegex(Invalid, "no lesson names these cases: api-storm") as caught:
+            build.build(self.root, require_complete=True)
+        self.assertNotIn("unwritten", str(caught.exception))
+        write_article(self.root, "process-birth", cases=("cases: service-selector", "cases: " + ", ".join(INCIDENTS)))
+        build.build(self.root, require_complete=True)
+        build.build(self.root, check=True, require_complete=True)
+        self.assertEqual(json.loads((self.root / "web/data/version.json").read_text())["counts"]["lessons"], 41)
 
     def test_zip_regular_portable_and_self_contained(self):
         build.build(self.root)
@@ -365,15 +494,20 @@ class BuildTests(unittest.TestCase):
         with patch.object(build, "snapshot", side_effect=[original, changed]):
             with self.assertRaisesRegex(Invalid, "inputs changed"):
                 build.build(self.root)
-        self.assertFalse((self.root / "web").exists())
+        self.assertFalse((self.root / "web/data").exists())
 
     def test_course_book_links_include_real_headings(self):
         build.build(self.root)
         coverage = (self.root / "docs/curriculum/coverage.md").read_text()
         self.assertEqual(coverage.count("#独立复现与预检"), 57)
         self.assertIn("#清理", coverage)
+        write_article(self.root, "pid-proc")
+        build.build(self.root)
+        coverage = (self.root / "docs/curriculum/coverage.md").read_text()
+        self.assertEqual(coverage.count("#独立复现与预检"), 56)
+        self.assertIn("(pid-proc.md#来源)", coverage)
         inputs = build.snapshot(self.root)
-        outputs = build.expected_outputs(inputs)
+        outputs = build.expected_outputs(inputs, figures=build.figure_ids(self.root))
         outputs["docs/curriculum/README.md"] += b'\n[bad](pid-proc.md#nonexistent-heading)\n'
         with self.assertRaisesRegex(Invalid, "missing Markdown heading"):
             build.check_links(inputs, outputs)
@@ -432,22 +566,21 @@ def reader_sections(body):
 class ReaderProjectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.groups = {}
-        for group in build.GROUPS:
-            cls.groups[group] = sorted(
-                [json.loads(path.read_text()) for path in (PROJECT / "content" / group).glob("*.json")],
-                key=lambda item: item["order"],
-            )
+        inputs = build.snapshot(PROJECT)
+        cls.incidents, earlier = build.catalog(inputs)
+        cls.earlier = earlier
+        outline, written = build.course(inputs, INCIDENTS, build.figure_ids(PROJECT))
+        cls.lessons = build.readable_lessons(outline, written, earlier, cls.incidents)
         cls.observations = [
             item for group in build.REQUIRED_LABS
             for item in json.loads((PROJECT / "labs" / group / "observations.json").read_text())
         ]
         from build_render import curriculum
-        cls.book = {path: data.decode() for path, data in curriculum(cls.groups, cls.observations, "reader-test").items()}
+        cls.book = {path: data.decode() for path, data in curriculum(outline, cls.lessons, cls.incidents, cls.observations, "reader-test").items()}
 
     def test_five_incident_topologies_and_answers_are_closed(self):
         from build_render import cell, prose
-        cases = [item for item in self.groups["incidents"] if "topology" in item]
+        cases = [item for item in self.incidents if "topology" in item]
         self.assertEqual({item["id"] for item in cases}, {"policy-deny", "cri-timeout", "cni-fail", "dns-delay", "missing-rule"})
         for item in cases:
             with self.subTest(item=item["id"]):
@@ -472,9 +605,11 @@ class ReaderProjectionTests(unittest.TestCase):
 
     def test_all_lesson_predictions_precede_closed_outputs(self):
         from build_render import prose
-        lessons = [item for group in build.GROUPS if group != "incidents" for item in self.groups[group]]
-        self.assertEqual(sum(len(item["steps"]) for item in lessons), 212)
-        for item in lessons:
+        self.assertEqual(sum(len(item["steps"]) for item in self.earlier.values()), 212)
+        self.assertLessEqual(EARLIER_IDS, {item["id"] for item in self.lessons})
+        for item in self.lessons:
+            if "sections" in item:
+                continue
             body = self.book[f"docs/curriculum/{item['id']}.md"]
             visible, blocks = reader_sections(body)
             for step in item["steps"]:
@@ -486,6 +621,22 @@ class ReaderProjectionTests(unittest.TestCase):
                         self.assertLess(body.index(prose(step["predict"]["prompt"])), body.index(step["output"]))
                         self.assertNotIn(prose(step["predict"]["reason"]), visible)
             self.assertNotIn(prose(item["quiz"]["reason"]), visible)
+
+    def test_article_answers_stay_closed(self):
+        from build_render import inline_markdown
+        articles = [item for item in self.lessons if "sections" in item]
+        self.assertTrue(articles)
+        for item in articles:
+            body = self.book[f"docs/curriculum/{item['id']}.md"]
+            visible, blocks = reader_sections(body)
+            for q in [*item["predictions"], item["quiz"]]:
+                self.assertIn(inline_markdown(q["prompt"]), visible)
+                self.assertIn(inline_markdown(q["reason"]), body)
+                self.assertNotIn(inline_markdown(q["reason"]), visible)
+            for section in item["sections"]:
+                for block in section["blocks"]:
+                    if block["type"] == "code":
+                        self.assertTrue(any(value == block["text"] and depth == 0 for _, value, depth in blocks))
 
     def test_all_measured_steps_preserve_whole_readings(self):
         self.assertEqual(len(self.observations), 15)
@@ -500,7 +651,7 @@ class ReaderProjectionTests(unittest.TestCase):
     def test_phase_commands_match_outputs_and_remain_after_debrief(self):
         from build_render import prose
         changed = set()
-        for item in self.groups["incidents"]:
+        for item in self.incidents:
             body = self.book[f"docs/curriculum/{item['id']}.md"]
             before, after = body.split("## 修复后验证", 1)
             self.assertIn("复盘：从影响追到原因", before)
@@ -525,7 +676,7 @@ class ReaderProjectionTests(unittest.TestCase):
         })
 
     def test_current_logs_and_audit_sample_boundaries(self):
-        cases = {item["id"]: item for item in self.groups["incidents"]}
+        cases = {item["id"]: item for item in self.incidents}
         logs = next(p for p in cases["probe-loop"]["probes"] if p["id"] == "logs-prev")
         self.assertIn("--previous", logs["command"])
         self.assertNotIn("--previous", logs["afterCommand"])
@@ -543,11 +694,11 @@ class ReaderProjectionTests(unittest.TestCase):
 
     def test_related_coverage_and_neighbor_links_use_current_titles(self):
         from build_render import prose, cell
-        items = [item for group in build.GROUPS for item in self.groups[group]]
+        items = [*self.lessons, *self.incidents]
         titles = {item["id"]: item["title"] for item in items}
         for position, item in enumerate(items):
             body = self.book[f"docs/curriculum/{item['id']}.md"]
-            for identifier in item["related"]:
+            for identifier in item["cases"] if "sections" in item else item["related"]:
                 self.assertIn(f"[{prose(titles[identifier])}]({identifier}.md)", body)
                 self.assertNotIn(f"[{identifier}]({identifier}.md)", body)
             if position:

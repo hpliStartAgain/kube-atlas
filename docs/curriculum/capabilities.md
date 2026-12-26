@@ -1,321 +1,383 @@
+# 把 root 拆开：容器里的 root 为什么改不了时间
+
 <a id="uid-0能力集和-seccomp-各管什么"></a>
-
-# drop ALL 写进去了，线程身上真的没能力了吗？
-
-UID、有效能力、NoNewPrivs、Seccomp 一项项从 /proc 里读出来。收紧其中一项，看另外几项跟不跟着变，最后再看挂载。
-
-## 本课问题
-
-securityContext 里写了 drop ALL、禁止 exec 增权、RuntimeDefault，Pod 也起来了。这三条各自落没落到进程身上，去哪儿看？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/capabilities) · 约 35 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1同时读取身份与安全字段"></a>
-
-## 步骤 1：先把身份、能力和过滤状态一起读出来
-
-权限这件事光看 UID 不够。先读当前线程的凭据和几个独立的安全字段，看清楚手里有什么。
-
-### 操作
-
-```bash
-grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Seccomp):' /proc/self/status
-cat /proc/self/uid_map
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学样例：Uid: 1000 1000 1000 1000
-CapEff: 0000000000000000
-NoNewPrivs: 0
-Seccomp: 0
-实际值以本终端读取为准
-```
-
-Uid 后面四个数，依次是 real、effective、saved、filesystem 身份。CapEff、NoNewPrivs、Seccomp 各管一件事，互不代替。
-
-能力是挂在每个线程上的，User Namespace 决定 UID 怎么映射、能力在哪个范围里算数。所以 UID 不是 0 的线程，照样可能有能力。某个字段读不出来、被拒绝了，就照实记「被拒绝」，别当成 0。
-
-证据说明：教学凭据样例，实际值以当前终端的 status 与 uid\_map 为准。
-
-</details>
-
 <a id="步骤-2回看历史能力位图"></a>
-
-## 步骤 2：旧容器留下的能力位图，解出来是什么
-
-手上有几串十六进制位图，按当时的内核和工具解开看看，别把那时的默认值当成所有版本的全集。
-
-### 先预测
-
-配置要求 drop ALL，并禁止 exec 增权。目标线程读回来是 CapEff=0、NoNewPrivs=1、Seccomp=0。下面哪一条有运行状态撑腰？
-
-1. 这个线程已经启用了系统调用过滤
-2. 这个线程看到的挂载都已设为只读
-3. 这个线程当前的有效能力集是空的
-
-### 操作
-
-```bash
-# 只解码原笔记位图；不启动全量权限容器
-capsh --decode=00000000a80425fb
-capsh --decode=0000003fffffffff
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-历史普通容器：00000000a80425fb（14 位）
-历史两组更宽权限样本：0000003fffffffff（38 位）
-```
-
-普通容器的位图里有 14 位是 1，另外两组权限更宽的样本各有 38 位。这说的是那台内核、那个运行时下的差别。内核会不断加新能力，工具认得哪些名字也看版本，38 不是现代内核的固定总数。
-
-位图只管能力。设备访问、LSM、Seccomp、宿主挂载都不在里面，两个容器位图一样，权限边界未必一样。
-
-答案：第 3 项。
-
-CapEff=0 直接说明有效能力集是空的。
-
-Seccomp=0 就是没开过滤。容易想岔的地方在于 NoNewPrivs=1 常和 Seccomp 一起出现，但它不会顺手装上默认过滤器。挂载是不是只读，要看挂载、文件权限和设备，这里一样都没读。配置被接受只说明期望记下来了，进程身上是什么样，得读它自己。
-
-证据说明：2026-12-14，Linux 4.9 / Docker 18.06.3-ce 的三组能力位图，仅解码。
-
-</details>
-
 <a id="步骤-3对照新实测的最小程序"></a>
-
-## 步骤 3：一个可信小程序，三个字段各是各的
-
-读最小 runc 样本里的能力、exec 增权标志和 Seccomp，看这三个是不是总一起变。
-
-### 操作
-
-```bash
-python3 - <<'PY'
-import json
-from pathlib import Path
-x=json.loads(Path("labs/linux/measurements.json").read_text())["topics"]["runc"]["observations"]
-print(x["initOutput"][0]); print("rootReadonly",x["rootReadonly"])
-PY
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-UID/GID=65534
-CapEff=0000000000000000
-NoNewPrivs=1
-Seccomp=0
-rootReadonly=true
-未使用 User Namespace
-```
-
-样本以 UID/GID=65534 运行，没用 User Namespace。CapEff 全零，NoNewPrivs=1，Seccomp 却是 0，没有装过滤器。这就是一个现成的反例，看到 NoNewPrivs=1，别以为 Seccomp 就是 2。
-
-rootReadonly=true 也只管根目录只读，别的可写挂载它管不着。
-
-证据说明：2026-12-15，runc 1.3.3 可信 lab-init 的凭据、根挂载判据与程序输出。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-实验只跑随附的可信固定程序，没有拿不可信负载去验安全边界。
-
-</details>
-
 <a id="步骤-4在短进程内设置-no_new_privs"></a>
-
-## 步骤 4：在一个短命的 Python 进程里打开 no\_new\_privs
-
-只收紧这一个短进程，看 NoNewPrivs 和 Seccomp 会不会因为同一个动作一起变。
-
-### 操作
-
-```bash
-python3 - <<'PY'
-import ctypes
-from pathlib import Path
-def fields():
- return {k:v.strip() for k,v in (line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines()) if k in ("NoNewPrivs","Seccomp","CapEff")}
-print("before",fields())
-libc=ctypes.CDLL(None,use_errno=True)
-libc.prctl.argtypes=[ctypes.c_int]+[ctypes.c_ulong]*4
-if libc.prctl(38,1,0,0,0)!=0: raise OSError(ctypes.get_errno(),"PR_SET_NO_NEW_PRIVS failed")
-print("after",fields())
-PY
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学预期：NoNewPrivs 由原值变为 1
-Seccomp 保持原值
-外层 shell 不受影响
-```
-
-NoNewPrivs 变成 1，Seccomp 原样，外面的 shell 一点没变。这个标志一旦打开，当前进程和它的后代都关不掉，所以拿一个短进程做，进程一退，这次对照就结束了。
-
-no\_new\_privs 也不会删掉已经有的能力，不经过 exec 的权限变化它也拦不全。
-
-证据说明：本地短进程练习的预期 before/after，未计入实测。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-练习不运行 setuid 程序，也不安装过滤器。
-
-</details>
-
 <a id="步骤-5读懂最小权限配置中的独立承诺"></a>
-
-## 步骤 5：配置里每一条，都去进程身上找对应的读数
-
-配置写清了期望，身份、能力、exec 增权、过滤、挂载还得一项项从运行状态里读回来。
-
-### 操作
-
-```bash
-python3 - <<'PY'
-import json
-policy={"runAsNonRoot":True,"capabilities":{"drop":["ALL"]},"allowPrivilegeEscalation":False,"seccompProfile":{"type":"RuntimeDefault"},"readOnlyRootFilesystem":True}
-print(json.dumps(policy,indent=2))
-PY
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-教学验收维度：身份、能力、NoNewPrivs、Seccomp、挂载可写范围分别读回
-RuntimeDefault 的具体策略由运行时及版本决定
-```
-
-这段 policy 里每个字段管一件独立的事，RuntimeDefault 具体放行什么由运行时和版本决定。API 接受了配置，不等于这些都已经落到进程上。
-
-线上碰到 Permission denied，先看这个操作到底要什么权限、在哪个命名空间里算、有没有更小的接口能用。弄清了再按需加，别一上来就把权限开大。Seccomp 验证过了，业务验收还是要单独做。
-
-证据说明：教学 policy 示例，每个字段需对应独立运行证据。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="能力的集合与-user-namespace-作用域"></a>
-
-### CapEff 只是凭据里的一组
-
-CapPrm 是许可集，CapEff 是当前真正参与权限检查的那组。CapInh 影响 exec 时往下传什么，CapBnd 限住一部分 exec 获能的路，CapAmb 则在满足条件的 exec 里把能力保留下来。具体怎么转换，还要看 UID、文件属性和 securebits，所以一次 CapEff 读数还原不出完整的凭据历史。
-
-User Namespace 提供 UID/GID 映射，也划定能力的作用范围。子空间里的 UID 0 不会自动拿到初始空间的特权。rootless 进程能管自己空间里的一些资源，却动不了宿主设备，就是个例子。
-
-排障时除了 euid，还要弄清目标资源归哪个 User Namespace 管，手里的能力对那个资源算不算数。
-
 <a id="no_new_privs-和-seccomp-是互补机制"></a>
 
-### 禁止 exec 增权，不会顺手装上 Seccomp
+第二部分 容器的本质
 
-no\_new\_privs 保证 execve 之后拿不到原本没有的额外权限，常见用途是让普通进程能安全地给自己装过滤器。它不会清空已有的能力。
+容器里 id 显示的是 0，改时间、改主机名、挂载却统统被拒绝。同一个 root，怎么就不灵了？这一课看内核怎样把 root 的特权拆成四十多份，容器又只拿到了其中哪几份。
 
-Seccomp 按系统调用号和允许检查的参数来过滤 syscall。/proc 里 Seccomp=0、1、2 分别是未启用、strict、filter。就算看到 filter，具体放行哪些、拒绝哪些，还得去看实际策略，光凭一个模式号看不出来。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/capabilities) · 约 21 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-2026-12-15 那个可信程序同时给出 CapEff=0、NoNewPrivs=1、Seccomp=0，说明这几样机制各取各的值。Seccomp 文档也没把 syscall 过滤说成一个完整的沙箱。设备、挂载、资源限额、LSM 和可信输入各有各的边界。验最小权限时，围着业务真正要做的操作来就好，别拿利用或越权实验去试边界。
+上一课末尾留下一个让人不安的问题：容器里的 `#` 也是 root，和宿主机上的 root 是同一个人。它要改系统时间，凭什么改不了？
 
-</details>
+光靠前面学过的东西，确实拦不住。时间没有对应的 Namespace 把它完全隔开，Cgroups 也不管这件事。整台机器只有一个钟，容器里的 root 把它拨快一小时，所有人都跟着快一小时。
 
-<details>
-<summary>看系统对象与关系</summary>
+我们直接试一试。
 
-## 系统对象与关系
+## 同一个 root，处处碰壁
 
-| 对象 | 观察线索 |
+起一个容器，用 Docker 默认的那套权限配置，然后依次试着改时间、改主机名、挂载：
+
+```console
+$ runc run -b demo notes-a
+# id
+uid=0(root) gid=0(root)
+# date -s "$(date "+%F %T")"
+Fri Dec 25 17:57:16 UTC 2026
+date: can't set date: Operation not permitted
+# hostname notes-b
+hostname: sethostname: Operation not permitted
+# mount -t tmpfs none /mnt
+mount: permission denied (are you root?)
+```
+
+身份明明白白是 `uid=0(root)`，三件事却全都被拒绝了。（`date` 先打印的那行时间，只是它想改成的样子，下一行才是结果。）`mount` 还反问了一句，你是 root 吗？
+
+可它也不是什么特权都没有。换两件别的事试试：
+
+```console
+# touch /tmp/f; chown 1000 /tmp/f; ls -ln /tmp/f
+-rw-r--r--    1 1000     0                0 Dec 25 17:57 /tmp/f
+# ping -c 1 127.0.0.1
+PING 127.0.0.1 (127.0.0.1): 56 data bytes
+64 bytes from 127.0.0.1: seq=0 ttl=64 time=0.038 ms
+
+--- 127.0.0.1 ping statistics ---
+1 packets transmitted, 1 packets received, 0% packet loss
+round-trip min/avg/max = 0.038/0.038/0.038 ms
+```
+
+把文件的主人改成别人，成功了，普通用户是做不到的。`ping` 也成功了，它要直接收发底层的网络数据包，同样需要特权。
+
+所以这个 root 只是缺了一部分本事。缺了哪些，是谁拿走的，凭什么能拿走一部分、留下另一部分？
+
+## root 的特权是可以拆的
+
+在很早的 Unix 里，规矩非常简单。内核遇到需要特权的操作，就看一眼你的用户编号，是 0 就放行，不是 0 就拒绝。
+
+这样做有一个很大的毛病，它没有中间地带。一个网页服务器想监听 80 端口，而 1024 以下的端口只有特权进程才能用，于是它只好以 root 运行。为了这一点点小事，它同时得到了改时间、装内核模块、读所有人的文件、格式化磁盘的全部本领。哪天它被人攻破，攻击者就得到了整台机器。
+
+Linux 的办法是把 root 的特权拆成一份一份的，每一份叫一个 capability，中文常叫「能力」。改时间是一份，叫 `CAP_SYS_TIME`；改文件主人是一份，叫 `CAP_CHOWN`；监听低端口是一份，叫 `CAP_NET_BIND_SERVICE`。5.14 版内核里一共有 41 份。
+
+从此以后，内核检查的不再是「你是不是 0 号用户」，它检查的是「你有没有这一份能力」。改主机名的代码，在 `kernel/sys.c` 里，开头第一件事就是：
+
+```c
+if (!ns_capable(current->nsproxy->uts_ns->user_ns, CAP_SYS_ADMIN))
+	return -EPERM;
+```
+
+没有 `CAP_SYS_ADMIN`，直接返回 EPERM，也就是屏幕上那句 Operation not permitted。至于 `ns_capable` 里那个 `user_ns` 是什么，这里先放一放，下一课整课都在讲它。
+
+真正做判断的地方在 `security/commoncap.c`，只有一行：
+
+```c
+if (ns == cred->user_ns)
+	return cap_raised(cred->cap_effective, cap) ? 0 : -EPERM;
+```
+
+`cred` 是登记表上的另一个指针，指向这个进程的身份材料，用户编号、组编号和能力都放在那里。`cap_effective` 是一张位图，41 份能力各占一位，某一位是 1 就有，是 0 就没有。整个判断里，根本没有出现用户编号。
+
+<strong>内核认的是能力，root 之所以什么都能做，只是因为它默认拥有全部的能力。</strong> 拿走几份，它就只剩一个叫 root 的名字。
+
+## 读懂那一串十六进制
+
+这张位图在 `/proc/PID/status` 里可以看到，先看容器里的：
+
+```console
+# grep Cap /proc/self/status
+CapInh:	0000000000000000
+CapPrm:	00000000a80425fb
+CapEff:	00000000a80425fb
+CapBnd:	00000000a80425fb
+CapAmb:	0000000000000000
+```
+
+一共有五行，先只看 `CapEff`，它就是刚才说的 `cap_effective`，当下真正管用的那一份。`a80425fb` 是十六进制写法，可以请 `capsh` 命令翻译成名字：
+
+```console
+$ capsh --decode=00000000a80425fb
+0x00000000a80425fb=cap_chown,cap_dac_override,cap_fowner,cap_fsetid,cap_kill,cap_setgid,cap_setuid,cap_setpcap,cap_net_bind_service,cap_net_raw,cap_sys_chroot,cap_mknod,cap_audit_write,cap_setfcap
+```
+
+一共 14 份，这就是 Docker 默认留给容器的。对照刚才的实验，`cap_chown` 在，`ping` 需要的 `cap_net_raw` 在；改时间要的 `cap_sys_time`、改主机名和挂载要的 `cap_sys_admin`，都不在。
+
+作为对比，看看宿主机上的 root：
+
+```console
+$ grep Cap /proc/4174471/status
+CapInh:	0000000000000000
+CapPrm:	000001ffffffffff
+CapEff:	000001ffffffffff
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+$ capsh --decode=$(awk '/CapEff/{print $2}' /proc/4174471/status) | tr ',' '\n' | wc -l
+41
+```
+
+41 份，一份不少。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/capabilities)
+
+拆开以后，每一份的分量并不一样。`CAP_CHOWN` 只管一件小事，而 `CAP_SYS_ADMIN` 管着挂载、改主机名、创建 Namespace 等上百种操作，内核开发者自己都抱怨，凡是不知道该归到哪里的，都塞给了它。有了它，离完整的 root 只差一步。所以看到有人给容器加上 `SYS_ADMIN`，要多问一句到底为了什么。
+
+剩下的 14 份，对一个普通的网络服务来说其实也多了。notes 只是监听 8080 端口，读写自己的文件，一份都用不上。我把它们全部拿掉，只留一份无关的 `CAP_KILL`，再试刚才成功的两件事：
+
+```console
+# id -u
+0
+# grep CapEff /proc/self/status
+CapEff:	0000000000000020
+# touch /tmp/g; chown 1000 /tmp/g
+chown: /tmp/g: Operation not permitted
+# ping -c 1 127.0.0.1
+PING 127.0.0.1 (127.0.0.1): 56 data bytes
+ping: permission denied (are you root?)
+```
+
+编号还是 0，但这两件事也做不成了。这时的 root 和一个普通用户，已经没有多大差别。
+
+## 每次 exec，都要重新算一遍
+
+到这里你可能会想，那就在启动时把能力减掉，之后它生的孩子、运行的程序，自然也就没有了。
+
+fork 确实如此，孩子原样继承。可是 exec 不一样，能力会重新计算。
+
+为什么要重新算？想想你是怎么改自己的密码的。密码存在一个只有 root 能写的文件里，你是普通用户，却可以运行 `passwd` 命令改掉自己的那一行。它能做到，是因为 `passwd` 这个程序文件上有一个特殊的记号，叫 setuid。谁运行它，运行起来的进程都会变成文件主人的身份，也就是 root。
+
+所以 exec 可以让权限变大，这是有意留下的一扇门。我们复制一份 `id` 程序，打上这个记号，再用一个编号 2001 的普通用户去运行它：
+
+```console
+$ cp /usr/bin/id cf/id; chmod u+s cf/id; ls -l cf/id
+-rwsr-xr-x 1 root root 40656 Dec 26 01:57 cf/id
+$ setpriv --reuid 2001 --regid 2001 --clear-groups cf/id
+uid=2001 gid=2001 euid=0(root) groups=2001
+```
+
+`setpriv` 是一个用来调整身份和能力、再运行命令的工具。权限那一栏里的 `s` 就是记号，`euid=0` 说明它运行时的有效身份已经是 root。
+
+有了能力以后，文件上还可以记得更细一点，只写需要哪一份。来看这个小程序，它尝试监听 80 端口，然后打印自己的 `CapEff`：
+
+```console
+$ cat port80.py
+import socket
+s = socket.socket()
+try: s.bind(("127.0.0.1", 80)); print("bound to port 80")
+except OSError as e: print("bind:", e)
+print(open("/proc/self/status").read().split("CapEff:\t")[1][:16])
+$ python3 port80.py
+bound to port 80
+000001ffffffffff
+```
+
+root 运行，当然没问题。现在复制一份 Python，给这个文件单独记上 `cap_net_bind_service`，再换成 2001 号用户，分别用原来的 Python 和这一份去运行。`setcap` 命令里的 `+ep` 是两个记号，`p` 表示这份能力可以给，`e` 表示一运行就立即生效：
+
+```console
+$ cp /usr/bin/python3.9 cf/python-net; setcap cap_net_bind_service+ep cf/python-net; getcap cf/python-net
+cf/python-net cap_net_bind_service=ep
+$ setpriv --reuid 2001 --regid 2001 --clear-groups bash
+$ python3 port80.py
+bind: [Errno 13] Permission denied
+0000000000000000
+$ cf/python-net port80.py
+bound to port 80
+0000000000000400
+```
+
+同一个普通用户，用原来的 Python 被拒绝，能力是全 0；用做过记号的那一份就成功了，`CapEff` 是 `400`，正好是第 10 位，`cap_net_bind_service`。它得到了刚好够用的一份，一点也不多。这就是把 root 拆开的意义。
+
+现在可以把 status 里那五行说全了：
+
+| 名称 | 含义 |
 | --- | --- |
-| UID 映射 | 目标资源归哪个空间 |
-| 能力集合 | 当前线程有哪些能力 |
-| exec 边界 | exec 前后身份怎么变 |
-| syscall 过滤 | 过滤策略针对哪个调用 |
-| 资源与挂载 | 还有哪些别的边界在管 |
+| CapEff | 当下管用的，内核检查时看它 |
+| CapPrm | 手里有的，可以随时放进 CapEff，也可以永久扔掉 |
+| CapInh | 允许通过 exec 往下传的，要和文件上的记号配合，很少用 |
+| CapAmb | 4.3 版内核加的，让普通程序也能把能力直接传给 exec 出来的程序 |
+| CapBnd | 边界，exec 时从文件那里得来的，绝不能超出它 |
 
-</details>
+exec 时的算法可以写成两行，对每一份能力分别算一遍。「且」是两边都有才算有，「或」是有一边有就算有。文件的 Prm 和「立即生效」，就是刚才的 `p` 和 `e`：
 
-## 迁移练习
+```text
+新的 Prm = (旧的 Inh 且 文件的 Inh) 或 (文件的 Prm 且 边界 Bnd) 或 Amb
+新的 Eff = 文件上标了「立即生效」就等于新的 Prm，否则等于 Amb
+```
 
-换一个场景，再用刚才的机制判断一次。
+如果运行者是 root，内核就当作文件上什么都写着，于是新的 Prm 就约等于边界。
 
-API 接受了 drop ALL，Pod 也是 Running。想知道业务线程的有效能力是不是真去掉了，先读哪一项？
+所以真正兜底的是 `CapBnd`。它只能减，不能加，减掉以后，不管运行什么程序都拿不回来。比如从边界里去掉改时间这一份：
 
-1. API 返回的 securityContext 配置
-2. 目标线程的 CapEff 和相关凭据
-3. 应用绑定低端口是成功还是失败
+```console
+$ setpriv --bounding-set -sys_time grep Cap /proc/self/status
+CapInh:	0000000000000000
+CapPrm:	000001fffdffffff
+CapEff:	000001fffdffffff
+CapBnd:	000001fffdffffff
+CapAmb:	0000000000000000
+```
+
+全是 1 的那一串里少了一位，`f` 变成了 `d`，而且 `CapPrm` 和 `CapEff` 也跟着没有了，尽管运行它的是 root。
+
+容器运行时就是这么做的。在 exec 你的程序之前，先把边界削到只剩 14 份，后面无论里面怎样折腾，都越不过这条线。
+
+## 关上那扇门
+
+边界挡住的是超出 14 份的部分。可是在这 14 份以内，setuid 程序仍然能让一个普通用户重新变回 root。
+
+假设你很谨慎，让 notes 以 2001 号用户运行，它手里一份能力都没有。偏偏镜像里带着一个 setuid 的程序，比如 `su` 或者 `ping`，而它又有漏洞。攻击者攻破了 notes，再去运行这个程序，就又有了那 14 份。
+
+有没有办法把这扇门整个关上？有一个开关叫 `no_new_privs`，名字说得很清楚，不许再得到新的权限。用它再跑一遍刚才两个例子，都是 2001 号用户在运行，第二条接着用刚才那个已经换成 2001 号的 bash，所以没有再写 `--reuid`：
+
+```console
+$ setpriv --reuid 2001 --regid 2001 --clear-groups --no-new-privs cf/id
+uid=2001 gid=2001 groups=2001
+$ setpriv --no-new-privs cf/python-net port80.py
+bind: [Errno 13] Permission denied
+0000000000000000
+```
+
+第一条，`id` 文件上的 `s` 记号还在，却不起作用了，`euid=0` 消失了。第二条，做过记号的 Python 也拿不到那一份能力。
+
+这个开关打开以后关不掉，而且会传给所有的后代。在 Kubernetes 里，它对应的设置叫 `allowPrivilegeEscalation: false`。这个名字容易让人误解，它并不会拿走你已经有的能力，只是保证以后不会变多。
+
+先猜一下：一个容器以 root 运行，保留默认的 14 份能力，同时打开了 no\_new\_privs。里面的进程还能用 chown 改文件的主人吗？
+
+1. 不能，no\_new\_privs 把特权都关掉了
+2. 能
+3. 第一次能，再运行一个新程序就不能了
 
 <details>
 <summary>看答案与理由</summary>
 
 答案：第 2 项。
 
-先找准是哪个业务线程，再读它的 CapEff，这才是直接看有效能力，解读时再结合 UID 映射和其他几组能力。
-
-API 配置记的是期望，Running 记的是生命周期，两样都不含线程的实际位图。绑定低端口看着像个好用的试金石，可结果还受网络空间里的端口阈值、UID 和别的策略影响，成功或失败都看不出 capability 在不在。
+no\_new\_privs 只管 exec 时会不会变多。它一开始就有 CAP\_CHOWN，运行新程序时重新计算出来的也没有超过原来的，所以照旧。想拿走这一份，要去改能力清单，这是两个不同的开关。
 
 </details>
 
-## 改变一个条件
+## 能力管不到的地方
 
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
+能力是按「特权」来划分的，它有一个盲区：绝大多数系统调用根本不需要特权。
 
-返回 EPERM 时，能力和调用过滤分别可能是什么状态？
+内核有几百个系统调用，讲系统调用那一课，我们在实验机上数过，入口有四百多个。任何进程都可以去调，每一个背后都是一段内核代码。只要其中一段有漏洞，一个普通用户就可能利用它变成真正的 root，能力和 Namespace 全都形同虚设。历史上这样的漏洞出过很多次，而一个普通的网络服务，常用的系统调用也就几十个。
 
-模型里这个网络管理操作固定需要 NET\_ADMIN，目标网络归当前 User 空间管，其他权限和参数都正常。过滤拒绝时也返回 EPERM，所以两层条件要分开看。
+那么不用的，能不能干脆不许调？
 
-| 组别 | 有效能力 | 调用过滤 | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 含 NET\_ADMIN | 允许该调用 | 两层检查都过了 | 需要的有效能力在，目标资源也在它的作用范围里，过滤也放行这个调用。别的操作是否被允许，从这里看不出来。 | 看目标线程的 CapEff、资源所属的 User 空间，以及这个调用对应的过滤规则。 |
-| B | 含 NET\_ADMIN | 拒绝该调用 | 返回 EPERM，但需要的能力其实在 | 有能力也绕不过 syscall 过滤。只加能力，过滤照样拒绝。 | 分别看目标线程的能力位图，和实际加载的策略里这个调用的规则。 |
-| C | 不含 NET\_ADMIN | 允许该调用 | 返回 EPERM，缺了需要的能力 | 过滤放行只是让调用进得去，并不会送你 NET\_ADMIN。能力条件还是不满足，Seccomp 模式号也证明不了它有权限。 | 读有效能力和 UID 映射，弄清目标资源的能力检查在哪个范围里算。 |
-| D | 不含 NET\_ADMIN | 拒绝该调用 | 返回 EPERM，两项都不满足 | 返回码不会把所有限制列给你。只补能力还会被过滤挡，只改过滤也补不上能力。 | CapEff 和实际过滤规则都读回来。只看到 Seccomp=2，还是不知道被拒的是哪个调用。 |
+这就是 seccomp。你可以给一个进程装上一段很小的过滤程序，它每次发起系统调用，内核都先运行这段程序，看看系统调用的编号，再决定放行、报错，还是直接结束进程。
 
-</details>
+我写了一个最小的例子，它禁止创建目录，其他一律放行。每来一次系统调用，它按这样的次序判断：
 
-## 独立复现与预检
+先看是不是 x86-64 的程序，不是就直接结束进程；再取出这次系统调用的编号；编号是 `mkdir` 或者 `mkdirat`，就不执行，返回 EPERM；剩下的，全部放行。
 
-普通 Linux，带 Python 3 和 libc，procfs 可读。prctl 只给本次 Python 进程设置 no\_new\_privs。平台不支持或者报错就停，不用 sudo，也不装 Seccomp 策略。
+写成代码就是下面的 `rules`，不必逐行看懂，能对上这四步就够了：
 
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
+```c
+// 用法：nomkdir 命令……  先装一个 seccomp 过滤器，再运行命令
+#include <linux/audit.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <errno.h>
+#define LOAD(field)    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, field))
+#define SKIP1_IF(x)    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, x, 1, 0)    /* 相等就跳过下一条 */
+#define SKIP1_IFNOT(x) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, x, 0, 1)    /* 不等就跳过下一条 */
+#define RETURN(x)      BPF_STMT(BPF_RET | BPF_K, x)
 
-```bash
-python3 - <<'PY'
-import ctypes
-from pathlib import Path
-def fields():
- return {k:v.strip() for k,v in (line.split(":",1) for line in Path("/proc/self/status").read_text().splitlines()) if k in ("NoNewPrivs","Seccomp","CapEff")}
-print("before",fields())
-libc=ctypes.CDLL(None,use_errno=True)
-libc.prctl.argtypes=[ctypes.c_int]+[ctypes.c_ulong]*4
-if libc.prctl(38,1,0,0,0)!=0: raise OSError(ctypes.get_errno(),"PR_SET_NO_NEW_PRIVS failed")
-print("after",fields())
-PY
-grep -E '^(NoNewPrivs|Seccomp):' /proc/$$/status
+int main(int argc, char **argv) {
+    struct sock_filter rules[] = {
+        LOAD(arch), SKIP1_IF(AUDIT_ARCH_X86_64), RETURN(SECCOMP_RET_KILL_PROCESS),
+        LOAD(nr),                                                     /* 取出系统调用号 */
+        SKIP1_IFNOT(__NR_mkdir),   RETURN(SECCOMP_RET_ERRNO | EPERM), /* 是 mkdir，回 EPERM */
+        SKIP1_IFNOT(__NR_mkdirat), RETURN(SECCOMP_RET_ERRNO | EPERM),
+        RETURN(SECCOMP_RET_ALLOW),                                    /* 其余放行 */
+    };
+    struct sock_fprog prog = { sizeof rules / sizeof rules[0], rules };
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) { perror("seccomp"); return 1; }
+    execvp(argv[1], argv + 1);
+    perror("exec");
+    return 1;
+}
 ```
 
-预期与验证：Python 进程里 NoNewPrivs 变成 1，Seccomp 保持原值，父 shell 不受子进程影响。如果原来就是 1，那就没有从 0 到 1 的对照，别记成一次新变化。
+`rules` 的写法有点像汇编，一条条往下走，对上了就返回。后面的 `prctl` 是调整进程自身设置的系统调用，先打开 `no_new_privs`，再装上过滤器，最后 exec 成要运行的命令。这又是那个空档里的手艺。
 
+内核要求普通用户装过滤器之前必须先打开 `no_new_privs`，否则可以用一个古怪的过滤器去欺骗 setuid 程序。
 
-## 清理
+```console
+$ ./nomkdir mkdir d1
+mkdir: cannot create directory 'd1': Operation not permitted
+$ ./nomkdir ls -d cf
+cf
+$ ./nomkdir grep -E 'CapEff|NoNewPrivs|Seccomp' /proc/self/status
+CapEff:	000001ffffffffff
+NoNewPrivs:	1
+Seccomp:	2
+Seccomp_filters:	1
+```
 
-短进程一退，这次收紧就跟着结束，没有挂载、组或文件要清。别去试着取消标志、试探被禁的 syscall，也别往其他进程里注入。
+`mkdir` 被拒绝了，`ls` 不受影响。最有意思的是第三条，`CapEff` 是满满的 41 份，它是货真价实的 root，却连一个目录都建不出来。`Seccomp: 2` 表示装了过滤器。
+
+再用系统调用那一课里的 `strace` 看一眼：
+
+```console
+$ strace -e trace=mkdir ./nomkdir mkdir d1 2>&1 | grep mkdir
+mkdir("d1", 0777)                       = -1 EPERM (Operation not permitted)
+mkdir: cannot create directory 'd1': Operation not permitted
+```
+
+程序确实发起了调用，内核在门口就把它打发了，负责建目录的那段代码从来没有运行过。
+
+Docker 默认带着一份过滤名单，禁掉了几十个容器通常用不到、又容易出事的系统调用。Kubernetes 却不一样，出于兼容性的考虑，默认不启用，要在配置里写明 `seccompProfile` 用 `RuntimeDefault`，或者由管理员在节点上统一打开。这是很多集群漏掉的一项。
+
+## 全部放开，等于什么都没做
+
+你可能见过一个很省事的选项，`--privileged`，特权容器。遇到权限问题，网上的回答常常是加上它就好了。确实就好了，因为它把这一课讲的东西几乎全部关掉：41 份能力全给，seccomp 不装，宿主机的设备全部放进来。`/proc` 和 `/sys` 里有一些能影响整台机器的开关，运行时平时会把它们设成只读，或者干脆盖住不让看见，这时也都放开了。
+
+这样的容器里，root 就是宿主机的 root。它可以直接挂载宿主机的磁盘，改掉上面的任何文件。Namespace 还在，可它只能挡住不小心，挡不住有意。
+
+还有一层防护我只提一句。SELinux 和 AppArmor 这类机制统称 LSM，由管理员写规则，规定某一类进程只能碰某一类文件，哪怕它是 root。你在红帽系统上遇到「权限明明都对，就是打不开」，多半是它。
+
+对自己写的服务，有一套可以直接照抄的起点：不用 root 用户，能力全部去掉，需要哪一份再单独加，打开 `no_new_privs`，用运行时默认的 seccomp 名单。notes 在这样的条件下跑得好好的，大多数业务程序也一样。
+
+## 总结
+
+内核检查的是能力，root 只是默认拥有全部能力的那个用户。容器启动前，运行时削掉边界，只留下十几份，所以里面的 root 改不了时间。`no_new_privs` 保证以后不会变多，seccomp 则从另一个方向，把用不到的系统调用挡在门外。
+
+不过，这个办法有它的尴尬之处。
+
+容器里的进程，编号仍然是 0，和宿主机上的 root 是同一个 0。能力削得再少，只要它从容器里逃出来，碰到宿主机上属于 root 的文件，内核一看主人是 0，来的人也是 0，照样让它写，这一步根本用不着任何能力。
+
+那么就不用 0 号，让所有程序都以普通用户运行？可惜总有些程序认准了要当 root，安装软件的、管理用户的、自己要降权的，不给 0 号就罢工。
+
+有没有办法，让它在里面觉得自己是 0，走到外面，却谁也不是？
+
+## 换个地方想一想
+
+一个容器以普通用户运行，CapEff 是全 0。安全检查却指出它仍有提权的风险，因为镜像里带着一个 setuid 的 su，而且没有打开 no\_new\_privs。这个说法对吗？
+
+1. 不对，CapEff 已经是 0，不可能再变多
+2. 对，exec 一个 setuid 程序会重新计算身份和能力，最多可以涨到边界允许的范围
+3. 不对，setuid 在容器里一律无效
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+能力在每次 exec 时重算，setuid 的 root 程序会让进程变成 root，拿到边界以内的能力。打开 no\_new\_privs，或者把边界也清空，或者从镜像里删掉这些程序，都能堵住这条路，最好一起做。
+
+</details>
 
 ## 关联实测
 
@@ -324,34 +386,17 @@ grep -E '^(NoNewPrivs|Seccomp):' /proc/$$/status
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测，同一段会话。RHEL 9.6，内核 5.14.0-570.25.1.el9\_6.x86\_64，runc 按 Docker 默认的 14 项能力启动。源码引自 Linux v5.14。
 
-现场实测：2026-12-15 的可信 lab-init 记录 UID/GID 65534、空能力、NoNewPrivs=1、Seccomp=0 与只读根，没有使用 User Namespace，完整版本见实测环境。数值保留，宿主 PID 与 Namespace inode 以相等关系公开，相关变量由 linux-lab.py 提供。prctl 短进程仅作本地教学练习，未计入这组实测。
+- [capabilities(7) — Linux manual page](<https://man7.org/linux/man-pages/man7/capabilities.7.html>)：每份能力的含义、五个集合与 exec 时的算法
+- [security/commoncap.c（v5.14）](<https://github.com/torvalds/linux/blob/v5.14/security/commoncap.c>)：cap\_capable 与 exec 时的重新计算
+- [No New Privileges Flag](<https://docs.kernel.org/userspace-api/no_new_privs.html>)：no\_new\_privs 的语义
+- [Seccomp BPF](<https://docs.kernel.org/userspace-api/seccomp_filter.html>)：过滤器的写法、返回值与前提
+- [Docker seccomp 默认配置](<https://docs.docker.com/engine/security/seccomp/>)：默认名单禁掉的系统调用
+- [Configure a Security Context](<https://kubernetes.io/docs/tasks/configure-pod-container/security-context/>)：allowPrivilegeEscalation、capabilities 与 seccompProfile
+- [Restrict a Container's Syscalls with seccomp](<https://kubernetes.io/docs/tutorials/security/seccomp/>)：默认不启用，以及节点上的 seccompDefault
 
-14/38 能力位图取自 2026-12-14 实录，原实验期为 2026-12-11 至 2026-12-14，未在 2026-12-15 重采。历史环境：RHEL 7.4；Linux 4.9.99-31.el7.x86\_64；util-linux 2.23.2；Docker 18.06.3-ce；cgroup v1。进程、路径和 Namespace 标识采用中性名称或相等关系。
-
-内容修订：1。
-
-事实日期：2026-12-15
-
-适用环境：RHEL 9.6；Linux 5.14.0-570.25.1.el9\_6.x86\_64；util-linux 2.37.4；Python 3.9.21；cgroup v2；runc 1.3.3
-
-- [Linux capabilities 语义与集合](<https://man7.org/linux/man-pages/man7/capabilities.7.html>)
-- [User Namespace 权限作用域](<https://man7.org/linux/man-pages/man7/user_namespaces.7.html>)
-- [no\_new\_privs 官方说明](<https://docs.kernel.org/userspace-api/no_new_privs.html>)
-- [Seccomp 过滤的范围](<https://docs.kernel.org/userspace-api/seccomp_filter.html>)
-- [Kubernetes securityContext](<https://kubernetes.io/docs/tasks/configure-pod-container/security-context/>)
-
-</details>
-
-## 关联课程与演练
-
-- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
-- [文件就在新根里，execve 为什么报 ENOENT？](root-switch.md)
-- [TERM 发出去了，进程怎么还在？](signals.md)
-
-上一篇：[文件就在新根里，execve 为什么报 ENOENT？](root-switch.md) · 下一篇：[没有镜像，只有一个程序，能让 runc 跑起来吗？](oci-bundle.md)
+上一篇：[进程数上限：一行脚本怎样拖垮整台机器](pids-limit.md) · 下一篇：[User Namespace：里面是 root，外面谁也不是](user-ns.md)
 
 ---
 

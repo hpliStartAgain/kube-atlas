@@ -1,0 +1,61 @@
+{
+  "id": "cri-sandbox",
+  "nodes": [
+    "kubelet",
+    "CRI",
+    "sandbox",
+    "业务容器",
+    "网络"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "地址池还能给新 Pod 分配地址",
+      "Pod 里的业务端口已经开始监听",
+      "sandbox 的创建阶段已经成功",
+      "同节点的 Service 转发工作正常"
+    ]
+  },
+  "revision": 1,
+  "scene": "runtime",
+  "steps": [
+    {
+      "command": "crictl version\nctr version\ndocker version",
+      "focus": 1,
+      "output": "教学推演：crictl → CRI RuntimeService/ImageService；ctr → containerd 原生 API；docker → Docker Engine API。",
+      "title": "这几个命令行工具，连的是谁"
+    },
+    {
+      "command": "kubectl -n \"$NS\" get pod web-a -o json\ncrictl --timeout 5s inspect \"$OWN_CONTAINER_ID\"\ncrictl --timeout 5s inspectp \"$OWN_SANDBOX_ID\"",
+      "focus": 2,
+      "output": "实测投影：CONTAINER_RUNNING；SANDBOX_READY；podUIDMatchesContainerLabel=true；podUIDMatchesSandboxMetadata=true；containerIDEqualsSandboxID=false。",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "一定，业务 ID 一变就要重新 ADD",
+          "不一定，先看 sandbox 有没有换",
+          "一定，业务 Task 删除时接口会跟着删"
+        ]
+      },
+      "title": "三个 ID，分别对上"
+    },
+    {
+      "command": "ctr -n k8s.io tasks ls\n# 核对本次 Task PID 与其父 shim",
+      "focus": 3,
+      "output": "实测投影：podContainerIDEqualsMatchedTaskID=true；taskPIDEqualsContainerPID=true；shimArgumentMatchesSandboxID=true。",
+      "title": "从 CRI 追到 Task 和 shim"
+    },
+    {
+      "command": "# 阅读 CRI v1 api.proto 的三个 RPC\n# RunPodSandbox / CreateContainer / StartContainer\n# 对照 containerd v1.7.29 RunPodSandbox 中 setupPodNetwork",
+      "focus": 4,
+      "output": "教学推演：kubelet → RunPodSandbox → 建立 sandbox 网络环境并调用 CNI → CreateContainer(sandbox_id) → StartContainer。",
+      "title": "网络是在哪一步配上的"
+    },
+    {
+      "command": "crictl --timeout 5s pods\ncrictl --timeout 5s ps -a\nkubectl -n \"$NS\" describe pod \"$OWN_POD\"",
+      "focus": 1,
+      "output": "教学推演 A：FailedCreatePodSandBox，CNI ADD 失败，无业务 Task。\n教学推演 B：sandbox Ready，CreateContainer 成功，StartContainer 入口报错。",
+      "title": "同样没起来，先分清卡在哪个阶段"
+    }
+  ]
+}

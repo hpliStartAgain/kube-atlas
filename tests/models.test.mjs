@@ -6,6 +6,7 @@ import { serviceSnapshot, validateModelValues, modelKind } from '../web/models.j
 import { deltaOf, resolveModel, validateWith } from '../web/models/core.js';
 import service, { sceneView } from '../web/models/service.js';
 import { readFileSync } from 'node:fs';
+import { earlier } from './helpers/lessons.mjs';
 import pid, { pidModel } from '../web/models/pid.js';
 import cpu, { cpuModel } from '../web/models/cpu.js';
 import overlay, { overlayModel } from '../web/models/overlay.js';
@@ -429,16 +430,7 @@ test('还原：每个模型的默认参数差量为空，且 {} 合法', () => {
 });
 
 const FRAME_DEFS = [pid, cpu, overlay, veth, bridge, oci, runc];
-const realLesson = (def) =>
-  JSON.parse(
-    readFileSync(
-      new URL(
-        `../content/${['pid', 'cpu', 'overlay'].includes(def.kind) ? 'kernel' : 'runtime'}/${def.ids[0]}.json`,
-        import.meta.url
-      ),
-      'utf8'
-    )
-  );
+const realLesson = (def) => earlier(def.ids[0]);
 
 test('七课的全部 38 步：帧条件合法，观察只来自当前步，存档往返与回看可复原', () => {
   let count = 0;

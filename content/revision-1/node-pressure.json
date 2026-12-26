@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "node-pressure",
+  "nodes": [
+    "kubelet",
+    "Node 状态与 Lease",
+    "node lifecycle 控制器",
+    "驱逐信号",
+    "Pod QoS 与优先级",
+    "污点与容忍"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "查节点文件系统容量、inode 与驱逐事件",
+      "查容器 lastState 的 exitCode 是否为 137",
+      "原地重启这个 Pod 的容器并观察",
+      "扩大该 Pod 使用的 PVC"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl describe node <node-name>\nkubectl get node <node-name> -o jsonpath='{.status.conditions}'",
+      "focus": 1,
+      "output": "Conditions: Ready=True, MemoryPressure=False, DiskPressure=False, PIDPressure=False\nAllocatable: cpu 1900m, memory 3Gi（教学推演样例，以实际节点为准）",
+      "title": "先记下节点条件和 allocatable"
+    },
+    {
+      "command": "kubectl get leases -n kube-node-lease\nkubectl get node <node-name> -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].lastHeartbeatTime}'",
+      "focus": 2,
+      "output": "lease/<node-name> 持有者为对应节点，renewTime 近期\nlastHeartbeatTime 近期\n（教学推演样例）",
+      "title": "按时间对 Node 状态和 Lease"
+    },
+    {
+      "command": "kubectl get events -A --field-selector reason=Evicted\nkubectl get pods -A -o jsonpath='{range .items[?(@.status.reason==\"Evicted\")]}{.metadata.namespace}/{.metadata.name}: {.status.message}{\"\\n\"}{end}'",
+      "focus": 3,
+      "output": "（健康集群无 Evicted 事件；教学推演样例：若有则消息含 The node had condition: [DiskPressure] 或 memory.available 阈值说明）",
+      "title": "从 Evicted 记录里找资源信号"
+    },
+    {
+      "command": "kubectl get pods -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,QOS:.status.qosClass,PRIORITY:.spec.priority'\nkubectl get pods -A -o jsonpath='{range .items[*]}{.metadata.name}: requests={.spec.containers[0].resources.requests}{\"\\n\"}{end}'",
+      "focus": 4,
+      "output": "（教学推演样例：列出各 Pod 的 QoS、优先级与 requests，用于排序对照）",
+      "predict": {
+        "answer": 3,
+        "choices": [
+          "BestEffort 永远排第一，不考虑优先级",
+          "用量最高的 Guaranteed Pod",
+          "最近创建的 Pod，按创建时间排序",
+          "用量超 requests 的低优先级 Burstable"
+        ]
+      },
+      "title": "把具体 Pod 的请求、用量和优先级对上"
+    },
+    {
+      "command": "kubectl get pod <pod-name> -o jsonpath='{.spec.tolerations}'\nkubectl get node <node-name> -o jsonpath='{.spec.taints}'",
+      "focus": 5,
+      "output": "tolerations: node.kubernetes.io/not-ready 与 unreachable，effect NoExecute，tolerationSeconds 300（默认自动添加）\n（教学推演样例）",
+      "title": "污点容忍和本地压力，各算各的时间"
+    }
+  ]
+}

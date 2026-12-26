@@ -568,9 +568,9 @@ OverlayFS 复制写与删除做过实测，见课程仓库 labs/linux（观察�
 <details>
 <summary>继续读相关主题</summary>
 
-- [从 merged 改文件，upper 里留下了什么？](overlay-copy.md)
-- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
-- [容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md)
+- [OverlayFS：很多容器怎样共用同一份文件](overlay-copy.md)
+- [节点压力与驱逐：机器自己撑不住的时候](node-pressure.md)
+- [卷：让数据活得比容器久](volume-mount.md)
 - [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
 
 </details>

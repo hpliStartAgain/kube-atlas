@@ -2,8 +2,8 @@
 import { frame, css, txt } from './_kit.js';
 
 // 外层号为示意；内层 getpid()=1 与各布尔读数为实测。
-const HOST = [[1, 'systemd'], [2, 'kthreadd'], [812, 'sshd'], [4120, 'bash'], [4127, 'unshare']];
-export const OUTER = 4128, OUTER_PS = 4131;
+const HOST = [[1, 'systemd'], [2, 'kthreadd'], [812, 'sshd'], [4120, 'bash'], [3369549, 'unshare']];
+export const OUTER = 3369551, OUTER_PS = 3369625;
 export const init = () => ({ remount: false, ps: false });
 // ps 透过 /proc 能看到哪些进程、用哪层的号
 export function psView(s) {
@@ -49,7 +49,7 @@ export default function mount(host, ctx = {}) {
       pos[n] = x;
       const mine = n === OUTER || n === OUTER_PS;
       o += `<circle cx="${x}" cy="${yO + 16}" r="${mine ? 6 : 4}" fill="${mine ? 'var(--route)' : 'var(--ink-3)'}"/>`;
-      o += txt(x, yO + 4, String(n), 's', { a: 'middle', f: mine ? 'var(--ink)' : undefined });
+      if (!N || n !== 3369549) o += txt(x, yO + 4, String(n), 's', { a: 'middle', f: mine ? 'var(--ink)' : undefined, z: N ? 10 : undefined });
       if (!N || mine) o += txt(x, yO + 38, name, 't', { a: 'middle' });
     });
     const inner = [[1, 'bash', OUTER], ...(s.ps ? [[2, 'ps', OUTER_PS]] : [])];
@@ -64,7 +64,7 @@ export default function mount(host, ctx = {}) {
     o += `<g data-lens><rect x="0" y="${ly}" width="${rw}" height="${lensH}" fill="none" stroke="var(--route)" stroke-width="2"/>${txt(rw, s.remount ? ly + lensH + 18 : ly - 6, '/proc 属于这一层', 't', { a: 'end', f: 'var(--route)' })}</g>`;
     // ps 的输出与两条读数
     const px = N ? 0 : rw + 40, py = N ? yI + 70 : top - 8, pw = N ? W : W - px, lh = N ? 17 : 19;
-    const out = [[`$ getpid()  → 1`, 'var(--ink)'], [`$ readlink /proc/self → ${v.self}`, v.self === 1 ? 'var(--ok)' : 'var(--warn)']];
+    const out = [[`bash 问 getpid()    → 1`, 'var(--ink)'], [`bash 读 /proc/self  → ${v.self}`, v.self === 1 ? 'var(--ok)' : 'var(--warn)']];
     if (s.ps) {
       out.push(['$ ps -o pid,comm', 'var(--ink)']);
       (N && !s.remount ? [...v.rows.slice(0, 2), ['…', ''], ...v.rows.slice(-2)] : v.rows).forEach(([n, c]) => out.push([`${String(n).padStart(5)} ${c}`]));
@@ -73,10 +73,10 @@ export default function mount(host, ctx = {}) {
     o += `<rect x="${px}" y="${py}" width="${pw}" height="${ph}" fill="var(--sea)" stroke="var(--rule)"/>`;
     out.forEach(([t, c], i) => { o += txt(px + 12, py + 24 + i * lh, t, 's', { f: c }); });
     const by = N ? py + ph + 26 : yI + 76;
-    const m = s.remount ? MEASURED.after : MEASURED.before;
-    o += txt(0, by, `实测：proc1SamePidNamespace=${m.proc1SamePidNamespace}`, 's') + txt(0, by + 18, `procSelfEqualsGetpid=${m.procSelfEqualsGetpid}`, 's');
-    o += txt(0, by + 36, '外层编号为示意', 's', { f: 'var(--ink-3)' });
-    f.draw(o, by + 44);
+    
+    o += txt(0, by, s.remount ? (N ? '两边都按里面这一层回答。' : '两本花名册对上了：getpid() 和 /proc 都按里面这一层回答。') : (N ? 'getpid() 按里层回答，/proc 按外层回答。' : 'getpid() 按里面这一层回答，/proc 按外面那一层回答。'), 't');
+    o += txt(0, by + 20, '外层的 sshd 等编号为示意', 's', { f: 'var(--ink-3)' });
+    f.draw(o, by + 28);
     bM.set({ disabled: s.remount });
     bR.set({ disabled: !s.remount && !s.ps });
     bPs.set({ disabled: s.ps });

@@ -1,0 +1,136 @@
+{
+  "contrast": true,
+  "id": "dns-path",
+  "nodes": [
+    "客户端 Pod",
+    "节点 DNS 缓存",
+    "CoreDNS",
+    "API Server",
+    "上游 DNS"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "重启 CoreDNS Pod",
+      "查这个 Service 的 selector 和端点",
+      "看是不是先拼了搜索后缀才查绝对名",
+      "增加 CoreDNS 副本数"
+    ]
+  },
+  "revision": 1,
+  "scene": "dns",
+  "steps": [
+    {
+      "command": "kubectl -n atlas-dns exec client -- cat /etc/resolv.conf",
+      "focus": 0,
+      "output": "nameserver 198.51.100.10\nsearch atlas-dns.svc.cluster.local svc.cluster.local cluster.local\noptions ndots:5\n（教学推演样例，nameserver 为集群 DNS 的 ClusterIP）",
+      "title": "读客户端实际用的解析配置"
+    },
+    {
+      "command": "kubectl -n atlas-dns exec client -- nslookup kubernetes.default\nkubectl -n atlas-dns exec client -- nslookup kubernetes.default.svc.cluster.local.",
+      "focus": 1,
+      "output": "短名：依次尝试 kubernetes.default.atlas-dns.svc.cluster.local、kubernetes.default.svc.cluster.local、kubernetes.default.cluster.local，命中搜索域后返回 ClusterIP\n绝对名（末尾带点）：直接查询该绝对名，一次命中\n（教学推演样例）",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "直接查绝对名，跳过搜索域拼接",
+          "会多出几轮搜索域拼接查询",
+          "结果从 ClusterIP 变成 Pod IP",
+          "绕开集群 DNS，直接去问上游"
+        ]
+      },
+      "title": "两种写法，查一次比一比"
+    },
+    {
+      "command": "kubectl -n kube-system get configmap coredns -o yaml\nkubectl -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns",
+      "focus": 2,
+      "output": "Corefile: kubernetes cluster.local ... { ttl 30 }（示例配置，以实际为准）\ncache 30\nforward . /etc/resolv.conf\nendpointslice: CoreDNS Pod 端点 ready=true\n（教学推演样例）",
+      "title": "读 Corefile，再找 kube-dns 后面是谁"
+    },
+    {
+      "command": "kubectl -n kube-system get daemonsets\nkubectl -n atlas-dns exec client -- cat /etc/resolv.conf",
+      "focus": 1,
+      "output": "（教学推演样例：若部署了 node-local-dns DaemonSet，resolv.conf 的 nameserver 可能指向链路本地地址）",
+      "title": "这个节点上有没有 DNS 缓存"
+    },
+    {
+      "command": "kubectl -n atlas-dns exec client -- sh -c 'time nslookup atlas-web.atlas-dns.svc.cluster.local.'\nkubectl -n atlas-dns exec client -- sh -c 'time wget -T 2 -q -O - http://atlas-web.atlas-dns.svc.cluster.local./'",
+      "focus": 0,
+      "output": "nslookup 耗时与 wget 总耗时分别记录\n（教学推演样例；差值近似连接与传输时间）",
+      "title": "解析和完整请求，各记各的时间"
+    }
+  ],
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "A/AAAA 查询（搜索域展开）",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "缓存未命中时转发",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "control",
+        "label": "WATCH Service 与 EndpointSlice",
+        "to": 3
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "外部域名转发",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "外部应答",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "return",
+        "label": "集群应答（TTL 内可缓存）",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "应答返回客户端",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "请求发起节点",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "集群 DNS",
+        "nodes": [
+          2
+        ]
+      },
+      {
+        "label": "控制面",
+        "nodes": [
+          3
+        ]
+      },
+      {
+        "label": "集群外",
+        "nodes": [
+          4
+        ]
+      }
+    ]
+  }
+}

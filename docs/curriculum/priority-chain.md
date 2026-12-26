@@ -575,9 +575,9 @@ kubectl get pods -n "$NA" -o custom-columns=NAME:.metadata.name,PRIO:.spec.prior
 <details>
 <summary>继续读相关主题</summary>
 
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
-- [CPU 早就超了目标，HPA 怎么一动不动？](hpa-pdb.md)
+- [调度器：给 Pod 找一台机器](scheduler.md)
+- [控制循环：看一眼，补一点，再看一眼](controllers.md)
+- [自动伸缩与中断预算：跟上流量，守住底线](hpa-pdb.md)
 - [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
 
 </details>

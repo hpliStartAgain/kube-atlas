@@ -115,10 +115,10 @@ lab.py: cleanup() → recheck own task and cgroup
 
 ## 关联阅读
 
-- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
-- [容器配置查得到，Task 列表里却没有它](shim-task.md)
-- [机器明明有空闲 CPU，任务却在等配额](cpu-quota.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
+- [为什么是 Pod](cri-sandbox.md)
+- [containerd 与 shim：容器身后的守门人](shim-task.md)
+- [CPU 限额：为什么机器很闲，容器却很慢](cpu-quota.md)
+- [kubelet：把一行字变成一个进程](kubelet-sync.md)
 
 ---
 

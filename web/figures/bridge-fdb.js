@@ -1,70 +1,49 @@
-// bridge-fdb：网桥先记下源 MAC 从哪个口进来；目的 MAC 不认识就往所有其他口泛洪。
+// bridge-fdb：三个容器插在一台网桥上。选谁发给谁，看转发表怎样变、帧被送到哪些插口。
 import { frame, css, txt } from './_kit.js';
 
-export const HOSTS = [['A', 'peer-a', 'host-a'], ['B', 'peer-b', 'host-b'], ['C', 'peer-c', 'host-c'], ['D', 'peer-d', 'host-d']];
-export const init = () => ({ fdb: [], from: null, last: null });
-// 一帧从 from 发往 to（bcast 为广播）。返回学习与转发结果。
-export function send(s, from, to, bcast) {
-  const learned = !s.fdb.some((e) => e.mac === from);
-  if (learned) s.fdb.push({ mac: from, port: from });
-  const known = !bcast && s.fdb.find((e) => e.mac === to);
-  const out = known ? [known.port] : HOSTS.map((h) => h[0]).filter((p) => p !== from);
-  s.last = { from, to: bcast ? null : to, bcast, learned, flood: !known, out };
-  return s.last;
+export const WHO = { a: ['notes-a', '0a', 'veth-a'], b: ['notes-b', '0b', 'veth-b'], c: ['client', '0c', 'veth-c'] };
+// fdb：已学到的来源集合。返回新表、送到哪些插口、属于哪种情况。
+export function send(fdb, src, dst) {
+  const learned = !fdb.includes(src), next = learned ? [...fdb, src].sort() : fdb;
+  const others = Object.keys(WHO).filter((k) => k !== src);
+  if (dst === 'all') return { fdb: next, learned, to: others, how: 'broadcast' };
+  return next.includes(dst) ? { fdb: next, learned, to: [dst], how: 'forward' } : { fdb: next, learned, to: others, how: 'flood' };
+}
+export function tell(src, dst, r) {
+  const n = WHO[src][1], h = r.learned ? `网桥先记下：${n} 在 ${WHO[src][2]} 后面。` : `${n} 的位置早就记过了，只刷新一下时间。`;
+  if (r.how === 'broadcast') return h + '目的是广播，其余插口各送一份。';
+  if (r.how === 'forward') return h + `再查 ${WHO[dst][1]}，表里有，只送 ${WHO[dst][2]} 这一个口。`;
+  return h + `再查 ${WHO[dst][1]}，表里没有，只好其余插口各送一份，不相干的人也收到了。`;
 }
 
 export default function mount(host, ctx = {}) {
   css('bridge-fdb', '');
-  let s = init(), bcast = false;
-  const f = frame(host, 'bridge-fdb', { label: '四口网桥和它的 MAC 表', tap, render: draw, onSay: ctx.onSay });
-  function tap(k) {
-    if (bcast) { go(k, null); return; }
-    if (!s.from || s.from === k) { s.from = s.from === k ? null : k; s.last = null; f.say(s.from ? `从 ${k} 发。再点一个收件人。` : '先点一个发件人。'); draw(); return; }
-    go(s.from, k);
-  }
-  function go(a, b) {
-    const r = send(s, a, b, bcast);
-    s.from = null;
-    const learn = r.learned ? `网桥记下 MAC-${a} 在 host-${a.toLowerCase()} 口。` : '';
-    f.say(r.bcast ? `${learn}广播帧总是发往其他所有口，ARP 请求就是这样找人的。` : r.flood ? `${learn}MAC-${b} 还不在表里，只好往其他三个口都发一份。只有 ${b} 收下，别人丢掉。` : `${learn}MAC-${b} 已在表里，只走 host-${b.toLowerCase()} 一个口。`);
-    draw();
-    f.anim(f.svg.querySelector('[data-out]'), [{ opacity: 0 }, { opacity: 1 }], { duration: 500 });
-  }
-  f.seg('帧', [[false, '单播'], [true, '广播']], bcast, (v) => { bcast = v; s.from = null; f.say(v ? '广播模式：点一台机器，它发一个 ARP 请求。' : '单播模式：先点发件人，再点收件人。'); draw(); });
-  f.btn('清空 MAC 表', () => { s = init(); f.say('表空了，就像表项老化之后。网桥又什么都不认识了。'); draw(); });
-
+  let fdb = [], src = 'a', dst = 'all', last = null;
+  const f = frame(host, 'bridge-fdb', { label: '网桥怎样学习、转发和泛洪', render: draw, onSay: ctx.onSay });
+  const names = Object.entries(WHO).map(([k, v]) => [k, v[1]]);
+  const s1 = f.seg('谁发', names, src, (v) => { src = v; if (dst === v) { dst = 'all'; s2.set(dst); } last = null; ready(); draw(); });
+  const s2 = f.seg('发给', [['all', '广播'], ...names], dst, (v) => { if (v === src) { s2.set(dst); f.say('自己发给自己的帧不会经过网桥，换一个目的。'); return; } dst = v; last = null; ready(); draw(); });
+  const ready = () => f.say(`${WHO[src][1]} 发给${dst === 'all' ? '所有人' : ' ' + WHO[dst][1]}，按「发一帧」看它去哪里。`);
+  f.btn('发一帧', () => { const r = send(fdb, src, dst); fdb = r.fdb; last = { ...r, src, dst }; f.say(tell(src, dst, r)); draw(); });
+  f.btn('清空表', () => { fdb = []; last = null; f.say('记录都过期了，网桥又谁也不认识。'); draw(); });
   function draw() {
-    const N = !f.wide, W = f.W, r = s.last, bw = N ? W : W * 0.62, cx = bw / 2, by = N ? 130 : 150, top = 22;
-    const pos = N ? [[50, top + 24], [bw - 50, top + 24], [50, by + 120], [bw - 50, by + 120]] : [[90, top + 30], [bw - 90, top + 30], [90, by + 130], [bw - 90, by + 130]];
-    const portX = (i) => cx + (i % 2 ? 1 : -1) * (N ? 46 : 80), portY = (i) => by + (i < 2 ? 0 : 36);
-    let o = `<rect x="${cx - (N ? 80 : 130)}" y="${by}" width="${N ? 160 : 260}" height="36" rx="2" fill="var(--land)" stroke="var(--land-line)"/>` + txt(cx, by + 23, 'br-lab', 'm', { a: 'middle', w: 500 });
-    HOSTS.forEach(([k, peer, port], i) => {
-      const [x, y] = pos[i], px = portX(i), py = portY(i);
-      const isOut = r && r.out.includes(k), isIn = r && r.from === k, mine = r && (r.to === k || r.bcast);
-      const c = isIn ? 'var(--route)' : isOut ? (mine ? 'var(--route)' : 'var(--ink-2)') : 'var(--ink-3)';
-      o += `<path d="M${x} ${y + (i < 2 ? 22 : -22)}V${(y + py) / 2}H${px}V${py}" fill="none" stroke="${c}" stroke-width="${isIn || isOut ? 2 : 1.2}"${isOut && !mine ? ' stroke-dasharray="5 4"' : ''}${isOut ? ` marker-start="${f.arrow(mine ? 'route' : 'ink-3')}" data-out` : ''}/>`;
-      o += txt(px + (i % 2 ? 6 : -6), (y + py) / 2 + (i < 2 ? -6 : 16), port, 's', { a: i % 2 ? 'start' : 'end' });
-      const sel = s.from === k;
-      const g = `<rect class="fk-f" x="${x - (N ? 44 : 64)}" y="${y - 22}" width="${N ? 88 : 128}" height="44" rx="2" fill="${sel ? 'var(--route-wash)' : 'var(--sea)'}" stroke="${sel || isIn ? 'var(--route)' : 'var(--ink-3)'}" stroke-width="${sel ? 2.5 : 1.2}"/>` + txt(x, y - 2, peer, 'm', { a: 'middle', z: N ? 12 : 13 }) + txt(x, y + 15, `MAC-${k}`, 's', { a: 'middle' });
-      o += f.hit(k, `${peer}，MAC-${k}`, g, sel);
-      if (r && isOut && !r.bcast) o += txt(x, y + (i < 2 ? -30 : 38), mine ? '收下' : N ? '丢掉' : '不是给我的，丢掉', 't', { a: 'middle', f: mine ? 'var(--route)' : 'var(--ink-3)' });
+    const N = !f.wide, W = f.W, gap = N ? 8 : 30, bw = (Math.min(W, N ? W : 660) - 2 * gap) / 3, bh = 60, y2 = 128, brH = 44, brW = bw * 3 + gap * 2;
+    let o = '';
+    Object.entries(WHO).forEach(([k, [name, mac, port]], i) => {
+      const x = i * (bw + gap), cx = x + bw / 2, isSrc = last && last.src === k, isTo = last && last.to.includes(k), wanted = last && (last.dst === k || last.dst === 'all');
+      const c = isSrc ? 'route' : isTo ? (wanted ? 'ok' : 'bad') : 'ink-3';
+      o += `<rect x="${x}" y="4" width="${bw}" height="${bh}" rx="3" fill="${isSrc ? 'var(--route-wash)' : 'var(--sea)'}" stroke="var(--${c})" stroke-width="${c === 'ink-3' ? 1.1 : 1.8}"/>` + txt(cx, 28, name, 'm', { a: 'middle', w: 600, z: N ? 13 : 15 }) + txt(cx, 49, '...:' + mac, 's', { a: 'middle' });
+      const up = isTo, ln = isSrc ? `M${cx} ${4 + bh}V${y2 - 3}` : up ? `M${cx} ${y2}V${4 + bh + 3}` : `M${cx} ${4 + bh}V${y2}`;
+      o += `<path d="${ln}" stroke="var(--${c})" stroke-width="${c === 'ink-3' ? 1.3 : 2.2}"${isSrc || up ? ` marker-end="${f.arrow(c)}"` : ''}/>` + txt(cx + 8, 100, port, 's', { z: N ? 11 : 12 });
     });
-    // MAC 表
-    const tx = N ? 0 : bw + 50, ty = N ? by + 172 : top + 10, tw = N ? W : W - tx;
-    o += txt(tx, ty + 6, '动态 MAC 表', 'h');
-    o += `<line x1="${tx}" x2="${tx + tw}" y1="${ty + 20}" y2="${ty + 20}" stroke="var(--rule)"/>`;
-    o += txt(tx, ty + 40, 'MAC', 's') + txt(tx + tw * 0.5, ty + 40, '口', 's');
-    const rows = Math.max(4, s.fdb.length);
-    for (let i = 0; i < rows; i++) {
-      const e = s.fdb[i], y = ty + 66 + i * 26, fresh = e && r && r.learned && r.from === e.mac;
-      if (e) o += txt(tx, y, `MAC-${e.mac}`, 'm', { f: fresh ? 'var(--route)' : 'var(--ink)' }) + txt(tx + tw * 0.5, y, `host-${e.port.toLowerCase()}`, 'm', { f: fresh ? 'var(--route)' : 'var(--ink)' });
-      else o += `<line x1="${tx}" x2="${tx + tw - 10}" y1="${y - 4}" y2="${y - 4}" stroke="var(--rule)" stroke-dasharray="2 5"/>`;
-    }
-    const fy = N ? ty + 66 + rows * 26 : Math.max(pos[2][1] + 72, ty + 66 + rows * 26);
-    o += txt(0, fy, N ? '实验只接了 host-a、host-b，另两口为示意' : '实验桥上只接了 host-a 与 host-b，另外两个口为示意，用来看清泛洪', 's', { f: 'var(--ink-3)' });
-    f.draw(o, fy + 8);
+    o += `<rect x="0" y="${y2}" width="${brW}" height="${brH}" rx="3" fill="var(--land)" stroke="var(--ink-2)" stroke-width="1.4"/>` + txt(brW / 2, y2 + 28, '网桥 br0', 'm', { a: 'middle', w: 600, z: 15 });
+    const tx = N ? 0 : brW + 50, ty = N ? y2 + brH + 30 : 22;
+    o += txt(tx, ty, '转发表', 'h');
+    if (!fdb.length) o += txt(tx, ty + 28, '空的，一个也不认识', 't');
+    fdb.forEach((k, i) => { o += txt(tx, ty + 28 + i * 24, `...:${WHO[k][1]}  在 ${WHO[k][2]}`, 'm', { w: last && last.learned && last.src === k ? 600 : 400, f: last && last.learned && last.src === k ? 'var(--route)' : 'var(--ink)' }); });
+    f.draw(o, N ? ty + 86 : y2 + brH + 8);
   }
   draw();
-  f.say('MAC 表是空的。先点发件人，再点收件人。');
+  f.say('表是空的。先让 0a 广播一帧，再让 0b 发给 0a，看看第二帧送到了哪里。');
   return { update() {}, destroy: () => f.destroy() };
 }

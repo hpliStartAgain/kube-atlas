@@ -567,9 +567,9 @@ printf '%s' '{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy","metada
 <details>
 <summary>继续读相关主题</summary>
 
-- [加了一条出站策略，DNS 还查得动吗](network-policy.md)
-- [外部域名偶尔慢，集群内名字却很快](dns-path.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
+- [网络策略：默认全通，怎样收紧](network-policy.md)
+- [DNS：名字怎样变成地址](dns-path.md)
+- [Service：给一群会变的 Pod 一个不变的地址](service-path.md)
 - [偶尔有请求正好多等 5 秒](dns-delay.md)
 
 </details>

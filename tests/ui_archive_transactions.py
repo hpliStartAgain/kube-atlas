@@ -14,7 +14,7 @@ def archive(attempts):
  return dict(format='kube-atlas',version=1,exportedAt=NOW,attempts=attempts,active={a['itemId']:a['id']for a in attempts},lastRoute='#/')
 SOURCE=archive([attempt('service-selector','kubectl get pods -n atlas-lab')])
 INCOMING=archive([attempt('priority-chain','kubectl get pods -n metrics')])
-MEMORY="""async()=>{const {ctx}=await import('./app.js?v=4');return JSON.stringify(ctx.archive)}"""
+MEMORY="""async()=>{const {ctx}=await import('./app.js?v=5');return JSON.stringify(ctx.archive)}"""
 
 def stored(page,key):return page.evaluate('(key)=>localStorage.getItem(key)',key)
 def seed(page,base,key,raw):
@@ -34,10 +34,10 @@ def close_dialogs(page):
  while page.locator('dialog[open]').count():page.locator('dialog[open]').last.get_by_role('button',name='关闭',exact=True).click()
  page.wait_for_selector('dialog',state='detached')
 def remember_memory(page):
- page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');window.archiveBefore=ctx.archive}");return page.evaluate(MEMORY)
+ page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');window.archiveBefore=ctx.archive}");return page.evaluate(MEMORY)
 def same_memory(page,before):
  assert page.evaluate(MEMORY)==before
- assert page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');return ctx.archive===window.archiveBefore}")
+ assert page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');return ctx.archive===window.archiveBefore}")
 def source_attempt(doc):return next(a for a in doc['attempts']if a['id']=='a-service-selector')
 
 def main():
@@ -82,10 +82,10 @@ def main():
    context=browser.new_context();page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));base=origin+'/';key='kube-atlas:v1:/'
    pending=archive([*SOURCE['attempts'],attempt('pending-fit','kubectl get pods -n batch')]);seed(page,base,key,json.dumps(pending));held=[]
    def hold(route):held.append(route);page.evaluate('window.pendingReadHeld=true')
-   page.route('**/data/items/pending-fit.json?v=4',hold)
-   with page.expect_request('**/data/items/pending-fit.json?v=4'):page.evaluate("location.hash='#/case/pending-fit'")
+   page.route('**/data/items/pending-fit.json?v=5',hold)
+   with page.expect_request('**/data/items/pending-fit.json?v=5'):page.evaluate("location.hash='#/case/pending-fit'")
    page.wait_for_function('window.pendingReadHeld===true');assert held;page.wait_for_selector('.loading');candidate=archive([])if operation=='clear'else INCOMING
-   assert page.evaluate("async(next)=>{const {ctx}=await import('./app.js?v=4');return ctx.replace(next)}",candidate)is True
+   assert page.evaluate("async(next)=>{const {ctx}=await import('./app.js?v=5');return ctx.replace(next)}",candidate)is True
    assert json.loads(stored(page,key))['attempts']==candidate['attempts'];held[0].continue_();page.wait_for_selector('#command-input');saved=json.loads(stored(page,key));assert not any(a['id']in {'a-service-selector','a-pending-fit'}for a in saved['attempts']);assert next(a for a in saved['attempts']if a['itemId']=='pending-fit')['events']==[]
    if operation=='replace':assert next(a for a in saved['attempts']if a['id']=='a-priority-chain')==INCOMING['attempts'][0]
    rows.append({'operation':operation,'during':'pending replay','status':'pass'});context.close()
@@ -93,7 +93,7 @@ def main():
   for operation in ['clear','replace']:
    context=browser.new_context();page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));base=origin+'/';key='kube-atlas:v1:/'
    seed(page,base,key,'{broken');assert stored(page,key)=='{broken';candidate=archive([])if operation=='clear'else INCOMING
-   assert page.evaluate("async(next)=>{const {ctx}=await import('./app.js?v=4');return ctx.replace(next)}",candidate)is True
+   assert page.evaluate("async(next)=>{const {ctx}=await import('./app.js?v=5');return ctx.replace(next)}",candidate)is True
    assert json.loads(stored(page,key))['attempts']==candidate['attempts'];assert page.evaluate('(key)=>Object.keys(localStorage).some(k=>k.startsWith(key+":damaged:")&&localStorage.getItem(k)==="{broken")',key)
    rows.append({'operation':operation,'during':'damaged archive protection','status':'pass'});context.close()
   browser.close()

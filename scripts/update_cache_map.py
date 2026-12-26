@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parent.parent
 
 def rendered():
     paths=sorted((ROOT/'web').rglob('*.js'))
-    return json.dumps({'imports':{'./'+str(p.relative_to(ROOT/'web')):'./'+str(p.relative_to(ROOT/'web'))+'?v=4' for p in paths}},ensure_ascii=False,indent=2)
+    return json.dumps({'imports':{'./'+str(p.relative_to(ROOT/'web')):'./'+str(p.relative_to(ROOT/'web'))+'?v=5' for p in paths}},ensure_ascii=False,indent=2)
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--check',action='store_true');args=parser.parse_args()

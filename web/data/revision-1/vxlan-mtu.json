@@ -1,0 +1,150 @@
+{
+  "contrast": true,
+  "id": "vxlan-mtu",
+  "nodes": [
+    "Pod A",
+    "VTEP A",
+    "入口",
+    "出口",
+    "VTEP B",
+    "Pod B"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "内层 IP=1322，外层 IP=1372",
+      "内层 IP=1350，外层 IP=1400",
+      "内层 IP=1364，外层 IP=1414",
+      "内层 IP=1350，外层 IP=1386"
+    ]
+  },
+  "revision": 1,
+  "scene": "network",
+  "steps": [
+    {
+      "command": "ip -d link show vxlan0\nip route get 198.51.100.20\nbridge fdb show dev vxlan0",
+      "focus": 1,
+      "output": "教学推演：VNI=42，dstport=4789，vxlan0 MTU=1450；本地底层接口 MTU=1500；远端 VTEP=198.51.100.20。内层流量为 192.0.2.10→192.0.2.20。",
+      "title": "先认出内层目的和远端 VTEP"
+    },
+    {
+      "command": "python3 - <<'PY'\nunderlay=1500\nouter_ipv4=20; udp=8; vxlan=8; inner_eth=14\nprint(underlay-(outer_ipv4+udp+vxlan+inner_eth))\nPY",
+      "focus": 2,
+      "output": "教学计算：inner IP MTU=1450。假设外层 IPv4 无选项、无内层 VLAN、无额外隧道。",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "1450 字节",
+          "1470 字节",
+          "1430 字节"
+        ]
+      },
+      "title": "头部一项项扣"
+    },
+    {
+      "command": "ping -n -c 2 -W 1 -M do -s 56 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1422 192.0.2.20",
+      "focus": 3,
+      "output": "教学推演：小包成功，1422 字节负载超时。设定：中途链路 IP MTU=1400、外层 DF 置位、必要 ICMP 反馈被过滤。",
+      "title": "大包为什么会超时，先把前提写清楚"
+    },
+    {
+      "command": "ping -n -c 2 -W 1 -M do -s 1322 192.0.2.20\nping -n -c 2 -W 1 -M do -s 1323 192.0.2.20\n# 在隔离实验中结合底层路径 MTU、ICMP 与双向捕获核对",
+      "focus": 2,
+      "output": "教学推演：1322 通过，1323 在给定故障条件下失败。1322+28+50=1400。",
+      "title": "把尺寸挪到边界两边试"
+    },
+    {
+      "command": "# 教学模型：将内层预算设为 1350（底层路径 1400−50）\n# 重做边界样本，并比较应用大响应是否完成",
+      "focus": 5,
+      "output": "教学推演：在相同路径假设下，内层 1350 可封装为外层 1400；边界样本和原大响应成功。",
+      "title": "同一个方向，把原来的大请求再跑一遍"
+    }
+  ],
+  "topology": {
+    "edges": [
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "内层以太帧",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "封装 UDP",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "forward",
+        "label": "外层 IP 路由",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "forward",
+        "label": "接收 UDP",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "forward",
+        "label": "解封装",
+        "to": 5
+      },
+      {
+        "from": 5,
+        "kind": "return",
+        "label": "内层回包",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "return",
+        "label": "反向封装",
+        "to": 3
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "反向外层路由",
+        "to": 2
+      },
+      {
+        "from": 2,
+        "kind": "return",
+        "label": "接收回包",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "return",
+        "label": "反向解封装",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "节点 A",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "底层网络",
+        "nodes": [
+          2,
+          3
+        ]
+      },
+      {
+        "label": "节点 B",
+        "nodes": [
+          4,
+          5
+        ]
+      }
+    ]
+  }
+}

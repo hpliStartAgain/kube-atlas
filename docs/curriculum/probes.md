@@ -1,325 +1,312 @@
+# 探针：活着不等于能干活
+
 <a id="三种探针"></a>
-
-# 删掉一个 ready 文件，哪些状态会跟着变
-
-两个 HTTP 后端用 /work/ready 文件做就绪检查，一个个删掉再放回，每一步都对照 Pod 状态、EndpointSlice 和请求结果。最后用一个反复退出的容器，看重启和退避归谁管。
-
-## 本课问题
-
-就绪标记一变，Ready、容器进程和请求结果里，哪些会跟着变，哪些不会？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/probes) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1健康基线两个后端都-ready"></a>
-
-## 步骤 1：先把就绪、端点和请求记下来
-
-实验用 readiness 检查容器里的 /work/ready 文件。先把两个后端的基线存下来，再一个个改这个条件。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab get pods -o wide
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-web-a 1/1 Running, restarts 0；web-b 1/1 Running, restarts 0
-endpointslice: web-a(ready=true), web-b(ready=true), ports 8080/TCP
-
-atlas-web-b
-```
-
-两个 Pod 都是 1/1 Running，重启次数是 0。EndpointSlice 里两个地址的 ready 都是 true，端口 8080/TCP，客户端收到了 atlas-web-b 的正文。这三项说的是三件事，Pod 就绪、端点资格和这一次请求的结果。
-
-接下来盯三样东西，地址还在不在、conditions.ready 怎么变、restartCount 有没有涨。
-
-证据说明：公开实验观察 k8s-readiness 第 1 步，采于 2026-12-15。环境是 Kubernetes v1.34.10、containerd 1.7.29，端点状态、重启次数和正文保留实测值，地址已省略。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这里是实测投影。
-
-</details>
-
 <a id="步骤-2只移除第一个后端的就绪标记"></a>
-
-## 步骤 2：拿掉 web-a 的就绪标记
-
-只改 web-a 的 /work/ready，然后读两边的状态，再分别经 Service 和 Pod IP 发请求，看同一处变化各自带来什么结果。
-
-### 先预测
-
-这个实验只配了 readiness，检查的是 /work/ready。把 web-a 的这个文件删掉，等探针失败次数到了阈值，会看到哪一组结果？
-
-1. kubelet 重启容器，restartCount 增长后端点恢复
-2. Pod 被删除，再由控制器创建一个新对象
-3. 容器不重启，Pod NotReady，端点 ready=false
-4. liveness 也失败，容器进入 CrashLoopBackOff
-
-### 操作
-
-```bash
-kubectl -n atlas-lab exec web-a -- rm /work/ready
-kubectl -n atlas-lab get pods -o wide
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-a-pod-ip>:8080/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-web-a 0/1 Running, ready=false, restarts 0；web-b 1/1 Running
-endpointslice: web-a(ready=false), web-b(ready=true)
-
-atlas-web-b（经 Service）
-atlas-web-a（直连 web-a 的 8080 仍成功）
-```
-
-先看 web-a，READY 变成 0/1，STATUS 还是 Running，restarts 还是 0。EndpointSlice 没把这个地址删掉，只是把它的 ready 标成了 false，web-b 还是 true。经 Service 拿到 atlas-web-b，直连 web-a:8080 照样收到 atlas-web-a。
-
-readiness 连续失败到 failureThreshold 以后，kubelet 更新 Pod 的 Ready 条件，EndpointSlice 控制器再去改 conditions.ready。这个实验里的普通 Service 按它选就绪后端，新请求就不再落到 web-a 上。进程一直在跑，就绪变化本身没触发容器重启。能不能直连要发请求去验，光看 NotReady 看不出来。
-
-答案：第 3 项。
-
-readiness 失败改的是就绪条件，不会因此把容器杀掉。这次实测里 web-a 的端点 ready=false，restartCount 还是 0，直连请求也成功了。
-
-选重启的，是把 readiness 和 liveness 当成了一回事。要是另外配了检查同一个文件的 liveness，才需要接着看它的失败有没有到阈值，再按 restartPolicy 处理终止的容器。readiness 也不会删 Pod，这个实验里也没有 liveness。Pod 对象没了，要另查驱逐、删除或缩容。容器重启了，就查对应探针的 Unhealthy 事件和退出记录。
-
-证据说明：公开实验观察 k8s-readiness 第 2 步，采于 2026-12-15。ready=false、两个目标地址都还在、restarts=0 和直连成功都是实测值，Pod IP 用的是占位符。
-
-</details>
-
 <a id="步骤-3再移除第二个后端的就绪标记"></a>
-
-## 步骤 3：再拿掉 web-b 的标记
-
-进程和端口配置都不动，把第二个就绪条件也改掉，再比较经 Service 和逐个直连的结果。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab exec web-b -- rm /work/ready
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/ ; echo rc=$?
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-a-pod-ip>:8080/
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://<web-b-pod-ip>:8080/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-endpointslice: web-a(ready=false), web-b(ready=false)
-经 Service：rc=1（失败）
-直连 web-a:8080：atlas-web-a
-直连 web-b:8080：atlas-web-b
-两个 Pod restarts 仍为 0
-```
-
-两个地址都还在 EndpointSlice 里，但 ready 都是 false。经 Service 请求 rc=1，两个 Pod 的 8080 直连却各自回了正文，重启次数也还是 0。地址有 2 个，不代表普通 Service 有 2 个就绪后端可选。
-
-这次失败出在就绪资格变了之后，NotReady 不等于进程已经退出。反过来，直连成功只说明这两次 HTTP 请求能完成，代替不了就绪探针检查的那个条件。
-
-证据说明：公开实验观察 k8s-readiness 第 3 步，采于 2026-12-15。零就绪时 Service rc=1，两端直连 rc=0，restarts=0，都是实际观察。
-
-</details>
-
 <a id="步骤-4恢复就绪标记并重新验证业务"></a>
-
-## 步骤 4：把文件放回去，再读端点和请求
-
-两个文件都恢复以后，重新读 conditions.ready、发业务请求，看这次恢复有没有传到端点选择和实际访问上。
-
-### 操作
-
-```bash
-kubectl -n atlas-lab exec web-a -- touch /work/ready
-kubectl -n atlas-lab exec web-b -- touch /work/ready
-kubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-endpointslice: web-a(ready=true), web-b(ready=true)
-
-atlas-web-b
-```
-
-两个端点重新变回 ready=true，客户端又收到了 atlas-web-b。探针通过、Pod 状态回报、EndpointSlice 更新、节点转发配置更新，这几步是异步的，刚 touch 完就去查，可能看到不同的阶段。
-
-完整实测《不 Ready 的 Pod，直连还能回包吗》（k8s-readiness）第 4 步还记了本步没节选的 Pod 列表，先读到 web-b 的 ready=false，后读到两个端点的 ready=true，随后 Service 请求成功。这些 API 请求是依次执行的，光凭记录定不了差异的原因，也算不出精确的延迟。完整记录的第 5 步再查时，两个 Pod 都已 Ready，端点和请求也正常。
-
-证据说明：公开实验观察《不 Ready 的 Pod，直连还能回包吗》（k8s-readiness）第 4 步，采于 2026-12-15。本步只节选端点和请求，Pod 列表在完整记录里。各项按先后采样读取，后面第 5 步的复查另有记录。
-
-</details>
-
 <a id="步骤-5对照-liveness失败才会重启且有退避"></a>
-
-## 步骤 5：用一个反复退出的容器看重启退避
-
-换一个会自己退出、restartPolicy=Always 的容器，单独看 restartCount 和 BackOff，再讲 liveness 是怎么进到容器重启流程里的。
-
-### 操作
-
-```bash
-kubectl -n atlas-probes run crash-demo --image=busybox:1.36.1 --restart=Always --command -- /bin/sh -ec 'sleep 5; exit 1'
-kubectl -n atlas-probes get pod crash-demo -o jsonpath='{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].state}'
-kubectl -n atlas-probes describe pod crash-demo
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-restartCount 随时间递增；state 在 running 与 waiting(CrashLoopBackOff) 间交替
-Events: BackOff  Back-off restarting failed container
-（教学推演样例，退避间隔约 10s、20s、40s……上限 300s）
-```
-
-教学样例里，restartCount 随着反复退出往上涨，状态在 running 和 waiting(CrashLoopBackOff) 之间来回切，事件提示 Back-off restarting failed container。命令没配 liveness，重启是 exit 1 加上 restartPolicy=Always 触发的。
-
-练习沿用传统的退避序列 10s、20s、40s……，上限 300 秒，也就是 5 分钟，成功跑满 10 分钟后重置。liveness 失败到阈值时，由 kubelet 终止容器，再按重启策略处理。startup 成功一次之前，liveness 和 readiness 都先不跑，启动窗口可以按 failureThreshold × periodSeconds 来规划。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这个崩溃循环是教学样例，不同版本和节点配置的差异见深读。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="三种探针的字段默认值与作用面"></a>
-
-### 三种探针，各改哪个状态
-
-探针由 kubelet 的探针执行器跑，可以用 exec、httpGet、tcpSocket 或 gRPC。exec 是经 CRI 在容器里执行命令。按 Pod v1 API 参考，periodSeconds 默认 10，timeoutSeconds 默认 1，failureThreshold 默认 3，successThreshold 默认 1，initialDelaySeconds 默认 0。liveness 和 startup 的 successThreshold 必须是 1。
-
-readiness 失败会改 Pod 的 Ready，EndpointSlice 控制器据此更新端点的 conditions.ready，普通 Service 的数据面再按就绪资格挑后端。地址可以一直留在 slice 里，所以「地址在」和「ready=true」要分开读。readiness 失败本身不会重启容器。本课端点就绪数 2→1→0→2、restartCount 全程为 0、零就绪时直连成功，说的都是这一组实验。
-
-liveness 失败到阈值以后，kubelet 终止容器，再按 restartPolicy 决定要不要重启。startup 成功一次之前，liveness 和 readiness 暂停，成功以后 startup 就不再跑。给启动慢的应用留一个 startup 窗口，免得初始化还没完就被 liveness 反复杀掉。
-
-探针在节点上执行，结果通过 kubelet 的状态回报进到 API 对象，EndpointSlice 控制器随后处理，所以几处状态可能有先有后。liveness 要是去检查下游依赖，依赖一抖，容器就可能被重启。readiness 查得太重，资格可能来回翻。两种探针该查什么，要看失败以后你希望发生什么动作。
-
 <a id="重启退避restartcount-与故障分层"></a>
 
-### 先看重启次数，再找退出原因
+第六部分 让应用互相找得到
 
-容器重启由 kubelet 在本地执行。练习用的是传统退避序列 10s、20s、40s……，上限 300s，成功跑满 10 分钟后重置。
+容器状态明明写着 Running，请求发过去却一直超时。Kubernetes 怎样判断一个进程能不能干活，删掉 Pod 时又为什么可能丢请求？
 
-KubeletCrashLoopBackOffMax 允许通过节点的 kubelet 配置调整重试间隔的上限。它在 v1.32–v1.34 是 Alpha，默认关闭，v1.35 起是 Beta，默认开启。开关打开只表示允许配置这项能力，上限的数值并没有因此改变。实际退避多长，要同时读特性开关和节点上的上限配置。ReduceDefaultCrashLoopBackOffDecay 管的是另一组默认退避值，和这个节点级上限开关不是一回事。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/probes) · 约 18 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-restartCount 在 status.containerStatuses 里。计数在涨，就接着读 lastState.terminated 的 exitCode、reason、kubelet 事件和容器日志。OOMKilled、Error、Completed 是不同的退出结果，137 要结合 reason 和别的证据判断。
+前面三课我们把跨节点的 Pod 网络打通了。现在集群里任何地方都能把请求直接送到 notes 进程手里。
 
-计数不涨、Service 却不可用，就查 readiness、端点和转发。计数在涨，就继续追到运行时和内核，见 memory-oom 和 cpu-quota。restartPolicy=Never 的容器退出后不重启，Pod 可能进入 Failed 或 Succeeded。Deployment 管的 Pod 用的是 Always。
+可网络能通、进程也在 `ps` 里，并不等于它真的能干活。程序可能陷入了死锁，一条请求都答不上来；或者刚启动还在加载大字典，二十秒后才能听端口；或者它正准备退出。
 
-CrashLoopBackOff 说的是节点上的容器重启正在退避。删掉受控 Pod，上层控制器可能会重建一个新对象，但镜像和配置不变，原来的退出原因可能还会再来一遍。
+如果集群只看容器是不是 `Running`，就会把流量源源不断送进一个卡死的进程。为了把「活着」和「能干活」分开，Kubernetes 提供了探针。
 
-</details>
+## 谁在问，从哪里问
 
-<details>
-<summary>看系统对象与关系</summary>
+我们先看一个最基础的问题：探针请求到底是谁发出来的？控制面，还是 Service？
 
-## 系统对象与关系
+我们在集群里准备了两个后端 Pod，分别是 node-2 上的 notes-a 和 node-3 上的 notes-b，给 notes-a 配了就绪探针，指向它的 `/ready` 接口。
 
-- kubelet
-- 探针执行器
-- 容器进程
-- Pod 状态
-- EndpointSlice 控制器
-- Service 数据面
+notes v2 自己提供两个检查路径：`/healthz` 只要进程能响应就返回 200；`/ready` 看一个内部开关，开始监听时打开，收到终止信号时关上。前面见过的坏版本 v3 就是故意没开这个开关。
 
-</details>
+到 node-2 上，直接进 notes-a 的网络空间抓 8080 端口的包，8633 是它的进程在 node-2 上的编号，顺便看一眼 node-2 上 `cni0` 的地址。
 
-## 迁移练习
+```console
+[node-2]$ nsenter -t 8633 -n timeout 5 tcpdump -nn -A -i eth0 -c 4 'tcp dst port 8080' 2>/dev/null | grep -aE 'IP |GET|User-Agent|Host'; ip -br -4 addr show cni0
+22:38:09.934163 IP 198.51.100.65.54810 > 198.51.100.101.8080: Flags [S], seq 2210781960, win 64860, options [mss 1410,sackOK,TS val 2222249144 ecr 0,nop,wscale 7], length 0
+22:38:09.934252 IP 198.51.100.65.54810 > 198.51.100.101.8080: Flags [.], ack 2157340544, win 507, options [nop,nop,TS val 2222249144 ecr 1299132695], length 0
+22:38:09.934612 IP 198.51.100.65.54810 > 198.51.100.101.8080: Flags [P.], seq 0:111, ack 1, win 507, options [nop,nop,TS val 2222249145 ecr 1299132695], length 111: HTTP: GET /ready HTTP/1.1
+.t..Mo1.GET /ready HTTP/1.1
+Host: 198.51.100.101:8080
+User-Agent: kube-probe/1.34
+22:38:09.934861 IP 198.51.100.65.54810 > 198.51.100.101.8080: Flags [.], ack 142, win 506, options [nop,nop,TS val 2222249145 ecr 1299132696], length 0
+cni0             UP             198.51.100.65/26 
+```
 
-换一个场景，再用刚才的机制判断一次。
+源地址 `198.51.100.65` 正是 node-2 本机 `cni0` 网桥的地址，请求头里写着 `User-Agent: kube-probe/1.34`。
 
-应用初始化要 120 秒左右。liveness 在启动 10 秒后开始检查，periodSeconds=10、failureThreshold=3，结果初始化期间一直被反复杀掉。改哪一项最合适？
+探针除了 HTTP GET，还可以用 exec 进容器执行命令、连 TCP 端口或发 gRPC 请求。但无论哪种方式，发起检查的都是同一台节点上的 kubelet。
 
-1. 增加 startupProbe，覆盖 120 秒的初始化窗口
-2. 把 liveness 的 timeoutSeconds 改为 120，等待初始化
-3. 删除 readiness，减少探针干扰
-4. 把 restartPolicy 改成 Never，停止反复重启
+记住这个位置带来的边界：探针通过，只说明本机 kubelet 连得上这个容器，不证明跨节点网络是通的。
+
+## 冻住进程：看清三处状态与摘流时间
+
+现在我们给 notes-a 的进程 8633 发 `kill -STOP`，把它冻住。被冻住的进程还在，但一条指令都不执行，效果和程序死锁一样。
+
+先看 notes-a 的就绪探针配置。默认配置是每 10 秒问一次、等 1 秒、连续失败 3 次，这里调短是为了方便观察：
+
+```console
+[node-1]$ cat notes.yaml | sed -n "/name: notes-a/,/successThreshold/p"
+    readinessProbe:
+      httpGet: {path: /ready, port: 8080}
+      periodSeconds: 2          # 每 2 秒问一次
+      timeoutSeconds: 1         # 1 秒不答算失败
+      failureThreshold: 3       # 连续失败 3 次才认定
+      successThreshold: 1       # 成功 1 次就恢复
+```
+
+冻住它，等十几秒再发 `kill -CONT` 解冻。整个过程中，我们在 node-1 上同时盯着三处状态：Pod 自己的 Ready 条件、记录可用后端名单的 EndpointSlice、以及 node-1 上的 iptables 转发规则，并持续通过 Service 发请求。
+
+```console
+[node-2]$ echo "$(date +%T.%N | cut -c1-12)  冻住 notes-a"; kill -STOP 8633; sleep 2; ps -o pid,stat,comm -p 8633
+22:38:15.131  冻住 notes-a
+    PID STAT COMMAND
+   8633 Tsl  notes
+$ kubectl get pod notes-a
+NAME      READY   STATUS    RESTARTS   AGE
+notes-a   0/1     Running   0          23s
+[node-2]$ echo "$(date +%T.%N | cut -c1-12)  解冻"; kill -CONT 8633
+22:38:28.572  解冻
+[node-1]$ cat w.txt
+22:38:10.965  node-1 iptables   后端：198.51.100.101:8080 198.51.100.153:8080 
+22:38:11.062  EndpointSlice    notes-a ready=true serving=true terminating=false；notes-b ready=true serving=true terminating=false
+22:38:11.069  Pod Ready        True
+22:38:21.001  EndpointSlice    notes-a ready=false serving=false terminating=false；notes-b ready=true serving=true terminating=false
+22:38:21.000  Pod Ready        False
+22:38:21.042  node-1 iptables   后端：198.51.100.153:8080 
+22:38:29.000  Pod Ready        True
+22:38:29.003  EndpointSlice    notes-a ready=true serving=true terminating=false；notes-b ready=true serving=true terminating=false
+22:38:29.025  node-1 iptables   后端：198.51.100.101:8080 198.51.100.153:8080 
+[node-1]$ echo "冻住前后 9 秒内访问 Service 的结果（次数 状态码，000 是 1 秒内没有回答）："; cat load.txt; echo "其后（只剩一个后端时）："; cat load2.txt
+冻住前后 9 秒内访问 Service 的结果（次数 状态码，000 是 1 秒内没有回答）：
+      5 000
+     14 200
+其后（只剩一个后端时）：
+     22 200
+```
+
+把这组时间线拆开算一笔账，里面全是值班时用得上的数字。
+
+先看状态本身：`ps` 显示进程 8633 是 `T` 已暂停，可 `kubectl get pod` 的 `STATUS` 依然写着 `Running`，重启次数还是 0，只有 `READY` 从 `1/1` 变成了 `0/1`。
+
+<strong>就绪探针失败不会重启容器，它只负责把这份 Pod 从转发名单里摘出去。</strong>
+
+再看时间怎么算出来的。从 22:38:15.131 冻住，到 22:38:21.000 判定 `Ready=False`，一共经过了 5.87 秒。
+
+每 2 秒问一次、等 1 秒算超时、连续失败 3 次：最快是冻住瞬间刚好赶上一次提问，需要 2 + 2 + 1 = 5 秒；最慢是刚问完才冻住，多等一个间隔，需要 7 秒。实测 5.87 秒正好落在这个区间里。按默认参数算，这个窗口是 21 到 31 秒。
+
+在这 5.87 秒的识别窗口里，流量照样会被派给已经冻住的 notes-a，所以压测统计里出现了 5 次 `000` 超时。
+
+而一旦 kubelet 把 Pod 的 Ready 改成 `False`，后面三步接力快得多：EndpointSlice 控制器在几毫秒内把 `ready` 改成 `false`，node-1 上的 kube-proxy 在 42 毫秒后就把 198.51.100.101 从 iptables 规则里摘干净了，随后的 22 次请求全部返回 200。解冻之后因为 `successThreshold: 1`，成功一次便在不到半秒内恢复。
+
+这里用的是 HTTP 探针。要是只测端口连不连得上呢？第一部分讲过，三次握手由内核代劳，进程冻住了，连接照样能建起来。按这个道理，只连端口的探针会一直说它没事，流量也就一直派过来。
+
+上面几路观察脚本同时在打印，时刻会有几十毫秒的抖动，所以 `21.001` 那行排在了 `21.000` 前面；真正的先后仍是 Pod、EndpointSlice、iptables。
+
+kubelet 源码里的计数逻辑很直白：只有连续相同的结果才累加，只要中间成功一次就归 1 重数，不到阈值不改状态。
+
+`pkg/kubelet/prober/worker.go:329-342`（Kubernetes v1.34.10）
+
+```go
+	if w.lastResult == result {
+		w.resultRun++
+	} else {
+		w.lastResult = result
+		w.resultRun = 1
+	}
+
+	if (result == results.Failure && w.resultRun < int(w.spec.FailureThreshold)) ||
+		(result == results.Success && w.resultRun < int(w.spec.SuccessThreshold)) {
+		// Success or failure is below threshold - leave the probe state unchanged.
+		return true
+	}
+
+	w.resultsManager.Set(w.containerID, result, w.pod)
+```
+
+## 三种探针各管什么，以及启动慢的程序
+
+如果程序真的死锁了，只靠就绪探针把它摘掉流量还不够，它永远不会自己恢复，需要有人重启它。管重启的叫做存活探针，对应字段 `livenessProbe`。
+
+可存活探针立刻会撞上一个新麻烦：有些程序启动要花 20 秒加载数据，加载完之前根本没开始监听端口。我们把同一个启动耗时 20 秒的程序放进两个 Pod 对比。
+
+`slow-1` 只配了存活探针，3 秒一次、失败 3 次就杀。`slow-2` 额外配了启动探针 `startupProbe`，3 秒一次、允许失败 20 次，最多给 60 秒。
+
+```console
+[node-1]$ grep -vE "^#|^---" slow.yaml | grep -E "name: slow|command|Probe"; kubectl apply -f slow.yaml
+metadata: {name: slow-1, namespace: demo}
+    command: [sh, -c, "echo $(date +%T) 开始加载; sleep 20; echo $(date +%T) 加载完成; echo ok > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"]
+    livenessProbe:  {httpGet: {path: /, port: 8080}, periodSeconds: 3, failureThreshold: 3}
+metadata: {name: slow-2, namespace: demo}
+    command: [sh, -c, "echo $(date +%T) 开始加载; sleep 20; echo $(date +%T) 加载完成; echo ok > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"]
+    startupProbe:   {httpGet: {path: /, port: 8080}, periodSeconds: 3, failureThreshold: 20}   # 最多给 60 秒
+    livenessProbe:  {httpGet: {path: /, port: 8080}, periodSeconds: 3, failureThreshold: 3}
+pod/slow-1 created
+pod/slow-2 created
+$ kubectl get pod slow-1 slow-2
+NAME     READY   STATUS    RESTARTS      AGE
+slow-1   1/1     Running   3 (16s ago)   45s
+slow-2   1/1     Running   0             45s
+[node-1]$ for p in slow-1 slow-2; do echo "$p：$(kubectl get pod $p -o jsonpath="{.status.containerStatuses[0].restartCount}") 次重启"; kubectl logs $p --previous 2>/dev/null; echo "--- 当前"; kubectl logs $p; done; kubectl get events --field-selector involvedObject.name=slow-1 -o custom-columns=时间:.lastTimestamp,次数:.count,原因:.reason,内容:.message | cut -c1-150
+slow-1：3 次重启
+14:39:07 开始加载
+--- 当前
+14:39:28 开始加载
+slow-2：0 次重启
+--- 当前
+14:38:47 开始加载
+14:39:07 加载完成
+时间                     次数    原因          内容
+...
+2026-12-25T14:39:32Z   11    Unhealthy   Liveness probe failed: Get "http://198.51.100.102:8080/": dial tcp 198.51.100.102:8080: connect: connection r
+2026-12-25T14:39:14Z   3     Killing     Container app failed liveness probe, will be restarted
+2026-12-25T14:39:17Z   2     BackOff     Back-off restarting failed container app in pod slow-1_demo(768c5495-8fee-4f4d-8c8e-50ef4351bad0)
+```
+
+注意容器日志和事件的时间是 UTC，14:38 就是本地的 22:38。`slow-1` 陷入了典型的值班循环 `probe-loop`：每次刚加载几秒，存活探针就失败三次，容器被杀掉，日志永远停在「开始加载」，重启次数一路涨并进入 `BackOff` 退避。
+
+顺便留意 `slow-1` 的 `READY` 居然写着 `1/1`：因为没配就绪探针，容器一启动就被当成已就绪。
+
+`slow-2` 则在 20 秒顺利加载完，0 次重启。启动探针通过之前，存活探针和就绪探针都不会开始工作；启动探针一旦通过，另外两个探针才开始问。
+
+不要用把存活探针失败次数调大的办法来凑合，那样启动虽过了，运行中真的死锁也要等同样久才重启。
+
+有时候容器自己就绪了还不够，比如外部负载均衡还没把它的 IP 登记好。Pod 允许配一个 `readinessGates`，写上自定义条件名如 `example.com/registered`。
+
+在外部控制器把这条状态 patch 成 `True` 之前，哪怕容器已经 `1/1`，Pod 的 `Ready` 条件依然是 `False`，端点里不会放它进来。
+
+```console
+[node-1]$ kubectl get pod gated -o wide | cut -c1-100; kubectl get pod gated -o json | jq -r ".status.conditions[] | \"\(.type)=\(.status) \(.reason // \"\")\""
+NAME    READY   STATUS    RESTARTS   AGE   IP               NODE     NOMINATED NODE   READINESS GATE
+gated   1/1     Running   0          7s    198.51.100.104   node-2   <none>           0/1
+PodReadyToStartContainers=True 
+Initialized=True 
+Ready=False ReadinessGatesNotReady
+ContainersReady=True 
+PodScheduled=True 
+[node-1]$ kubectl patch pod gated --subresource=status --type=strategic -p '{"status":{"conditions":[{"type":"example.com/registered","status":"True"}]}}'; sleep 2; kubectl get pod gated -o json | jq -r ".status.conditions[] | \"\(.type)=\(.status) \(.reason // \"\")\""; kubectl get pod gated -o wide | cut -c1-100
+pod/gated patched
+example.com/registered=True 
+PodReadyToStartContainers=True 
+Initialized=True 
+Ready=True 
+ContainersReady=True 
+PodScheduled=True 
+NAME    READY   STATUS    RESTARTS   AGE   IP               NODE     NOMINATED NODE   READINESS GATE
+gated   1/1     Running   0          10s   198.51.100.104   node-2   <none>           1/1
+```
+
+## 删除 Pod 时：摘流量和停进程是两条并行的线
+
+搞懂了运行中的健康检查，再来看退场。很多人直觉上以为，删除 Pod 时 Kubernetes 会先把它从所有节点的转发规则里摘干净，等确定没流量了，再给容器发 `SIGTERM`。
+
+真实顺序并不是一前一后，而是同时出发的两条独立线。我们给新起的 `notes-c` 配了一个终止前钩子 `preStop.sleep`，让 kubelet 发 `SIGTERM` 之前先等 5 秒，然后执行 `kubectl delete` 盯着全过程。
+
+```console
+[node-1]$ sort w5.txt l5.txt d5.txt
+22:39:49.292  node-1 iptables   后端：198.51.100.105:8080 198.51.100.153:8080 
+22:39:49.382  EndpointSlice    notes-b ready=true serving=true terminating=false；notes-c ready=true serving=true terminating=false
+22:39:49.403  Pod Ready        True
+22:39:50.355  容器日志         14:39:46 notes v2: pid=1 host=notes-c, listening on :8080
+22:39:53.267  kubectl delete
+22:39:53.364  EndpointSlice    notes-b ready=true serving=true terminating=false；notes-c ready=false serving=true terminating=true
+22:39:53.424  node-1 iptables   后端：198.51.100.153:8080 
+22:39:58.367  容器日志         14:39:58 notes: got terminated, no new requests
+22:39:58.370  容器日志         14:39:58 notes: bye
+22:39:58.527  Pod Ready        False
+22:39:58.531  EndpointSlice    notes-b ready=true serving=true terminating=false
+22:39:59.295  对象消失
+```
+
+看清两个时间戳的赛跑。22:39:53.267 删除命令发出，一条线走控制面：约 0.1 秒后 EndpointSlice 把 notes-c 标成 `ready=false serving=true terminating=true`，提醒别再派新请求；0.16 秒时 node-1 的转发规则里已经没有它。
+
+另一条线走节点 kubelet：因为配了 `preStop` 睡 5 秒，直到 22:39:58.367 进程才收到 `SIGTERM`，几毫秒后优雅退出。
+
+如果没有那 5 秒等待，kubelet 会立刻发 `SIGTERM`。如果 notes 收到信号后马上关掉监听端口，而别的节点上 kube-proxy 还没删完规则，那段时间里发过来的新请求就会直接撞上连接拒绝。
+
+同时，Pod 开始删除后，kubelet 源码里会立刻停掉存活探针和启动探针，避免在优雅退场期间误杀进程。
+
+## 存活探针最大的坑：查了外部依赖
+
+最后看影响面最大的一类探针事故。我们部署三份 notes，它们都依赖一个数据库 Pod `db`，地址是 198.51.100.15。
+
+如果有人图省事，在 notes 的存活探针里顺手检查了 `db` 能不能通（实验里参数是 `periodSeconds: 2`、`timeoutSeconds: 1`、`failureThreshold: 3`，也就是大约 6 秒判定一次失败），然后把 `db` 冻住 45 秒会怎样？实验里用 `httpGet.host` 指向 db 的 IP 来模拟应用在 `/healthz` 里查数据库，这不是常规用法。
+
+先猜一下：三份 notes 的存活探针都去检查同一个 `db`。现在 `db` 卡住 45 秒，三份 notes 自己没有任何毛病。接下来集群里会出现什么局面？
+
+1. 只有一份 notes 重启，另外两份继续接流量
+2. 三份 notes 全部连续探针失败、一起重启，再一起陷进越等越久的重启等待，整个服务失去全部后端，且 db 恢复后还要等退避时间
+3. 三份 notes 只是变成 0/1，不会被重启
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 1 项。
+答案：第 2 项。
 
-startup 成功之前，liveness 和 readiness 都不跑，正好给初始化留出窗口。按 failureThreshold × periodSeconds 规划时要留点余量，也要看 Unhealthy 发生时应用是不是确实还在初始化。
-
-改 timeoutSeconds 是最容易想到的，可它只限制单次检查等多久，适合检查本身响应慢的情况。检查要是很快就返回失败，次数照样一直累计，它挡不住。readiness 不负责杀容器，删了它，还没准备好的进程可能提前接到流量。Never 是给退出后就不再启动的任务用的，长期运行的服务用不了。
+存活探针失败的动作就是重启容器。三份 notes 问的是同一个卡住的 db，三份同时不通过，于是全部被 kubelet 重启并滚入退避循环；重启 notes 治不好 db，反而把 db 的一次卡顿放大成了整个服务不可用。
 
 </details>
 
-## 独立复现与预检
+看实测记录，22:40:18 冻住 db，22:41:03 解冻 db：
 
-在可丢弃的测试集群里做，kubectl 要有权限建临时 Namespace atlas-probes 及其中的 Pod 和 Service。节点缓存了 busybox:1.36.1 或等价镜像，里面要有 sh、httpd、test、touch、rm。Namespace 必须由本课独占创建。碰到这几种情况就先停下：同名对象不归本课，镜像拉不到，准入拒绝，或者状态 65 秒内没收敛。弄清归属以后再清理。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-kubectl create namespace atlas-probes
-kubectl -n atlas-probes apply -f - <<'EOF'
-apiVersion: v1
-kind: Pod
-metadata:
-  name: web
-  labels: {app: web}
-spec:
-  restartPolicy: Never
-  containers:
-  - name: app
-    image: busybox:1.36.1
-    command: ["/bin/sh","-ec","printf '%s\n' atlas-web > /work/index.html; touch /work/ready; exec httpd -f -p 8080 -h /work"]
-    ports: [{containerPort: 8080}]
-    readinessProbe: {exec: {command: ["test","-f","/work/ready"]}, periodSeconds: 2, failureThreshold: 2}
-    volumeMounts: [{name: work, mountPath: /work}]
-  volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: atlas-web
-spec:
-  selector: {app: web}
-  ports: [{port: 80, targetPort: 8080}]
-EOF
-kubectl -n atlas-probes wait --for=condition=Ready pod/web --timeout=65s
-kubectl -n atlas-probes exec web -- rm /work/ready
-kubectl -n atlas-probes get pod web -o jsonpath='{.status.containerStatuses[0].ready} {.status.containerStatuses[0].restartCount}'
-kubectl -n atlas-probes get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml
-kubectl -n atlas-probes exec web -- touch /work/ready
-kubectl -n atlas-probes run crash-demo --image=busybox:1.36.1 --restart=Always --command -- /bin/sh -ec 'sleep 5; exit 1'
-kubectl -n atlas-probes get pod crash-demo -o jsonpath='{.status.containerStatuses[0].restartCount}'
-kubectl -n atlas-probes describe pod crash-demo
+```console
+[node-1]$ echo "$(date +%T)  db 卡住"; kill -STOP 24583; for i in 1 2 3 4 5 6 7 8 9; do sleep 5; echo "$(date +%T)  $(kubectl get pods -l app=notes --no-headers | awk '{printf "%s %s 重启%s   ", $2,$3,$4}')"; done; kill -CONT 24583; echo "$(date +%T)  db 恢复"; for i in 1 2 3; do sleep 5; echo "$(date +%T)  $(kubectl get pods -l app=notes --no-headers | awk '{printf "%s %s 重启%s   ", $2,$3,$4}')"; done
+22:40:18  db 卡住
+22:40:23  1/1 Running 重启0   1/1 Running 重启0   1/1 Running 重启0   
+22:40:28  1/1 Running 重启1   1/1 Running 重启1   1/1 Running 重启1   
+22:40:33  1/1 Running 重启2   1/1 Running 重启2   1/1 Running 重启2   
+22:40:38  0/1 CrashLoopBackOff 重启2   0/1 CrashLoopBackOff 重启2   0/1 CrashLoopBackOff 重启2   
+...
+22:41:03  db 恢复
+22:41:08  1/1 Running 重启4   0/1 CrashLoopBackOff 重启4   1/1 Running 重启4   
+22:41:14  1/1 Running 重启4   0/1 CrashLoopBackOff 重启4   1/1 Running 重启4   
+22:41:19  1/1 Running 重启4   0/1 CrashLoopBackOff 重启4   1/1 Running 重启4   
 ```
 
-预期与验证：删掉 ready 文件、等探针判定以后，预期 Pod ready=false、restartCount 还是 0，EndpointSlice 里对应地址的 ready=false。文件放回去后应重新就绪。crash-demo 应当随反复退出涨 restartCount，并出现 BackOff。独立 lab 只有一个 web，正文里两个后端的对照来自公开实测。文件操作只在本课的 emptyDir 里，不碰别的对象。
+10 秒内三份全重启，20 秒时三份一起掉进 `CrashLoopBackOff`。这个状态的意思是，反复重启的容器，下一次要等更久才让它起来，第八部分 kubelet 一课会细讲。
 
+db 恢复 16 秒后，还有一份卡在退避等待里起不来。
 
-## 清理
+<strong>存活探针只能检查「重启我自己就能治好的毛病」，绝不能把数据库或下游服务的死活写进去。</strong> 就绪探针里写公共依赖也要谨慎，因为下游一抖同样会让所有副本一起摘光。
 
-看清 atlas-probes 的归属后，执行 kubectl delete namespace atlas-probes --wait=true，再执行 kubectl get namespace atlas-probes --ignore-not-found，应当没有输出。身份对不上或者多出了别的对象，就别删，停下来报告。
+下面这张互动图把冻住进程三处状态联动、慢启动、删除时 preStop 赛跑和存活探针误查 db 四个场景放在一起，你可以切换并逐步推进。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/probes)
+
+## 总结
+
+活着不等于能干活，所以要分成三道检查。就绪探针决定能不能进 EndpointSlice 接流量，存活探针决定要不要原地重启，启动探针在慢启动期间替另外两个挡枪。
+
+三者都由本机 kubelet 发出，识别窗口大约是间隔乘以次数。删除 Pod 时摘流量和发信号并行推进，需要靠 `preStop` 留出退场缓冲。
+
+在这一课的时间线里，你已经反复见到两个名字：EndpointSlice 和转发规则里的后端 IP。下一课我们专门拆开 Service，看它怎样给一群随时会换 IP 的 Pod 套上一个不变的地址。
+
+## 换个地方想一想
+
+一个 Java 应用启动需要 35 秒，正常运行时 `/healthz` 在 10 毫秒内响应。如果给它同时配置 `livenessProbe`（每 5 秒一次、失败 3 次）和 `startupProbe`（每 5 秒一次、失败 12 次），下面哪种说法是对的？
+
+1. 应用会在第 15 秒被 `livenessProbe` 重启，因为还没监听端口
+2. 启动阶段只有 `startupProbe` 在问，最多宽限 60 秒；第 35 秒启动成功后，才交由 `livenessProbe` 接管，运行中若死锁约 15 秒内即可触发重启
+3. `startupProbe` 会一直和 `livenessProbe` 并行检查直到 Pod 删除
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+`startupProbe` 成功之前，`livenessProbe` 和 `readinessProbe` 都会被挂起，因此 35 秒的启动过程不会被误杀；一旦启动探针通过，它便停止工作，由 `livenessProbe` 保持 15 秒左右的快速故障检测。
+
+</details>
 
 ## 关联实测
 
@@ -327,35 +314,19 @@ kubectl -n atlas-probes describe pod crash-demo
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-25 实测，同一次会话（22:38:03 至 22:42:05）；Kubernetes v1.34.10，flannel VXLAN，kube-proxy iptables 模式，全部地址为文档网段真实值。事件与容器日志时间为 UTC（14:38 对应 22:38）。源码引自 Kubernetes v1.34.10。
 
-现场实测：步骤 1–4 来自公开实验观察《不 Ready 的 Pod，直连还能回包吗》（k8s-readiness），事实日期为 2026-12-15。端点就绪数 2→1→0→2、restartCount 全程 0、零就绪时直连成功为实测值。真实 Namespace、地址与 UID 已省略，Pod IP 使用占位符。
+- [Pod Lifecycle: Types of probe](<https://v1-34.docs.kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#types-of-probe>)：三种探针、readinessGates 与 Pod 终止流程的官方说明
+- [Configure Liveness, Readiness and Startup Probes](<https://v1-34.docs.kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/#configure-probes>)：探针默认周期、超时与阈值参数及注意事项
+- [Kubernetes v1.34.10 prober/worker.go (threshold)](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/prober/worker.go#L329-L342>)：连续成功或失败次数达到阈值才更新探针状态的源码
+- [Kubernetes v1.34.10 prober/worker.go (termination)](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/prober/worker.go#L279-L292>)：Pod 进入删除阶段后停止存活与启动探针的源码
 
-步骤 5 为教学构造的退出与重启样例，没有配置 liveness，退避间隔不是本次实测。传统默认参数与可配置特性的版本、开关约定依据官方 Pod 生命周期和特性门控表，区别见深读。实验使用 API 直接创建的独立 Pod，未创建 Deployment。
-
-内容修订：1。
-
-事实日期：2026-12-15
-
-适用环境：Kubernetes v1.34.10；containerd 1.7.29；Linux 5.14；cgroup v2；BusyBox 1.36.1；单节点可丢弃测试集群
-
-- [Kubernetes 文档：配置 liveness、readiness 与 startup 探针](<https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/>)
-- [Kubernetes 文档：Pod 生命周期（重启策略与退避）](<https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>)
-- [Kubernetes API 参考：Pod v1（Probe 字段默认值）](<https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/pod-v1/>)
-- [Kubernetes 文档：EndpointSlice](<https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/>)
-
-</details>
-
-## 关联课程与演练
+## 相关的值班
 
 - [发布 3.8.0 后，订单服务一直在重启](probe-loop.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
-- [请求一直成功，发布却卡住了](rollout.md)
-- [内存没到上限，图片 worker 却隔一阵就重启](oom-restart.md)
+- [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
-上一篇：[API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md) · 下一篇：[Pod 都好好的，经 Service 就是连不上](service-path.md)
+上一篇：[不封包的方案：直接路由与 BGP](cni-routing.md) · 下一篇：[Service：给一群会变的 Pod 一个不变的地址](service-path.md)
 
 ---
 

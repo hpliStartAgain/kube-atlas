@@ -5,7 +5,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from ui_night_chart import ROOT,server,CHROME,item,archive_fixture
 
-SNAP="""async()=>{const {ctx}=await import('./app.js?v=4');const {simulationFor}=await import('./state.js?v=4');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]),s=ctx.replay(a),{engine,scenario}=simulationFor(id);return {health:engine.health(s.world,scenario),map:engine.mapState(s.world,scenario),complete:s.complete,history:s.history,events:a.events,observations:s.observations,world:JSON.stringify(s.world)}}"""
+SNAP="""async()=>{const {ctx}=await import('./app.js?v=5');const {simulationFor}=await import('./state.js?v=5');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]),s=ctx.replay(a),{engine,scenario}=simulationFor(id);return {health:engine.health(s.world,scenario),map:engine.mapState(s.world,scenario),complete:s.complete,history:s.history,events:a.events,observations:s.observations,world:JSON.stringify(s.world)}}"""
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('--artifacts',type=Path,required=True);ap.add_argument('--ids');args=ap.parse_args();out=args.artifacts;out.mkdir(parents=True,exist_ok=True);paths=json.loads((ROOT/'tests/case_paths.json').read_text());rows=[]
  if args.ids:paths={k:v for k,v in paths.items()if k in args.ids.split(',')}

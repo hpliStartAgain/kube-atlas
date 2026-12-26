@@ -79,9 +79,9 @@ hostOwnedMounts=0
 
 ## 关联阅读
 
-- [自己是 PID 1，ps 却列出了一屏宿主进程](pid-proc.md)
-- [容器和宿主的 user 句柄一样，算没隔离吗？](ns-handles.md)
-- [挂载表分开了，新挂载还会传过去吗？](mount-propagation.md)
+- [PID Namespace：让一个进程以为自己是 1 号](pid-proc.md)
+- [Namespace：同一个问题，内核为什么给出不同的答案](ns-handles.md)
+- [Mount Namespace：挂载表复制了一份，为什么还会漏到外面](mount-propagation.md)
 
 ---
 

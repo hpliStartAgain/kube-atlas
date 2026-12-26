@@ -1,0 +1,73 @@
+{
+  "contrast": true,
+  "id": "pids-limit",
+  "nodes": [
+    "现有任务",
+    "新线程或进程",
+    "祖先限额",
+    "创建拒绝",
+    "组外采样"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "当前 UID 的任务数和 RLIMIT_NPROC 软上限",
+      "完整祖先链的限额、任务数和拒绝事件增量",
+      "系统总任务数和 threads-max、pid_max"
+    ]
+  },
+  "revision": 1,
+  "scene": "pid",
+  "steps": [
+    {
+      "command": "cat /proc/self/cgroup\n# 已确认归属的 v1 或 v2 pids 组\ncat \"$CG/pids.current\" \"$CG/pids.max\"",
+      "focus": 0,
+      "output": "历史 v1 独立组：pids.max=5\n首批 v2 实验父树保护：pids.max=64\n本课线程计数补测父树保护：pids.max=16\n三个窗口分别记录，不互换路径或计数",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "procs=4，Threads=4，pids.current=4",
+          "procs=1，Threads=4，pids.current=1",
+          "procs=1，Threads=4，pids.current=4"
+        ]
+      },
+      "title": "组里已经有多少任务"
+    },
+    {
+      "command": "# 原笔记只运行有限 7 次、sleep 2 秒；此处回放输出\n# 不在现用组制造任务耗尽",
+      "focus": 3,
+      "output": "spawn #1 rc=0\nspawn #2 rc=0\nspawn #3 rc=0\nspawn #4 rc=0\n_: fork: retry: Resource temporarily unavailable\n_: fork: retry: No child processes\n稍后 #5 至 #7 成功，最终采样 pids.current=3",
+      "title": "旧实验里，创建报错了又成功"
+    },
+    {
+      "command": "# 组外观察者调用 members(group)\n(group / \"pids.current\").read_text()\n(group / \"cgroup.procs\").read_text()\n(group / \"cgroup.threads\").read_text()",
+      "focus": 4,
+      "output": "阶段=单进程基线\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1",
+      "title": "观察器放在组外"
+    },
+    {
+      "command": "# 受测进程只创建 3 个等待事件的线程\nfor event in ready:\n    task = threading.Thread(target=idle, args=(event,))\n    task.start()\n# 全部就绪后，组外再次读取三个控制文件",
+      "focus": 1,
+      "output": "阶段=3 个附加线程均已就绪\npids.current=4\ncgroup.procs 行数=1\ncgroup.threads 行数=4\n进程集合与基线相同=true",
+      "title": "三个附加线程都就绪以后"
+    },
+    {
+      "command": "stop.set()\nfor task in tasks:\n    task.join(timeout=2)\n# 组外等待最多 1 秒并读回",
+      "focus": 1,
+      "output": "阶段=附加线程 join 完成\npids.current=1\ncgroup.procs 行数=1\ncgroup.threads 行数=1\n进程集合与基线相同=true",
+      "title": "附加线程退了，主进程还在"
+    },
+    {
+      "command": "# 向受测进程发送固定 exit 握手，wait 后从组外读回\nself.proc.wait(timeout=3)\nmembers(group)",
+      "focus": 4,
+      "output": "阶段=进程退出\nworkerExitCode=0\npids.current=0\ncgroup.procs 行数=0\ncgroup.threads 行数=0\npids.events max 增量=0",
+      "title": "wait 主进程，成员归零"
+    },
+    {
+      "command": "grep '^Max processes' /proc/self/limits\ncat /proc/sys/kernel/threads-max\ncat /proc/sys/kernel/pid_max",
+      "focus": 2,
+      "output": "教学检查维度：RLIMIT_NPROC、系统任务限制、PID 分配范围、pids 层级\n每项都有自己的范围和计数",
+      "title": "EAGAIN 还可能是谁给的"
+    }
+  ]
+}

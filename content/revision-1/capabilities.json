@@ -1,0 +1,61 @@
+{
+  "contrast": true,
+  "id": "capabilities",
+  "nodes": [
+    "UID 映射",
+    "能力集合",
+    "exec 边界",
+    "syscall 过滤",
+    "资源与挂载"
+  ],
+  "quiz": {
+    "answer": 1,
+    "choices": [
+      "API 返回的 securityContext 配置",
+      "目标线程的 CapEff 和相关凭据",
+      "应用绑定低端口是成功还是失败"
+    ]
+  },
+  "revision": 1,
+  "scene": "flow",
+  "steps": [
+    {
+      "command": "grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Seccomp):' /proc/self/status\ncat /proc/self/uid_map",
+      "focus": 0,
+      "output": "教学样例：Uid: 1000 1000 1000 1000\nCapEff: 0000000000000000\nNoNewPrivs: 0\nSeccomp: 0\n实际值以本终端读取为准",
+      "title": "先把身份、能力和过滤状态一起读出来"
+    },
+    {
+      "command": "# 只解码原笔记位图；不启动全量权限容器\ncapsh --decode=00000000a80425fb\ncapsh --decode=0000003fffffffff",
+      "focus": 1,
+      "output": "历史普通容器：00000000a80425fb（14 位）\n历史两组更宽权限样本：0000003fffffffff（38 位）",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "这个线程已经启用了系统调用过滤",
+          "这个线程看到的挂载都已设为只读",
+          "这个线程当前的有效能力集是空的"
+        ]
+      },
+      "title": "旧容器留下的能力位图，解出来是什么"
+    },
+    {
+      "command": "python3 - <<'PY'\nimport json\nfrom pathlib import Path\nx=json.loads(Path(\"labs/linux/measurements.json\").read_text())[\"topics\"][\"runc\"][\"observations\"]\nprint(x[\"initOutput\"][0]); print(\"rootReadonly\",x[\"rootReadonly\"])\nPY",
+      "focus": 3,
+      "output": "UID/GID=65534\nCapEff=0000000000000000\nNoNewPrivs=1\nSeccomp=0\nrootReadonly=true\n未使用 User Namespace",
+      "title": "一个可信小程序，三个字段各是各的"
+    },
+    {
+      "command": "python3 - <<'PY'\nimport ctypes\nfrom pathlib import Path\ndef fields():\n return {k:v.strip() for k,v in (line.split(\":\",1) for line in Path(\"/proc/self/status\").read_text().splitlines()) if k in (\"NoNewPrivs\",\"Seccomp\",\"CapEff\")}\nprint(\"before\",fields())\nlibc=ctypes.CDLL(None,use_errno=True)\nlibc.prctl.argtypes=[ctypes.c_int]+[ctypes.c_ulong]*4\nif libc.prctl(38,1,0,0,0)!=0: raise OSError(ctypes.get_errno(),\"PR_SET_NO_NEW_PRIVS failed\")\nprint(\"after\",fields())\nPY",
+      "focus": 2,
+      "output": "教学预期：NoNewPrivs 由原值变为 1\nSeccomp 保持原值\n外层 shell 不受影响",
+      "title": "在一个短命的 Python 进程里打开 no_new_privs"
+    },
+    {
+      "command": "python3 - <<'PY'\nimport json\npolicy={\"runAsNonRoot\":True,\"capabilities\":{\"drop\":[\"ALL\"]},\"allowPrivilegeEscalation\":False,\"seccompProfile\":{\"type\":\"RuntimeDefault\"},\"readOnlyRootFilesystem\":True}\nprint(json.dumps(policy,indent=2))\nPY",
+      "focus": 4,
+      "output": "教学验收维度：身份、能力、NoNewPrivs、Seccomp、挂载可写范围分别读回\nRuntimeDefault 的具体策略由运行时及版本决定",
+      "title": "配置里每一条，都去进程身上找对应的读数"
+    }
+  ]
+}

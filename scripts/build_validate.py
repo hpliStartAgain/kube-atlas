@@ -6,14 +6,15 @@ import re
 from urllib.parse import parse_qsl, urlsplit
 
 
-SYLLABUS = {
+# The 40 lessons published as revision 1. Saved attempts still replay against them.
+EARLIER_LESSONS = {
     "kernel": "ns-handles pid-proc signals mount-propagation cpu-quota memory-oom page-cache pids-limit overlay-copy root-switch capabilities".split(),
     "runtime": "oci-bundle runc-life shim-task image-snapshot cri-sandbox veth-pair bridge-fdb route-nat cni-ipam vxlan-mtu volume-mount".split(),
     "cluster": "pod-journey api-admission etcd-watch controllers scheduler kubelet-sync probes service-path dns-path ingress-tls network-policy pvc-csi rollout node-pressure observe-slo hpa-pdb cluster-ops management-plane".split(),
-    "incidents": "api-storm missing-rule dns-delay cpu-latency priority-chain service-selector pending-fit probe-loop oom-restart pull-fail cni-fail pvc-pending disk-pressure rollout-stuck policy-deny mount-fail cri-timeout".split(),
 }
-GROUPS = tuple(SYLLABUS)
-IDS = {item for items in SYLLABUS.values() for item in items}
+EARLIER_IDS = {item for items in EARLIER_LESSONS.values() for item in items}
+INCIDENTS = "api-storm missing-rule dns-delay cpu-latency priority-chain service-selector pending-fit probe-loop oom-restart pull-fail cni-fail pvc-pending disk-pressure rollout-stuck policy-deny mount-fail cri-timeout".split()
+IDS = EARLIER_IDS | set(INCIDENTS)
 SCENES = set("pid cpu memory overlay network oci runtime control schedule service storage dns flow".split())
 NETWORK_IDS = set("veth-pair bridge-fdb route-nat vxlan-mtu service-path dns-path network-policy".split())
 SPECIALIZED_IDS = set((
@@ -25,7 +26,7 @@ KINDS = {"笔记实测", "现场实测", "公开复盘", "教学推演"}
 ID_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*\Z")
 PRIVATE = re.compile(r"/Users/|[A-Za-z]:[\\/]Users[\\/]|/home/[A-Za-z0-9_.-]+")
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
-SAFE_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "127.0.0.0/8")]
+SAFE_NETWORKS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "127.0.0.0/8", "169.254.1.1/32", "169.254.20.10/32")]  # 169.254 两个地址是 Calico 假网关与 NodeLocal DNSCache 的公开默认值，不指向任何真实机器
 UNSAFE_HTML = re.compile(r"<\s*/?\s*(?:script|iframe|object|embed|style|img|svg|video|audio)\b|(?:javascript|vbscript)\s*:|data:\s*(?:text/html|image/svg|application/)", re.I)
 SECRET = re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b")
 # Match ECMAScript trim()/\s rather than Python's different Unicode whitespace set.
@@ -130,6 +131,26 @@ def question(value, where):
     integer(value["answer"], where + ".answer", 0, len(value["choices"]) - 1)
 
 
+def public_url(url, where):
+    text(url, where, 2048)
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        fail(where, "malformed URL")
+    reserved = (".local", ".internal", ".localhost", ".corp", ".example", ".invalid", ".test")
+    if parts.scheme != "https" or not host or "." not in host or host in ("example.com", "example.org", "example.net") or host.endswith(reserved) or parts.username or parts.password or port not in (None, 443) or re.search(r'[\s<>"{}\\]', url):
+        fail(where, "expected public HTTPS URL without credentials")
+    if any(k.lower() in {"token", "access_token", "api_key", "apikey", "password", "signature"} for k, _ in parse_qsl(parts.query)):
+        fail(where, "credential query parameter is not a source link")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return url
+    fail(where, "source URL must name a public documentation host")
+
+
 def source(value, where):
     obj(value, where, ("kind", "note", "links"), ("factDate", "testedEnvironment"))
     if not isinstance(value["kind"], str) or value["kind"] not in KINDS:
@@ -140,24 +161,7 @@ def source(value, where):
         w = f"{where}.links[{n}]"
         obj(link, w, ("title", "url"))
         text(link["title"], w + ".title", 300)
-        url = text(link["url"], w + ".url", 2048)
-        try:
-            parts = urlsplit(url)
-            host = parts.hostname
-            port = parts.port
-        except ValueError:
-            fail(w + ".url", "malformed URL")
-        reserved = (".local", ".internal", ".localhost", ".corp", ".example", ".invalid", ".test")
-        if parts.scheme != "https" or not host or "." not in host or host in ("example.com", "example.org", "example.net") or host.endswith(reserved) or parts.username or parts.password or port not in (None, 443) or re.search(r'[\s<>"{}\\]', url):
-            fail(w + ".url", "expected public HTTPS URL without credentials")
-        if any(k.lower() in {"token", "access_token", "api_key", "apikey", "password", "signature"} for k, _ in parse_qsl(parts.query)):
-            fail(w + ".url", "credential query parameter is not a source link")
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            pass
-        else:
-            fail(w + ".url", "source URL must name a public documentation host")
+        url = public_url(link["url"], w + ".url")
         urls.append(url)
     if len(urls) != len(set(urls)):
         fail(where + ".links", "duplicate source URL")
@@ -377,6 +381,40 @@ def validate_item(item, group, where):
             fail(where, "service-selector requires five canonical probes, pods/svc/slice evidence and slice/request verification")
 
 
+def validate_replay(item, where):
+    """A rewritten lesson keeps only what saved revision 1 attempts need."""
+    obj(item, where, ("id", "revision", "nodes", "scene", "steps", "quiz"), ("topology", "contrast"))
+    identifier(item["id"], where + ".id")
+    if item["revision"] != 1 or type(item["revision"]) is not int:
+        fail(where + ".revision", "revision 1 lessons are frozen")
+    strings(item["nodes"], where + ".nodes", 3, 6, 120)
+    if item["scene"] not in SCENES:
+        fail(where + ".scene", "unknown scene")
+    if "topology" in item:
+        topology(item["topology"], where + ".topology", len(item["nodes"]))
+    if item.get("contrast", True) is not True:
+        fail(where + ".contrast", "expected true")
+    if item["id"] in NETWORK_IDS and "topology" not in item:
+        fail(where + ".topology", "network topic requires topology")
+    if (item["id"] in SPECIALIZED_IDS) == ("contrast" in item):
+        fail(where + ".contrast", "keep the comparison marker exactly where revision 1 had one")
+    asked = []
+    for n, step in enumerate(array(item["steps"], where + ".steps", 3, 64)):
+        w = f"{where}.steps[{n}]"
+        obj(step, w, ("title", "command", "output", "focus"), ("predict",))
+        for k in ("title", "command", "output"):
+            text(step[k], w + "." + k)
+        integer(step["focus"], w + ".focus", 0, len(item["nodes"]) - 1)
+        if "predict" in step:
+            asked.append((step["predict"], w + ".predict"))
+    if not asked:
+        fail(where + ".steps", "at least one prediction required")
+    for value, w in [*asked, (item["quiz"], where + ".quiz")]:
+        obj(value, w, ("choices", "answer"))
+        strings(value["choices"], w + ".choices", 2, 8, 1024)
+        integer(value["answer"], w + ".answer", 0, len(value["choices"]) - 1)
+
+
 def load_json(data, where):
     if len(data) > 1024 * 1024:
         fail(where, "JSON file exceeds 1 MiB")
@@ -395,49 +433,53 @@ def load_json(data, where):
 
 
 def catalog(inputs):
-    groups, errors, seen = {g: [] for g in GROUPS}, [], {}
+    """Validate the cases and the revision 1 lessons kept for saved attempts."""
+    incidents, earlier, errors = {}, {}, []
     for path, data in sorted(inputs.items()):
-        if not path.startswith("content/"):
+        if not path.startswith("content/") or path.startswith("content/course/"):
             continue
         parts = path.split("/")
         try:
-            if len(parts) != 3 or parts[1] not in GROUPS or not path.endswith(".json"):
-                fail(path, "expected content/<group>/<id>.json")
-            group = parts[1]
+            if len(parts) != 3 or parts[1] not in ("incidents", "revision-1") or not path.endswith(".json"):
+                fail(path, "expected content/course/<id>.md, content/incidents/<id>.json or content/revision-1/<id>.json")
             item = load_json(data, path)
-            validate_item(item, group, path)
+            if parts[1] == "incidents":
+                validate_item(item, "incidents", path)
+            elif "group" in item:
+                group = next((g for g, ids in EARLIER_LESSONS.items() if item.get("id") in ids), None)
+                if group is None:
+                    fail(path + ".id", "not a revision 1 lesson")
+                validate_item(item, group, path)
+                if item["revision"] != 1:
+                    fail(path + ".revision", "revision 1 lessons are frozen; write content/course/<id>.md instead")
+            else:
+                validate_replay(item, path)
             if parts[2] != item["id"] + ".json":
                 fail(path + ".id", "ID does not match filename")
-            if item["id"] in seen:
-                fail(path + ".id", "duplicate ID also in " + seen[item["id"]])
-            seen[item["id"]] = path
-            groups[group].append(item)
+            (incidents if parts[1] == "incidents" else earlier)[item["id"]] = item
         except Invalid as exc:
             errors.append(str(exc))
-    for group, items in groups.items():
-        expected = SYLLABUS[group]
-        missing = set(expected) - {item["id"] for item in items}
+    for directory, expected, found in (("incidents", INCIDENTS, incidents), ("revision-1", sorted(EARLIER_IDS), earlier)):
+        missing = [x for x in expected if x not in found]
         if missing:
-            errors.append(f"content/{group}: missing required IDs: " + ", ".join(x for x in expected if x in missing))
-        orders = {}
-        for item in items:
-            p = seen[item["id"]]
-            if item["order"] in orders:
-                errors.append(f"{p}.order: duplicate order {item['order']} also in {orders[item['order']]}")
-            orders[item["order"]] = p
-            if item["id"] in expected and item["order"] != expected.index(item["id"]) + 1:
-                errors.append(f"{p}.order: expected syllabus position {expected.index(item['id']) + 1}")
-            for related in item["related"]:
-                if related not in seen:
-                    errors.append(f"{p}.related: missing target {related}")
-        if items and set(orders) != set(range(1, len(items) + 1)):
-            errors.append(f"content/{group}: order must be contiguous 1..{len(items)}")
-        items.sort(key=lambda x: x["order"])
-    if sum(item["source"]["kind"] == "公开复盘" for item in groups["incidents"]) < 3:
+            errors.append(f"content/{directory}: missing required IDs: " + ", ".join(missing))
+        unknown = sorted(set(found) - set(expected))
+        if unknown:
+            errors.append(f"content/{directory}: unknown IDs: " + ", ".join(unknown))
+    for item in incidents.values():
+        position = INCIDENTS.index(item["id"]) + 1 if item["id"] in INCIDENTS else item["order"]
+        if item["order"] != position:
+            errors.append(f"content/incidents/{item['id']}.json.order: expected position {position}")
+    for directory, items in (("incidents", incidents), ("revision-1", earlier)):
+        for item in items.values():
+            for related in item.get("related", ()):
+                if related not in incidents and related not in EARLIER_IDS:
+                    errors.append(f"content/{directory}/{item['id']}.json.related: missing target {related}")
+    if sum(item["source"]["kind"] == "公开复盘" for item in incidents.values()) < 3:
         errors.append("content/incidents: at least three public postmortem adaptations required")
     if errors:
         raise Invalid("\n".join(errors))
-    return groups
+    return sorted(incidents.values(), key=lambda x: x["order"]), earlier
 
 
 def observations(inputs, valid_ids):

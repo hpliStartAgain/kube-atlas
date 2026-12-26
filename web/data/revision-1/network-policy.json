@@ -1,0 +1,138 @@
+{
+  "contrast": true,
+  "id": "network-policy",
+  "nodes": [
+    "客户端 Pod",
+    "客户端节点 CNI",
+    "API Server",
+    "后端 Pod",
+    "后端节点 CNI",
+    "CoreDNS"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "重启 CoreDNS，刷新解析缓存和连接",
+      "修改后端 Service 的 targetPort",
+      "删除所有 NetworkPolicy 再试",
+      "核对 selector、实际标签与 CNI 执行情况"
+    ]
+  },
+  "revision": 1,
+  "scene": "network",
+  "steps": [
+    {
+      "command": "kubectl create namespace atlas-policy\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/\nkubectl -n atlas-policy exec client -- nslookup web",
+      "focus": 0,
+      "output": "atlas-web\nweb.atlas-policy.svc.cluster.local 解析到 ClusterIP\n（教学推演样例；需先按 lab 创建 web 与 client）",
+      "title": "没有隔离策略时，先记两次请求"
+    },
+    {
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-deny-egress\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress: []\nEOF\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/ ; echo rc=$?\nkubectl -n atlas-policy exec client -- nslookup web",
+      "focus": 1,
+      "output": "wget rc 非 0（超时）\nnslookup 超时或失败\n（教学推演样例）",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "同样被拒绝，DNS 也是出站连接",
+          "不受影响，系统 DNS 会自动放行",
+          "只拒绝 TCP，UDP DNS 仍可用",
+          "只拒绝跨命名空间的查询"
+        ]
+      },
+      "title": "给 client 套一条空 egress 规则"
+    },
+    {
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-dns\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - namespaceSelector:\n        matchLabels: {kubernetes.io/metadata.name: kube-system}\n      podSelector:\n        matchLabels: {k8s-app: kube-dns}\n    ports:\n    - {protocol: UDP, port: 53}\n    - {protocol: TCP, port: 53}\nEOF\nkubectl -n atlas-policy exec client -- nslookup web\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/ ; echo rc=$?",
+      "focus": 5,
+      "output": "nslookup 成功解析\nwget 仍超时\n（教学推演样例）",
+      "title": "加一条 DNS 允许规则"
+    },
+    {
+      "command": "kubectl -n atlas-policy apply -f - <<'EOF'\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: client-allow-web\nspec:\n  podSelector:\n    matchLabels: {app: client}\n  policyTypes: [Egress]\n  egress:\n  - to:\n    - podSelector:\n        matchLabels: {app: web}\n    ports: [{protocol: TCP, port: 8080}]\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: web-allow-client\nspec:\n  podSelector:\n    matchLabels: {app: web}\n  policyTypes: [Ingress]\n  ingress:\n  - from:\n    - podSelector:\n        matchLabels: {app: client}\n    ports: [{protocol: TCP, port: 8080}]\nEOF\nkubectl -n atlas-policy exec client -- wget -T 2 -q -O - http://web/",
+      "focus": 3,
+      "output": "atlas-web\n（教学推演样例）",
+      "title": "把业务连接两头的规则都补上"
+    },
+    {
+      "command": "kubectl -n kube-system get pods\nkubectl -n atlas-policy get networkpolicy",
+      "focus": 4,
+      "output": "（教学推演样例：Calico/Cilium 等支持策略的 CNI 组件可见；策略对象存在）",
+      "title": "声明在节点上真的执行了吗"
+    }
+  ],
+  "topology": {
+    "edges": [
+      {
+        "from": 2,
+        "kind": "control",
+        "label": "WATCH NetworkPolicy（客户端节点）",
+        "to": 1
+      },
+      {
+        "from": 2,
+        "kind": "control",
+        "label": "WATCH NetworkPolicy（后端节点）",
+        "to": 4
+      },
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "出站请求",
+        "to": 1
+      },
+      {
+        "from": 1,
+        "kind": "forward",
+        "label": "跨节点转发",
+        "to": 4
+      },
+      {
+        "from": 4,
+        "kind": "forward",
+        "label": "入站允许判定",
+        "to": 3
+      },
+      {
+        "from": 0,
+        "kind": "forward",
+        "label": "DNS 查询（需 egress 放行）",
+        "to": 5
+      },
+      {
+        "from": 3,
+        "kind": "return",
+        "label": "应答（策略隐含放行）",
+        "to": 0
+      }
+    ],
+    "zones": [
+      {
+        "label": "客户端节点",
+        "nodes": [
+          0,
+          1
+        ]
+      },
+      {
+        "label": "控制面",
+        "nodes": [
+          2
+        ]
+      },
+      {
+        "label": "后端节点",
+        "nodes": [
+          3,
+          4
+        ]
+      },
+      {
+        "label": "集群 DNS",
+        "nodes": [
+          5
+        ]
+      }
+    ]
+  }
+}

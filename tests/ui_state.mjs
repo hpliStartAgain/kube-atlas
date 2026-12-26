@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Run: node tests/ui_state.mjs /absolute/path/to/built/web
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { catalogs } from './helpers/lessons.mjs';
 
 const root = path.resolve(process.argv[2] ?? 'web');
 const {
@@ -15,11 +15,11 @@ const {
   validateArchive,
   mergeArchives,
   LIMITS,
+  itemFor,
 } = await import(pathToFileURL(path.join(root, 'state.js')));
 const { validateModelValues } = await import(pathToFileURL(path.join(root, 'models.js')));
-const catalog = new Map();
-for (const entry of JSON.parse(await readFile(path.join(root, 'data', 'index.json'), 'utf8')))
-  catalog.set(entry.id, JSON.parse(await readFile(path.join(root, 'data', 'items', `${entry.id}.json`), 'utf8')));
+// Rules for revision 1 lessons; articles are checked further down.
+const { current, first: catalog } = catalogs(pathToFileURL(root + path.sep));
 const incident = catalog.get('service-selector'),
   lesson = catalog.get('pid-proc');
 assert(incident && lesson, 'Built content must include service-selector and pid-proc.');
@@ -88,8 +88,11 @@ check('quantitative comparisons respect the fixed assumptions and both input axe
     'oom-restart': (count, task) => [512, 80 + number(count) * number(task)],
     'probe-loop': (startup, probe) => [number(startup), probe === '无启动探针' ? 20 : 120],
   };
-  assert.equal(Array.from(catalog.values()).filter((item) => item.contrast?.plot).length, 6);
-  for (const [id, calc] of Object.entries(formulas)) {
+  // Rewritten lessons keep only the fact that a comparison existed.
+  const plotted = Object.keys(formulas).filter((id) => catalog.get(id).contrast !== true);
+  assert.deepEqual(Array.from(catalog.values()).filter((item) => item.contrast?.plot).map((x) => x.id).sort(), plotted.sort());
+  for (const id of plotted) {
+    const calc = formulas[id];
     const { axes, plot } = catalog.get(id).contrast;
     for (let j = 0; j < 4; j++) {
       const inputs = [axes[0].choices[Math.floor(j / 2)], axes[1].choices[j % 2]];
@@ -280,5 +283,79 @@ check('merge accepts exact duplicates and rejects divergent attempts', () => {
   const divergent = structuredClone(doc);
   divergent.attempts[0].notes = 'other';
   assert.throws(() => mergeArchives(doc, divergent, catalog, validateModelValues));
+});
+const article = current.get('pid-proc'),
+  before = current.earlier.get('pid-proc');
+const added = (a, type, data = {}) => add(a, article, type, data);
+check('an article is finished by reaching every section and answering the closing question', () => {
+  assert.equal(article.revision, 2);
+  let read = newAttempt(article);
+  for (let index = article.sections.length - 1; index >= 0; index--) read = added(read, 'execute', { index });
+  assert.equal(state(read, article).complete, false);
+  read = added(read, 'predict', { index: 0, choice: article.predictions[0].answer });
+  read = added(read, 'quiz', { choice: (article.quiz.answer + 1) % article.quiz.choices.length });
+  assert.equal(state(read, article).complete, false);
+  read = added(read, 'quiz', { choice: article.quiz.answer });
+  assert.equal(state(read, article).complete, true);
+  assert.deepEqual(state(read, article).observations, []);
+  for (const [type, data] of [
+    ['execute', { index: article.sections.length }],
+    ['execute', { index: -1 }],
+    ['predict', { index: article.predictions.length, choice: 0 }],
+    ['predict', { index: 0, choice: article.predictions[0].choices.length }],
+    ['quiz', { choice: article.quiz.choices.length }],
+    ['step', { index: 0 }],
+    ['section', { value: 'lab' }],
+    ['model', { values: {}, text: '旧模型' }],
+    ['inspect', { values: {} }],
+    ['compare', { cell: 0, base: 1 }],
+    ['restore', {}],
+  ])
+    assert.throws(() => added(read, type, data), undefined, type);
+});
+check('revision 1 attempts of a rewritten lesson stay valid beside new ones', () => {
+  const old = (events) => events.reduce((a, [type, data]) => add(a, before, type, data), newAttempt(before));
+  const steps = before.steps.map((_, index) => ['execute', { index }]);
+  const halfway = old(steps.slice(0, 2)),
+    finished = old([...steps, ['quiz', { choice: before.quiz.answer }]]),
+    noted = old([['predict', { index: before.steps.findIndex((s) => s.predict), choice: 0 }], ['model', { values: {}, text: '旧对照' }]]);
+  noted.notes = '旧版笔记';
+  let fresh = newAttempt(article);
+  fresh = added(fresh, 'execute', { index: 0 });
+  const saved = { ...emptyArchive(), attempts: [halfway, finished, noted], active: { 'pid-proc': noted.id }, lastRoute: '#/learn/pid-proc' };
+  const opened = validateArchive(JSON.stringify(saved), current, validateModelValues);
+  assert.deepEqual(opened, saved);
+  assert.deepEqual(opened.attempts.map((a) => replay(a, itemFor(current, a), validateModelValues).complete), [false, true, false]);
+  assert.equal(replay(opened.attempts[1], itemFor(current, opened.attempts[1])).observations.length, before.steps.length);
+  const merged = mergeArchives({ ...emptyArchive(), attempts: [fresh], active: { 'pid-proc': fresh.id } }, saved, current, validateModelValues);
+  assert.deepEqual(merged.attempts.map((a) => a.revision), [2, 1, 1, 1]);
+  assert.equal(merged.attempts[3].notes, '旧版笔记');
+  for (const revision of [0, 3, '1'])
+    assert.throws(() => validateArchive(JSON.stringify({ ...saved, attempts: [{ ...halfway, revision }], active: {} }), current, validateModelValues));
+  // The two revisions number their events differently, so neither may pass for the other.
+  assert.throws(() => replay({ ...halfway, revision: 2 }, itemFor(current, halfway), validateModelValues));
+});
+check('every published revision 1 lesson replays from what the site keeps', () => {
+  for (const [id, item] of catalog) {
+    if (item.group === 'incidents') continue;
+    let a = newAttempt(item);
+    for (const [index, step] of item.steps.entries()) {
+      if (step.predict) a = add(a, item, 'predict', { index, choice: step.predict.answer });
+      a = add(a, item, 'execute', { index });
+    }
+    a = add(a, item, 'quiz', { choice: item.quiz.answer });
+    const saved = { ...emptyArchive(), attempts: [a] };
+    const [back] = validateArchive(JSON.stringify(saved), current, validateModelValues).attempts;
+    const s = replay(back, itemFor(current, back), validateModelValues);
+    assert.equal(s.complete, true, id);
+    assert(s.observations.every((o) => o.command && o.output && o.label), id);
+  }
+});
+check('a section bookmark belongs to lessons only', () => {
+  const route = (raw) => canonicalRoute(raw, current, []);
+  assert.equal(route('#/learn/pid-proc/3'), '#/learn/pid-proc/3');
+  assert.equal(route('#/learn/pid-proc/3/'), '#/learn/pid-proc/3');
+  assert.equal(route('#/case/service-selector/3'), null);
+  assert.equal(route('#/learn/pid-proc/333'), null);
 });
 console.log(`${count} state checks passed; data=${catalog.size} objects; no host commands executed.`);

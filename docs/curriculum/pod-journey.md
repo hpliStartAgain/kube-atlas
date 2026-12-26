@@ -1,345 +1,264 @@
+# 一次 apply 的全程
+
 <a id="pod-创建之旅"></a>
-
-# apply 成功后，Pod 还在等谁？
-
-提交一个两副本的 Deployment，顺着副本数、ownerReferences、绑定和容器状态往下查，看一次 apply 是怎么从 API 对象一路变成节点上的进程的。每一段都有自己负责的组件和字段。
-
-## 本课问题
-
-终端已经显示 created，两个 Pod 却还没 Ready。这时该看哪个对象，接下来轮到谁干活？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pod-journey) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1提交-deployment-并立即读回"></a>
-
-## 步骤 1：提交以后，先看副本和 Pod 状态
-
-把 apply 的返回和紧跟着的查询放在一起看，分清 API 收下了变更、控制器建出了对象、容器跑起来了，这是三件事。
-
-### 操作
-
-```bash
-kubectl create namespace atlas-journey
-kubectl -n atlas-journey apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","printf '%s\n' atlas-web > /work/index.html; exec httpd -f -p 8080 -h /work"]
-        ports: [{containerPort: 8080}]
-        volumeMounts: [{name: work, mountPath: /work}]
-      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
-EOF
-kubectl -n atlas-journey get deployment,replicaset,pods
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-deployment.apps/atlas-web created
-NAME                        READY   UP-TO-DATE   AVAILABLE   AGE
-deployment.apps/atlas-web   0/2     2            0           1s
-NAME                                   DESIRED   CURRENT   READY
-replicaset.apps/atlas-web-6f7d9c8b5f   2         2         0
-NAME                                       READY   STATUS              POD IP
-pod/atlas-web-6f7d9c8b5f-k2x9p             0/1     ContainerCreating   <none>
-pod/atlas-web-6f7d9c8b5f-t7m4q             0/1     Pending             <none>
-```
-
-先看 READY 的 0/2，再看下面已经冒出来的 ReplicaSet 和两个 Pod。样例里控制器已经动起来了，一个 Pod 在 ContainerCreating，另一个还是 Pending。马上去查，也可能赶上更早或更晚的阶段，别先入为主地认为控制器还没动。
-
-请求先从 kubectl 到 API Server，过了认证、授权、准入和校验，再提交到 etcd。接着 Deployment 控制器建 ReplicaSet，ReplicaSet 控制器建 Pod。每一层的调谐都是异步的，apply 返回的时候进度到哪儿没有保证。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-哈希、Pod 名和状态组合是教学推演，实际名字由控制器生成。
-
-</details>
-
 <a id="步骤-2核对归属关系与期望副本"></a>
-
-## 步骤 2：顺着 ownerReferences 找到负责补位的控制器
-
-先认清 Pod 属于哪个 ReplicaSet、ReplicaSet 属于哪个 Deployment，再判断删了或改了对象以后谁会接着处理。
-
-### 操作
-
-```bash
-kubectl -n atlas-journey get replicaset -o custom-columns='NAME:.metadata.name,DESIRED:.spec.replicas,OWNER:.metadata.ownerReferences[0].kind'
-kubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName'
-kubectl -n atlas-journey get deployment atlas-web -o jsonpath='{.metadata.generation} {.status.observedGeneration}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-NAME                    DESIRED   OWNER
-atlas-web-6f7d9c8b5f    2         Deployment
-NAME                          OWNER        NODE
-atlas-web-6f7d9c8b5f-k2x9p    ReplicaSet   node-1
-atlas-web-6f7d9c8b5f-t7m4q    ReplicaSet   node-1
-1 1
-```
-
-两张表的 OWNER 分别是 Deployment 和 ReplicaSet，归属是 Deployment 连到 ReplicaSet，再连到 Pod。控制器靠 ownerReferences 和 selector 判断一个对象归不归自己管。
-
-最后一行的 1 1 是 generation 和 observedGeneration。前一个记的是 spec 的代次，后一个记的是控制器已经看过并处理的代次。两个相等，说明最新的期望已经被看到了，不代表两个 Pod 都已经可用。受控的 Pod 被删了，ReplicaSet 会补足副本。ReplicaSet 被删了，Deployment 会把需要的下级对象重新建出来。
-
-</details>
-
 <a id="步骤-3跟踪调度绑定事件"></a>
-
-## 步骤 3：找到 Pod 被分到节点的那一步
-
-把 Scheduled 事件和 spec.nodeName 放在一起，看 Pod 有没有交给具体的节点。光看 Pending 回答不了这个问题。
-
-### 先预测
-
-apply 只返回了 deployment.apps/atlas-web created，别的对象都还没查。这时候能确定的是哪一项？
-
-1. 两个 Pod 都已绑定节点，kubelet 已开始调谐
-2. Deployment 对象已提交并持久化到 etcd
-3. 目标节点已拉取完容器镜像
-4. EndpointSlice 已列出这两个 Pod 的端点
-
-### 操作
-
-```bash
-kubectl -n atlas-journey get events --sort-by=.lastTimestamp
-kubectl -n atlas-journey get pod atlas-web-6f7d9c8b5f-t7m4q -o jsonpath='{.spec.nodeName} {.status.conditions[?(@.type=="PodScheduled")].status}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-LAST SEEN   TYPE     REASON              OBJECT
-...         Normal   ScalingReplicaSet   deployment/atlas-web
-...         Normal   SuccessfulCreate    replicaset/atlas-web-6f7d9c8b5f
-...         Normal   Scheduled           pod/atlas-web-6f7d9c8b5f-t7m4q
-...         Normal   Pulled/Created/Started  pod/atlas-web-6f7d9c8b5f-t7m4q
-
-node-1 True
-```
-
-最后一行的 node-1 True，说明 spec.nodeName 已经有值，PodScheduled 条件也是 True。事件里的 Scheduled 是调度器发的，Pulled、Created、Started 来自 kubelet，顺着这些来源就知道接着该查哪个组件。
-
-调度器 WATCH 还没绑定的 Pod，过滤、打分以后，发一个绑定请求，把节点名写回 API Server。然后由目标节点上的 kubelet 接手这个 Pod。
-
-答案：第 2 项。
-
-这次 apply 完成的是 API 写入，Deployment 对象过了认证、授权、准入和校验，已经提交到 etcd。调度绑定、拉镜像和算端点由不同的组件异步去做，光看 created 判断不了它们走到哪了。
-
-created 只是第一棒交了出去，整条链还远没走完。后面这些状态可以分别用 kubectl wait、describe 和 get endpointslices 去验。绑定或拉取迟迟不完成，再去查调度或镜像事件。端点还要有对应 Service 的选择等条件，本课的 Deployment 命令没有建 Service，等多久也不会凭空长出端点。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-事件顺序和读数都是教学推演样例。
-
-</details>
-
 <a id="步骤-4观察节点侧接管与状态回报"></a>
-
-## 步骤 4：读容器状态，看 kubelet 接手了没有
-
-有了节点名，只说明绑定已经发生。还得接着看容器的 State、Ready 和事件，才知道节点那边做到了哪一步。
-
-### 操作
-
-```bash
-kubectl -n atlas-journey describe pod atlas-web-6f7d9c8b5f-t7m4q
-kubectl -n atlas-journey get pods -o wide
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-Conditions: PodScheduled=True, Initialized=True, Ready=True, ContainersReady=True
-Containers: app, State Running, Ready True, Restart Count 0
-Events: Scheduled → Pulled → Created → Started
-NAME                          READY   STATUS    IP           NODE
-atlas-web-6f7d9c8b5f-k2x9p    1/1     Running   192.0.2.21  node-1
-atlas-web-6f7d9c8b5f-t7m4q    1/1     Running   192.0.2.22  node-1
-```
-
-两个 Pod 都是 1/1 Running，容器 State 是 Running，Restart Count 是 0。条件和事件补上了从绑定到启动的过程。样例没配就绪探针，Ready 只反映容器当前的就绪判定，证明不了业务请求能成功。探针怎么改变 Ready，见《一个 ready 文件，三处状态》（probes）。
-
-kubelet 看到 spec.nodeName 指向本节点的 Pod，就通过 SyncPod 比较期望和当前状态，经 CRI 建 sandbox 和容器，再把容器状态、Pod IP 和条件写回 API Server。绑定和状态回报都是往 API Server 写，只是写的人和写的字段不一样。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-这里的输出为教学推演。
-
-</details>
-
 <a id="步骤-5删除一个-pod看控制器补位"></a>
-
-## 步骤 5：删除前后，比一比 Pod UID
-
-删掉一个受控 Pod，看新对象的名字和 UID，就能分清是控制器补了一个新的，还是原来的容器重启了。动手前先看准要删的 Pod 名。
-
-### 操作
-
-```bash
-kubectl -n atlas-journey delete pod atlas-web-6f7d9c8b5f-k2x9p
-kubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,STATUS:.status.phase'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-pod "atlas-web-6f7d9c8b5f-k2x9p" deleted
-NAME                          UID                                   STATUS
-atlas-web-6f7d9c8b5f-t7m4q    3f6b8c1e-...（原 UID）                Running
-atlas-web-6f7d9c8b5f-w9z2r    8a2d4f7b-...（新 UID）                ContainerCreating
-```
-
-没删的那个 Pod 还是原来的 UID，新冒出来的 Pod 换了名字后缀，UID 也换了。ReplicaSet 发现活跃副本少于期望，就新建了一个对象，原来的 Pod 并没有复活。配套的调度实验也是通过删除重建来改条件的，每个阶段的 UID 也都不同。
-
-配套的现场实验用的是从 API 直接创建的独立 Pod，没有控制器负责补位。直接创建、又没被控制器认领的裸 Pod，删了就没了。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-本课用 Deployment 来讲归属和补位，输出为教学推演，可以用下面的实验复现。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="syncdeployment一个-key-触发的完整调谐"></a>
-
-### syncDeployment 读的是缓存，凭什么还能接着调谐？
-
-从 READY 的变化往实现里看，Deployment 控制器的入口是 syncDeployment（v1.34.0 pkg/controller/deployment/deployment\_controller.go 第 590 行）。informer 把对象变化转成 namespace/name 形式的 key，放进工作队列。syncDeployment 用 cache.SplitMetaNamespaceKey 拆开 key，从 informer 的本地缓存里取对象。对象已经不在了，就走删除清理的分支。
-
-接下来按策略处理。暂停（paused）时只同步状态，回滚（rollbackTo）时处理修订。RollingUpdate 比较新旧 ReplicaSet 的副本数，按 maxSurge/maxUnavailable 一步步缩放。Recreate 先把旧副本缩到零，再把新副本扩起来。
-
-为什么不每轮调谐都直接去 GET API Server？LIST/WATCH 已经在维护本地缓存了，反复 GET 只会给 API Server 加压。控制器读缓存、经 API Server 写，用 generation/observedGeneration 跟踪代次，再用 expectations 这类机制处理「下级对象的事件还没回到缓存」的情况。缓存可能稍微旧一点，一次读取不能当成所有对象在同一时刻的全貌。
-
-看更新进度时，spec.replicas、status.updatedReplicas 和 status.availableReplicas 分开读，它们分别是期望、已更新和可用的副本数。可用还要求 Pod 就绪，并满足相应的时间条件。配了就绪探针的话，探针结果会影响判定，具体见《发布进度和业务响应，分别看》（rollout）和《一个 ready 文件，三处状态》（probes）。
-
 <a id="从-api-对象到节点进程时序权限与静态-pod-例外"></a>
 
-### 从 API 到进程，每个组件各写了什么
+第五部分 从一台机器到一个集群
 
-一次提交会经过这些动作。kubectl 提交 Deployment，API Server 认证身份、授权动作、执行变更和校验准入，再提交到 etcd。Deployment 控制器建 ReplicaSet，ReplicaSet 控制器建 Pod。调度器选节点，通过绑定写入 spec.nodeName。目标节点的 kubelet 经 CRI 启动 sandbox 和容器，再回报状态。
+敲下回车不到一秒，终端就说 created，可 Pod 明明还没跑起来。从声明落盘到容器真正运行，中间经过了谁，停掉谁又会卡在哪里？
 
-每个组件用自己的身份和权限。控制器能建对应的下级对象，调度器能调 pods/binding，kubelet 能更新本节点 Pod 的状态。能不能直接指定 nodeName，要看对象创建权限和集群的准入策略，光凭「普通用户」「管理员」这种叫法判断不了。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/pod-journey) · 约 16 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-没绑定的 Pod 不会交给哪个节点的 kubelet，卡在这儿就先查调度。静态 Pod 不一样，它来自节点本地的 manifest 目录，由 kubelet 直接启动，再在 API Server 里建一个只读的 mirror Pod 投影。通过 API 删或改这个投影，去不掉节点上的静态 Pod。删了 mirror Pod，kubelet 还会把投影重建出来。
+这是第五部分的最后一课。前四课里，我们已经把集群、Pod、ReplicaSet、Deployment 和声明式对象逐一摸清了。现在把镜头拉远，看一次最普通的 `kubectl apply` 在整个集群里走过的完整旅程。
 
-配套现场实验的 Pod 是从 API 直接创建的，不是静态 Pod。另外两个对照也要分清。没人管的裸 Pod 删了就没人补。手写 nodeName 会跳过调度器的资源过滤和污点筛选，但节点那边还有自己的准入、资源和污点处理，并不是所有检查都没了。
+你一定见过下面这个画面。按下回车，命令几乎立刻返回 `created`，可紧接着敲 `kubectl get` 一看，Pod 还没跑起来。
 
-</details>
+```console
+[node-1]$ cat cmd.txt
+20:51:35.757 按下回车
+deployment.apps/notes created
+20:51:35.909 命令返回
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/notes   0/1     1            0           1s
 
-<details>
-<summary>看系统对象与关系</summary>
+NAME                         READY   STATUS              RESTARTS   AGE
+pod/notes-6b4fd7d989-njz68   0/1     ContainerCreating   0          1s
+```
 
-## 系统对象与关系
+20:51:35.757 敲下回车，35.909 命令返回，全程只用了 152 毫秒，直到 36.919 这份 Pod 才真正变成 Running。
 
-- API Server
-- etcd
-- Deployment 控制器
-- ReplicaSet 控制器
-- 调度器
-- kubelet
+这说明一件事：<strong>终端打印的 `created`，只代表你的那份声明已经存进了数据库，真正的接力赛这时候才刚刚鸣枪。</strong>
 
-</details>
+接下来我们把四处真实记录拼在同一根毫秒时间轴上：API Server 的审计日志、etcd 的修改序号，以及落脚节点 node-2 上的程序启动追踪、containerd 日志和 kubelet 日志。为了看清整条链，实验只跑 1 份副本，并临时让 node-1 和 node-3 不可调度，把节点动作全部集中到 node-2。
 
-## 迁移练习
+## 一秒钟里的十站接力
 
-换一个场景，再用刚才的机制判断一次。
+以 API Server 答复 kubectl 创建成功的时刻为 0.0 ms，整趟旅程在大约一秒出头走完。我们把最关键的时间点拆成三段走读。
 
-用 kubectl create 建了一个裸 Pod，没有 ownerReferences，也没被哪个控制器认领。接着用 kubectl delete 把它删了，会怎样？
+第一段从 0.0 ms 到 71.8 ms，全都在控制面里完成接力。
 
-1. Deployment 控制器会发现缺少副本并重建
-2. ReplicaSet 控制器会按 selector 找到并重建
-3. kubelet 会按本地缓存重新启动这个 Pod
-4. 没有控制器负责重建，Pod 被删除后消失
+```console
+     0.0 ms  kubectl            create deployments notes -> 201
+    11.3 ms  Deployment 控制器  create replicasets notes-6b4fd7d989 -> 201
+    26.0 ms  Deployment 控制器  update deployments/status notes -> 409
+    42.6 ms  Deployment 控制器  update deployments/status notes -> 409
+    45.8 ms  ReplicaSet 控制器  create pods （新建） -> 201
+    46.2 ms  调度器             create pods/binding notes-6b4fd7d989-njz68 -> 201
+    67.1 ms  kubelet            patch pods/status notes-6b4fd7d989-njz68 -> 200
+```
+
+只用了几十毫秒，对象就完成了三级接力。kubectl 存下 Deployment 后退出；Deployment 控制器建出 notes-6b4fd7d989；ReplicaSet 控制器建出 Pod njz68；紧接着调度器挑中 node-2，提交一条绑定记录写上机器名；node-2 上的 kubelet 立刻认领并回写状态。
+
+你可能注意到了 26.0 ms 和 42.6 ms 那两行：Deployment 控制器写状态时自己先后撞上了两次 409。它完全不慌，重取最新版本再写一次就过了，正好印证上一课说的 409 是系统内部的日常。
+
+多说明一句，审计日志记的是答复完成的时刻，而且 node-1 和 node-2 的时钟相差约 6 毫秒，差几毫秒的两行不能仅凭时间戳断先后。真正可靠的先后顺序要看 etcd 严格递增的修改序号：18663 新建 Deployment，18664 新建 ReplicaSet，18668 新建 Pod，18669 调度器给 Pod 写上 node-2，一步不乱。
+
+第二段是真正耗时的大头，从 176.8 ms 到 699.7 ms，全都发生在 node-2 节点上。
+
+```console
+   176.8 ms  kubelet 日志       开始准备存储卷 kube-api-access-v895c
+   353.8 ms  containerd         "RunPodSandbox for name:\"notes-6b4fd7d989-njz68\" ..."
+   422.9 ms  node 上的程序      启动 /opt/cni/bin/flannel（pid 67006）
+   423.3 ms  node 上的程序      启动 /opt/cni/bin/loopback（pid 67007）
+   430.2 ms  node 上的程序      启动 /opt/cni/bin/bridge（pid 67018）
+   446.4 ms  node 上的程序      启动 /opt/cni/bin/host-local（pid 67026）
+   457.5 ms  node 上的程序      启动 /opt/cni/bin/portmap（pid 67033）
+   480.0 ms  node 上的程序      启动 /usr/bin/containerd-shim-runc-v2（pid 67044）
+   504.3 ms  node 上的程序      启动 /usr/bin/runc（pid 67067）
+   601.1 ms  node 上的程序      启动 /pause（pid 67080）
+   607.6 ms  containerd         "CreateContainer within sandbox \"30adbe958e03\" for container name:\"notes\""
+   633.2 ms  containerd         "StartContainer for \"07ddc9c742f8\""
+   694.4 ms  node 上的程序      启动 /notes（pid 67108）
+```
+
+把这段拆开读，前面四部分学过的所有零件在这里全聚齐了。
+
+kubelet 先给 Pod 挂好默认自带的访问凭据卷，再调用 containerd 的 `RunPodSandbox`。containerd 建沙箱时，依次拉起五个 `/opt/cni/bin/` 下的独立可执行程序：flannel、loopback、bridge、host-local 和 portmap，替沙箱接好网线、分好 IP。
+
+注意它们全都早于 601.1 ms 的 `/pause` 和 694.4 ms 的 `/notes`，再次印证网络先于容器存在。而且这次镜像已缓存在节点上，如果是第一次拉取大镜像，这一段还会更长。
+
+第三段是结果传回控制面，从 1011.6 ms 到 1020.4 ms。
+
+```console
+  1011.6 ms  kubelet            patch pods/status notes-6b4fd7d989-njz68 -> 200
+  1017.0 ms  ReplicaSet 控制器  update replicasets/status notes-6b4fd7d989 -> 200
+  1020.4 ms  Deployment 控制器  update deployments/status notes -> 200
+```
+
+你看出来一个小时间差：694.4 ms 时 `/notes` 已经在节点上跑起来了，可直到 1011.6 ms 之后，`kubectl get` 里才看得到 Running。分布式系统里，你查到的状态永远比真实世界晚一小拍。
+
+## 组件之间从不直接通话
+
+读完上面十站，最容易产生一个误解：是不是 API Server 收到请求后，打电话通知 Deployment 控制器，调度器选完机器后再打电话告诉 node-2 上的 kubelet？
+
+用 `ss` 按进程汇总 node-1 和 node-2 上所有建立好的 TCP 连接（每行开头的数字是连接条数，后面是目标地址和进程名），答案就在里面。
+
+```console
+[node-1]$ ss -tnp state established "dport = :6443" | awk "NR>1 {print \$4, \$5}" | sed -E "s/:[0-9]+ users/ users/; s/,pid=[0-9]+,fd=[0-9]+//" | sort | uniq -c
+      1 127.0.0.1 users:(("kube-apiserver"))
+      2 192.0.2.11 users:(("kube-controller"))
+      1 192.0.2.11 users:(("kube-proxy"))
+      2 192.0.2.11 users:(("kube-scheduler"))
+      1 192.0.2.11 users:(("kubelet"))
+[node-2]$ ss -tnp state established "dport = :6443" | awk "NR>1 {print \$4, \$5}" | sed -E "s/,pid=[0-9]+,fd=[0-9]+//"
+192.0.2.11:6443 users:(("kubelet"))
+192.0.2.11:6443 users:(("kube-proxy"))
+[node-1]$ ss -tnp state established "dport = :2379" | grep -o "users.*" | sed -E "s/,pid=[0-9]+,fd=[0-9]+//" | sort | uniq -c
+     58 users:(("kube-apiserver"))
+```
+
+连接表很短（第一行 `127.0.0.1` 是 kube-apiserver 自己连自己）。连着 2379 端口访问 etcd 的，整个集群只有 kube-apiserver 一家。而 controller-manager、scheduler、kubelet 和 kube-proxy，全部只连着 6443 端口的 kube-apiserver。组件两两之间没有直接连接，唯一常见例外是执行 `kubectl logs` 或 `exec` 时，API Server 会反连 kubelet。
+
+那既然不打电话，调度器选完 node-2，node-2 上的 kubelet 怎么知道轮到自己干活了？看两处极短的源码就彻底懂了。
+
+首先，调度器干的唯一一件事，就是给 API Server 交一条绑定记录，API Server 收到后先确认 Pod 未被删除、尚未分配节点且没有调度门闩（`SchedulingGates`，非空时暂缓调度），再把机器名写进 Pod 的 `spec.nodeName` 字段。
+
+`pkg/registry/core/pod/storage/storage.go:233-243`（Kubernetes v1.34.10）
+
+```go
+		if pod.DeletionTimestamp != nil {
+			return nil, fmt.Errorf("pod %s is being deleted, cannot be assigned to a host", pod.Name)
+		}
+		if pod.Spec.NodeName != "" {
+			return nil, fmt.Errorf("pod %v is already assigned to node %q", pod.Name, pod.Spec.NodeName)
+		}
+		if len(pod.Spec.SchedulingGates) != 0 {
+			return nil, fmt.Errorf("pod %v has non-empty .spec.schedulingGates", pod.Name)
+		}
+		pod.Spec.NodeName = machine
+```
+
+而每台节点上的 kubelet 启动时，都会向 API Server 订阅一条带过滤条件的变化通知：
+
+`pkg/kubelet/config/apiserver.go:37-38`（Kubernetes v1.34.10）
+
+```go
+func NewSourceApiserver(c clientset.Interface, nodeName types.NodeName, nodeHasSynced func() bool, updates chan<- interface{}) {
+	lw := cache.NewListWatchFromClient(c.CoreV1().RESTClient(), "pods", metav1.NamespaceAll, fields.OneTermEqualSelector("spec.nodeName", string(nodeName)))
+```
+
+到这里就连上了。<strong>整个 Kubernetes 里没有总指挥，API Server 就像一块公共黑板。每一站只盯着黑板上自己关心的那类变化，做完一件事把结果写回黑板，下一站自然就会接棒。</strong>
+
+把这十站的「等什么、做什么、写回哪」收进一张总表，这就是第八部分逐站深潜的路线图。
+
+| 站 | 盯着什么变化 | 只做一件事 | 写回哪里 |
+| --- | --- | --- | --- |
+| kubectl | 用户敲命令 | 读 YAML 发请求 | POST Deployment |
+| API Server | 收到 HTTP 请求 | 认证、鉴权、补默认值、校验 | 写入 etcd |
+| etcd | API Server 写入 | 持久化并给出全局修改序号 | 返回 revision |
+| Deployment 控制器 | Deployment 变化 | 按模板哈希创建并调整 ReplicaSet | 创建或更新 ReplicaSet |
+| ReplicaSet 控制器 | ReplicaSet 变化 | 算差值，数量不够就按模板建 Pod | 创建或删除 Pod |
+| 调度器 | `nodeName` 为空的 Pod | 过滤打分挑出一台节点 | 写入 `pods/binding` |
+| kubelet | `nodeName` 等于自己的 Pod | 准备卷并指挥运行时 | 回写 `pods/status` |
+| containerd | kubelet 的 CRI 请求 | 建沙箱、调 CNI、建并启动容器 | 返回沙箱与容器状态 |
+| CNI 插件 | containerd 调用 | 接通网卡并分配 Pod IP | 通过返回值交回 |
+| runc | shim 调用 | 拉起 `/pause` 或 `/notes` 后退出 | 移交进程给 shim |
+
+## 停掉谁，就卡在谁那里
+
+检验你有没有真正看懂这张地图，最好的办法是做破坏实验：依次把四个关键组件停掉，再提交同一份 `notes.yaml`，看看分别会卡在什么画面。
+
+第一次，停掉 kube-controller-manager，提交后等十秒。
+
+```console
+[node-1]$ kubectl apply -f notes.yaml; sleep 10; kubectl get deploy,rs,pods
+deployment.apps/notes created
+NAME                    READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/notes   0/1     0            0           10s
+```
+
+`created` 照常成功，可十秒过去，连 ReplicaSet 和 Pod 的影子都没有，终端也没报错。不是出错了，是没人把 Deployment 翻译成 ReplicaSet。把 controller-manager 放回去后，不用重新 apply，几十秒内它自己从停下的地方接续跑完。
+
+第二次，停掉 kube-scheduler，提交后等十秒。
+
+```console
+[node-1]$ kubectl get pods -o wide
+NAME                     READY   STATUS    RESTARTS   AGE   IP       NODE
+notes-6b4fd7d989-wvh8k   0/1     Pending   0          10s   <none>   <none>
+[node-1]$ kubectl get pods -o json | jq -c ".items[0] | {nodeName: .spec.nodeName, conditions: .status.conditions}"
+{"nodeName":null,"conditions":null}
+```
+
+这次 Deployment、ReplicaSet 和 Pod 都建出来了，但 Pod 一直停在 Pending，节点为空，条件也为空。平时资源不够导致 Pending 时，事件里还能看到 `FailedScheduling`，那是调度器写的；调度器不在，连一句解释都不会有。
+
+第三次，停掉 node-2 上的 kubelet，提交后等十秒。
+
+```console
+[node-1]$ kubectl get pods -o wide
+NAME                     READY   STATUS    RESTARTS   AGE   IP       NODE
+notes-6b4fd7d989-6cwgq   0/1     Pending   0          10s   <none>   node-2
+[node-1]$ kubectl get pods -o json | jq -c ".items[0] | {nodeName: .spec.nodeName, conditions: .status.conditions}"
+{"nodeName":"node-2","conditions":[{"status":"True","type":"PodScheduled",...}]}
+```
+
+请把第二次和第三次并排对比，这是值班排障 Pending 的第一条经验。同样是 Pending，这次 `nodeName` 已经填上了 node-2，`PodScheduled` 也是 True，说明调度器早干完活了，卡住的是 node-2 上的 kubelet 没来领活。以后遇到 Pod 卡在 Pending，第一眼永远先看 `nodeName` 有没有值。
+
+把刚才停掉的 node-2 kubelet 恢复，让 `6cwgq` 真正跑起来拿到 IP `198.51.100.78` 后，我们再做最后一次实验。
+
+先猜一下：第四次实验：现在 notes 已经在 node-2 上跑起来了，IP 是 198.51.100.78。我们直接把控制面的 kube-apiserver 停掉，此时用 `curl http://198.51.100.78:8080/` 访问记事本服务，结果会怎样？
+
+1. 立刻连不上，因为所有发往 Pod 的请求都要先经过 API Server 转发
+2. 无法响应新请求，已有的连接也会断开
+3. kubectl 全部失灵，但直接访问 notes 依然正常返回 200 OK
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 4 项。
+答案：第 3 项。
 
-这个 Pod 没有归属，也没被控制器认领。删了以后，没有哪个控制器的期望需要补足，kubelet 也不会凭本地缓存把一个已删除的 API 对象复活。
-
-以为会被重建的，多半是习惯了 Deployment 管着的 Pod。那种 Pod 删了会触发补位，看 metadata.ownerReferences 就知道归谁。要是只是容器退出、Pod 对象还在，那就看 restartPolicy，属于原 Pod 里的重启。配套现场实验特意用独立 Pod，就是为了让删除重建的对照不被自动补位搅乱。
+控制面只管改变状态，不在业务流量的路径上。kube-apiserver 停掉后，你无法用 kubectl 查询或变更集群，但节点上已经跑起来的容器进程和网络转发规则完全不受影响。
 
 </details>
 
-## 独立复现与预检
+看一眼第四次实测的结果，正好验证上面的判断。
 
-在可丢弃的测试集群里做，kubectl 要有权限建临时 Namespace atlas-journey 及其中的 Deployment 和 Pod。节点要能拉到 busybox:1.36.1，或者已经缓存了等价镜像。Namespace 必须由本课独占创建。碰到这几种情况就停止实验：已有同名 Namespace 又不归本课，准入拒绝，镜像拉不到，或者 90 秒内 Pod 还没 Ready。弄清对象归属以后再清理。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-kubectl create namespace atlas-journey
-kubectl -n atlas-journey apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","printf '%s\n' atlas-web > /work/index.html; exec httpd -f -p 8080 -h /work"]
-        ports: [{containerPort: 8080}]
-        volumeMounts: [{name: work, mountPath: /work}]
-      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
-EOF
-kubectl -n atlas-journey get deployment,replicaset,pods -o wide
-kubectl -n atlas-journey get events --sort-by=.lastTimestamp
-kubectl -n atlas-journey wait --for=condition=Available deployment/atlas-web --timeout=90s
-kubectl -n atlas-journey delete pod -l app=web --field-selector=status.phase=Running --wait=false ; kubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid'
-kubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind'
+```console
+（kube-apiserver 已停）
+[node-1]$ kubectl get pods 2>&1 | tail -1
+The connection to the server 192.0.2.11:6443 was refused - did you specify the right host or port?
+[node-1]$ curl -s -m 2 -i http://198.51.100.78:8080/ | grep -E 'HTTP|X-Served'
+HTTP/1.1 200 OK
+X-Served-By: notes-6b4fd7d989-6cwgq
 ```
 
-预期与验证：建好 Deployment 后，应当出现一个 ReplicaSet 和两个 Pod，可以顺着 ScalingReplicaSet、SuccessfulCreate、Scheduled、Started 这些事件追踪处理过程。删掉一个受控 Pod 后，会出现新名字、新 UID 的补位对象，副本数最后回到 2。下面的删除命令按标签选中所有 Running 的 Pod，可能把两个副本一起删掉，结果要按实际选中了几个来读。事件什么时候到、什么时候查，也会影响一次查询能看到什么。
+记住这个分界：控制面负责把世界改造成期望的样子，数据面负责承载已经跑起来的业务流量。控制面短时间故障时，变更会冻结，但线上正在跑的业务不会跟着一起倒下。
 
+下面这张互动图把刚才的毫秒时间线和四次停组件实验合在了一起。你可以先在「全部正常」下按步骤一站一站走完，再切换「停 controller」「停 scheduler」「停 kubelet」或「停 apiserver」，观察接力棒精准卡在哪一站。
 
-## 清理
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/pod-journey)
 
-先看 atlas-journey 里是不是只有本课的对象。执行 kubectl delete namespace atlas-journey --wait=true，再执行 kubectl get namespace atlas-journey --ignore-not-found，应当没有输出。只删本课的 Namespace。身份对不上或者多出了别的对象，就停下来报告。
+## 总结
+
+执行完 apply 看到的 `created` 只表示声明已经存好，之后由控制器、调度器、kubelet 和 containerd 一站一站接着做，大约一秒后 Pod 才跑起来。它们彼此不通话，每一站只看 API Server 上自己关心的那类对象，做完再写回去。
+
+所以排障时可以按顺序问：该有的对象建出来了吗，`nodeName` 填了吗，节点上的 kubelet 动手了吗。答案在哪一步断掉，就去看哪个组件。控制面停了，变更会冻结，已经跑起来的业务照常工作。
+
+到这里，第五部分就全部走完了，你的 notes 已经在一套三节点集群里稳稳跑起来了。
+
+不过回头看时间线上 422 ms 到 457 ms 那五行一闪而过的 `/opt/cni/bin/` 程序，还有前面留下的悬念：Pod 跑起来了，它的网络究竟是怎么接通到跨主机的？它的 IP 随时会变，别的程序又怎么稳定找到它？从下一课开始，我们进入第六部分，把集群里的网络一寸一寸走通。
+
+## 换个地方想一想
+
+你提交了一个 Deployment，过了一分钟发现 Pod 一直处于 Pending 状态，检查详情看到 `spec.nodeName` 已经是 node-2，`PodScheduled` 为 True。最应当先排查哪个位置？
+
+1. kube-scheduler，因为它还没有给这个 Pod 分配节点
+2. kube-controller-manager，因为它还没有创建出 Pod 对象
+3. node-2 上的 kubelet 与容器运行时，因为调度已经完成，但节点侧尚未把容器拉起来
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 3 项。
+
+Pod 对象已经存在说明控制器已完成工作，`spec.nodeName` 已填成 node-2 且 `PodScheduled` 为 True 说明调度器已完成绑定，问题出在 node-2 节点接手之后的环节。
+
+</details>
 
 ## 关联实测
 
@@ -347,32 +266,15 @@ kubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,OWNER:.
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+Kubernetes v1.34.10，containerd 2.4.3，bpftrace 0.22.1
 
-教学推演：本课用教学推演展示 Deployment→ReplicaSet→Pod→绑定→kubelet 的过程。输出中的哈希、Pod 名、IP、UID 和事件时序为模拟样例，未在真实集群执行。机制与字段依据所列官方文档和 v1.34.0 源码。
+- [Kubernetes Components](<https://v1-34.docs.kubernetes.io/docs/concepts/overview/components/>)：控制面与节点组件通过 API Server 协作的整体架构
+- [Pod Lifecycle](<https://v1-34.docs.kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>)：Pod 状态阶段与 Conditions 条件说明
+- [Kubernetes v1.34.10 default\_binder.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/scheduler/framework/plugins/defaultbinder/default_binder.go#L52-L75>)：调度器向 API Server 提交 Binding 记录的源码
+- [Kubernetes v1.34.10 pod/storage.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/registry/core/pod/storage/storage.go#L233-L243>)：API Server 处理绑定并写入 spec.nodeName 的源码
+- [Kubernetes v1.34.10 kubelet/config/apiserver.go](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/kubelet/config/apiserver.go#L37-L38>)：kubelet 按 spec.nodeName 订阅本节点 Pod 的源码
 
-配套现场实验于 2026-12-15 在 Kubernetes v1.34.10 上使用 API 直接创建的独立 Pod，未创建 Deployment。它的调度重建对照见《给 Pod 换一个选节点条件》（scheduler），不能用这组实测代替本课控制器补位的验证。步骤 5 说明了两种对象的差别。
-
-内容修订：1。
-
-- [Kubernetes 文档：Deployment](<https://kubernetes.io/docs/concepts/workloads/controllers/deployment/>)
-- [Kubernetes 文档：ReplicaSet](<https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/>)
-- [Kubernetes 文档：Kubernetes 组件](<https://kubernetes.io/docs/concepts/overview/components/>)
-- [Kubernetes 文档：静态 Pod](<https://kubernetes.io/docs/tasks/configure-pod-container/static-pod/>)
-- [v1.34.0 源码：Deployment 控制器 syncDeployment](<https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/deployment/deployment_controller.go#L590>)
-
-</details>
-
-## 关联课程与演练
-
-- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [API 里的 Running Pod，在节点上是哪个进程](kubelet-sync.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
-- [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
-
-上一篇：[容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md) · 下一篇：[两次都是 Forbidden，拦下请求的是同一层吗？](api-admission.md)
+上一篇：[声明式 API 与对象](declarative-api.md) · 下一篇：[CNI：Pod 的网络是谁接的](cni-ipam.md)
 
 ---
 

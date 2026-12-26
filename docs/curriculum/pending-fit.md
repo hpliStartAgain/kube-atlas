@@ -605,9 +605,9 @@ kubectl wait -n "$NS" --for=condition=Ready pod/big --timeout=120s
 <details>
 <summary>继续读相关主题</summary>
 
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [apply 成功后，Pod 还在等谁？](pod-journey.md)
-- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+- [调度器：给 Pod 找一台机器](scheduler.md)
+- [一次 apply 的全程](pod-journey.md)
+- [节点压力与驱逐：机器自己撑不住的时候](node-pressure.md)
 - [新租户刚上线，生产写入就开始大面积 503](priority-chain.md)
 
 </details>

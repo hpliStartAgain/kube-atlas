@@ -1,0 +1,63 @@
+{
+  "id": "rollout",
+  "nodes": [
+    "Deployment",
+    "新 ReplicaSet",
+    "旧 ReplicaSet",
+    "就绪探针",
+    "Service 端点",
+    "修订历史"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "立即 rollout undo，回到上一修订",
+      "增大 maxSurge，让发布更快",
+      "查新 Pod 就绪探针失败事件和容器日志",
+      "删除旧 ReplicaSet 的 Pod，强制切换"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl create namespace atlas-rollout\nkubectl -n atlas-rollout apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: atlas-web\nspec:\n  replicas: 2\n  strategy:\n    rollingUpdate:\n      maxSurge: 1\n      maxUnavailable: 0\n  selector:\n    matchLabels: {app: web}\n  template:\n    metadata:\n      labels: {app: web}\n    spec:\n      containers:\n      - name: app\n        image: busybox:1.36.1\n        command: [\"/bin/sh\",\"-ec\",\"touch /work/ready; exec httpd -f -p 8080 -h /work\"]\n        readinessProbe: {exec: {command: [\"test\",\"-f\",\"/work/ready\"]}, periodSeconds: 2}\n        volumeMounts: [{name: work, mountPath: /work}]\n      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]\nEOF\nkubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s",
+      "focus": 0,
+      "output": "deployment.apps/atlas-web created\nWaiting for deployment \"atlas-web\" rollout to finish: 0 of 2 updated replicas are available...\ndeployment \"atlas-web\" successfully rolled out\n（教学推演样例）",
+      "title": "先部署一个能读到就绪状态的基线"
+    },
+    {
+      "command": "kubectl -n atlas-rollout set env deployment/atlas-web RELEASE=v2\nkubectl -n atlas-rollout get replicaset -o wide\nkubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.metadata.annotations.deployment\\.kubernetes\\.io/revision}'",
+      "focus": 1,
+      "output": "NAME                    DESIRED   CURRENT   READY\natlas-web-6f7d9c8b5f    0         0         0     （旧）\natlas-web-7c8d9e0f1a    2         2         2     （新）\nrevision: 2\n（教学推演样例，哈希为示意）",
+      "title": "改一个环境变量，读 ReplicaSet 和修订"
+    },
+    {
+      "command": "kubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.spec.replicas} {.status.updatedReplicas} {.status.availableReplicas}'\nkubectl -n atlas-rollout get endpointslices -l kubernetes.io/service-name=atlas-web",
+      "focus": 4,
+      "output": "2 2 2\nendpointslice: 两个 ready=true 端点（发布过程中短暂出现 3 个）\n（教学推演样例；需先按 lab 创建 Service）",
+      "title": "可用副本和端点条件，分开看"
+    },
+    {
+      "command": "kubectl -n atlas-rollout patch deployment atlas-web --type=json -p '[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/readinessProbe/exec/command\",\"value\":[\"test\",\"-f\",\"/nonexistent\"]}]'\nkubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=20s\nkubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.status.conditions}'",
+      "focus": 3,
+      "output": "Waiting for deployment \"atlas-web\" rollout to finish: 1 of 2 updated replicas are available...\nerror: timed out waiting for the condition\nconditions: Progressing=False, reason=ProgressDeadlineExceeded（示例）\n旧 ReplicaSet 副本保持，Service 仍返回旧版本正文\n（教学推演样例）",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "保留旧 Pod，由旧版本继续提供服务",
+          "立即删除旧 Pod，强制切到新版本",
+          "自动回滚 Deployment 到上一修订",
+          "重启全部 Pod，使它们重新就绪"
+        ]
+      },
+      "title": "改坏探针，再分清两种等待时间"
+    },
+    {
+      "command": "kubectl -n atlas-rollout rollout history deployment/atlas-web\nkubectl -n atlas-rollout rollout undo deployment/atlas-web\nkubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s\nkubectl -n atlas-rollout exec client -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 5,
+      "output": "REVISION  CHANGE-CAUSE\n1         <none>\n2         <none>\n3         <none>（回滚产生新修订，模板回到修订 1）\ndeployment \"atlas-web\" successfully rolled out\natlas-web\n（教学推演样例）",
+      "title": "看准目标修订，再回滚并验证"
+    }
+  ]
+}

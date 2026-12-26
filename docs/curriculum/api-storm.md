@@ -613,14 +613,14 @@ jq 用字符串 &gt; 比较时间下界，与下界字符串相等的记录不�
 <details>
 <summary>继续读相关主题</summary>
 
-- [断线回来，拿旧的 resourceVersion 还接得上吗？](etcd-watch.md)
-- [外部域名偶尔慢，集群内名字却很快](dns-path.md)
-- [动手维护之前，哪些读数让你停下来？](cluster-ops.md)
+- [Watch：怎样不漏掉任何一次变化](etcd-watch.md)
+- [DNS：名字怎样变成地址](dns-path.md)
+- [升级、证书与备份：给跑着的集群动手术](cluster-ops.md)
 - [偶尔有请求正好多等 5 秒](dns-delay.md)
 
 </details>
 
-上一篇：[管理界面说 Unavailable，下游集群未必出事](management-plane.md) · 下一篇：[清晨一批节点接连失联，新补的节点却没事](missing-rule.md)
+上一篇：[管理很多个集群：上面再加一层，还是那个循环](management-plane.md) · 下一篇：[清晨一批节点接连失联，新补的节点却没事](missing-rule.md)
 
 ---
 

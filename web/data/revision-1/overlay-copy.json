@@ -1,0 +1,66 @@
+{
+  "id": "overlay-copy",
+  "nodes": [
+    "lower-a",
+    "lower-b",
+    "upper",
+    "work",
+    "merged"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "程序还在用换序之前打开的文件描述符",
+      "挂载其实还是换序之前的 lowerdir=A:B",
+      "upper 里留着一份同名的旧文件"
+    ]
+  },
+  "revision": 1,
+  "scene": "overlay",
+  "steps": [
+    {
+      "command": "# 历史只读命令\nmount | grep \"type overlay\" | tr \",\" \"\\n\"",
+      "focus": 4,
+      "output": "旧挂载（路径伪名化）：\nlowerdir=/image/layer-a:/image/layer-b:...（共 12 层）\nupperdir=/container/diff\nworkdir=/container/work\n目标=/container/merged",
+      "title": "一个容器的根目录，是四个目录拼起来的"
+    },
+    {
+      "command": "# 固定脚本在私有 mount namespace 内创建本次目录\nmount -t overlay overlay -o \"lowerdir=$A:$B,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"\ncat \"$MERGED/same.txt\"",
+      "focus": 0,
+      "output": "upperWorkSameFilesystem=true\nsame.txt=A\nupper/base.txt exists=false",
+      "predict": {
+        "answer": 0,
+        "choices": [
+          "lower 还是 base，upper 变成 base+changed",
+          "lower 变成 base+changed，upper 还是空的",
+          "lower 还是 base，只有 work 留下 base+changed"
+        ]
+      },
+      "title": "两层都有 same.txt，读到的是谁的"
+    },
+    {
+      "command": "# 固定脚本 overlay_sample 中的实际文件操作\nwith (merged / \"base.txt\").open(\"a\") as f: f.write(\"changed\\n\")",
+      "focus": 2,
+      "output": "lower/base.txt=\"base\\n\"\nupper/base.txt=\"base\\nchanged\\n\"\nmerged/base.txt=\"base\\nchanged\\n\"",
+      "title": "追加一行，再看三个地方"
+    },
+    {
+      "command": "(merged / \"gone.txt\").unlink()\n# 随后检查 merged、lower 与 upper 的类型和设备号",
+      "focus": 2,
+      "output": "merged/gone.txt absent=true\nlower/gone.txt present=true\nwhiteout=character device 0:0",
+      "title": "删掉 gone.txt，lower 里那份还在吗"
+    },
+    {
+      "command": "(merged / \"gone.txt\").write_text((b / \"gone.txt\").read_text())\numount \"$MERGED\"\nmount -t overlay overlay -o \"lowerdir=$B:$A,upperdir=$UPPER,workdir=$SCRATCH\" \"$MERGED\"",
+      "focus": 1,
+      "output": "restoredMergedContent=\"keep lower\\n\"\nsame.txt=B",
+      "title": "把文件重建回来，再给两层 lower 换个位置"
+    },
+    {
+      "command": "umount \"$MERGED\"\n# 固定脚本确认私有挂载移除与父侧相关挂载数",
+      "focus": 3,
+      "output": "mountRemovedInsideNamespace=true\ngroupEmptyAfter=true\nhostOwnedMounts=0",
+      "title": "卸载以后，三样东西各看一眼"
+    }
+  ]
+}

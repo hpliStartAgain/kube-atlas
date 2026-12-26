@@ -1,83 +1,96 @@
-// image-snapshot：blob 全进了 content store，不等于有了根目录。层要一层层解包成 snapshot，容器再各拿一个可写的 active snapshot。
+// image-snapshot：仓库里的层按摘要去重，拉取只取本机没有的；解开后叠成快照，容器各加一个空的上层。
 import { frame, css, txt } from './_kit.js';
 
-export const LAYERS = 3;
-export const init = () => ({ arch: 'amd64', pulled: false, full: false, unpacked: 0, err: null, ctrs: [], edited: false });
-// 当前平台需要的 blob：index、对应平台的 manifest、config、各层
-export const blobs = (arch) => ['index', `manifest ${arch}`, 'config', ...Array.from({ length: LAYERS }, (_, i) => `layer ${i + 1}`)];
-export function unpack(s) {
-  if (!s.pulled) return 'nothing';
-  s.err = null;
-  while (s.unpacked < LAYERS) {
-    if (s.full && s.unpacked === 1) { s.err = 'no space left on device'; return 'fail'; }
-    s.unpacked++;
-  }
-  return 'ok';
+export const LAYERS = {
+  alpine: { d: '710f', size: 3794375, snap: 1, t: 'Alpine' },
+  title: { d: '732e', size: 190, snap: 2, t: '标题' },
+  old: { d: '786a', size: 2499096, snap: 3, t: 'notes 旧' },
+  neu: { d: '7539', size: 2499789, snap: 4, t: 'notes 新' },
+};
+export const IMAGES = {
+  old: { name: '25f9', layers: ['alpine', 'title', 'old'], extra: 1346 + 1671 },
+  neu: { name: '2813', layers: ['alpine', 'title', 'neu'], extra: 1346 + 1672 },
+};
+export const init = () => ({ have: [], pulled: [], boxes: [], files: {}, last: [], bytes: 0 });
+// 拉一个镜像：返回真正下载的层与字节数（清单和配置每次都算上，两个版本各不相同）。
+export function pull(s, k) {
+  if (s.pulled.includes(k)) return { got: [], bytes: 0 };
+  const im = IMAGES[k], got = im.layers.filter((l) => !s.have.includes(l));
+  const bytes = im.extra + got.reduce((a, l) => a + LAYERS[l].size, 0);
+  s.have.push(...got); s.pulled.push(k); s.last = got; s.bytes = bytes;
+  return { got, bytes };
 }
-export const ready = (s) => s.unpacked === LAYERS;
-export function run(s) { if (!ready(s) || s.ctrs.length) return false; s.ctrs = ['A', 'B']; return true; }
-export const readDemo = (s, c) => (s.edited && c === 'A' ? 'changed' : 'original');
+export function run(s, name) {
+  if (!s.pulled.includes('old') || s.boxes.includes(name)) return false;
+  s.boxes.push(name); s.last = [];
+  return true;
+}
+export const mb = (n) => (n / 1e6).toFixed(1) + ' MB';
+const STEPS = ['old', 'neu', 'a', 'b', 'write'];
+export function step(s, i) {
+  const k = STEPS[i];
+  if (k === 'old' || k === 'neu') return pull(s, k);
+  if (k === 'write') { s.files['notes-a'] = 1; s.last = []; return {}; }
+  return run(s, 'notes-' + k);
+}
+const SAY = [
+  '本机什么都没有，配置、清单和三个层全要下载，一共 6.3 MB。',
+  '再拉改过代码的那份。前两层的摘要本机已经有了，直接跳过，只下载 2.5 MB。',
+  '用旧镜像起 notes-a：下层是 3、2、1 三个目录，再给它一个空的上层 5。',
+  'notes-b 用同一份镜像，下层还是那三个目录，只多了一个空的上层 6。',
+  'notes-a 写了一个文件，落在它自己的 5 里。共用的三层没动，notes-b 看不到。',
+];
+const BTN = ['拉旧的那份', '拉新的那份', '起 notes-a', '起 notes-b', '在 notes-a 里写文件'];
 
 export default function mount(host, ctx = {}) {
   css('image-snapshot', '');
-  let s = init();
-  const f = frame(host, 'image-snapshot', { label: 'content store 里的 blob 与 snapshotter 里的层', render: draw, onSay: ctx.onSay });
-  f.seg('节点', [['amd64', 'x86_64'], ['arm64', 'arm64']], s.arch, (v) => { s = { ...init(), arch: v }; f.say(`index 里有两个 manifest，节点是 ${v === 'amd64' ? 'x86_64' : 'arm64'}，只取 linux/${v} 那一个。`); draw(); });
-  f.seg('磁盘', [[false, '够用'], [true, '快满了']], false, (v) => { s.full = v; f.say(v ? '下次解包到第 2 层时会写满。' : '磁盘空间够用。'); draw(); });
-  f.btn('下载', () => { s.pulled = true; f.say('manifest、config、三层 blob 都 complete 了。可右边还一层都没有，现在还没有能用的根目录。'); draw(); });
-  f.btn('解包', () => {
-    const before = s.unpacked, r = unpack(s), after = s.unpacked;
-    s.unpacked = before;
-    f.seq(Array.from({ length: after - before }, () => () => { s.unpacked++; draw(); }).concat(() => {
-      f.say(r === 'nothing' ? '还没下载，没东西可解。' : r === 'fail' ? '第 2 层应用到一半报 no space left on device。左边 blob 一个不少，右边的链断在半截，准备不了 active snapshot。' : '三层都提交成 committed snapshot，一层压一层。现在可以起容器了。');
-      draw();
-    }), 420);
-  });
-  f.btn('起两个容器', () => { f.say(run(s) ? 'A 和 B 共用下面三层，各自在顶上多了一个可写的 active snapshot。' : ready(s) ? '已经起好了。' : '层还没解完，没有根目录可用。'); draw(); });
-  f.btn('A 改 /etc/demo', () => { if (!s.ctrs.length) { f.say('先起容器。'); return; } s.edited = true; f.say('改动只写进 A 自己的 active snapshot。B 读到的还是原来的内容，下面三层也没动。'); draw(); });
-
+  let s = init(), n = 0;
+  const f = frame(host, 'image-snapshot', { label: '镜像层从仓库到本机快照，再到容器的根目录', render: draw, onSay: ctx.onSay });
+  const go = f.btn(BTN[0], () => { step(s, n); f.say(SAY[n]); n++; draw(); f.svg.querySelectorAll('[data-new]').forEach((e) => f.anim(e, [{ opacity: 0.1, transform: 'translateY(-10px)' }, { opacity: 1, transform: 'none' }])); });
+  const rs = f.btn('重来', () => { s = init(); n = 0; f.say(START); draw(); });
+  const START = '仓库里有 notes 的两个版本，它们共用前两层。先把旧的那份拉到本机。';
+  function card(x, y, w, h, t, d, o = {}) {
+    return `<g${o.fresh ? ' data-new="1"' : ''}><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${o.fill || 'var(--sea)'}" stroke="${o.on ? 'var(--route)' : 'var(--ink-3)'}" stroke-width="${o.on ? 2 : 1.1}"${o.dash ? ' stroke-dasharray="4 4"' : ''}/>` +
+      txt(x + 9, y + (d ? 19 : h / 2 + 5), t, 't', { f: 'var(--ink)', w: 500, z: f.wide ? 14 : 12.5 }) + (d ? txt(x + 9, y + 36, d, 's', { z: f.wide ? 12.5 : 11 }) : '') + '</g>';
+  }
   function draw() {
-    const N = !f.wide, W = f.W, top = 26, cw = N ? W : W * 0.4;
-    let o = txt(0, 16, 'content store', 'h') + txt(N ? W : W * 0.4 - 4, 16, '按摘要存的原始字节', 't', { a: 'end' });
-    // blob 架子
-    const all = ['index', 'manifest amd64', 'manifest arm64', 'config', 'layer 1', 'layer 2', 'layer 3'], need = blobs(s.arch);
-    const cols = N ? 3 : 2, gw = (cw - (cols - 1) * 8) / cols, gh = N ? 38 : 40;
-    const cell = (i) => (N ? [i % cols, Math.floor(i / cols)] : i < 4 ? [0, i] : [1, i - 4]);
-    all.forEach((b, i) => {
-      const [c0, r0] = cell(i), x = c0 * (gw + 8), y = top + 12 + r0 * (gh + 8), want = need.includes(b), have = s.pulled && want;
-      o += `<rect x="${x}" y="${y}" width="${gw}" height="${gh}" rx="2" fill="${have ? 'var(--land)' : 'none'}" stroke="${have ? 'var(--land-line)' : 'var(--ink-3)'}"${have ? '' : ' stroke-dasharray="4 4"'} opacity="${want ? 1 : 0.4}"/>`;
-      o += txt(x + 8, y + gh / 2 - (N ? 1 : 2), b, 's', { f: have ? 'var(--ink)' : 'var(--ink-3)', z: N ? 11.5 : 12 }) + txt(x + 8, y + gh / 2 + 14, want ? (have ? 'complete' : '没下载') : '不是这个平台', 's', { z: 11.5, f: 'var(--ink-3)' });
+    const N = !f.wide, W = f.W, h = 46;
+    let o = '';
+    // 上半：仓库
+    const cw = N ? (W - 12) / 2 : Math.min(230, (W * 0.4 - 20) / 2), gap = N ? 12 : 20;
+    o += txt(0, 18, '仓库里', 'h');
+    [['old', 0], ['neu', cw + gap]].forEach(([k, x]) => {
+      const im = IMAGES[k];
+      o += txt(x, 42, `清单 ${im.name}`, 'm', { z: N ? 12 : 13 });
+      [...im.layers].reverse().forEach((l, i) => {
+        const L = LAYERS[l], here = s.have.includes(l);
+        o += card(x, 52 + i * (h + 6), cw, h, `${L.t}`, `${L.d}  ${L.size < 1000 ? L.size + ' B' : mb(L.size)}`, { on: s.last.includes(l) && s.pulled.at(-1) === k, fill: here ? 'var(--route-wash)' : 'var(--sea)' });
+      });
     });
-    const shelfH = top + 12 + (N ? Math.ceil(all.length / cols) : 4) * (gh + 8);
-    // snapshot 叠层
-    const sx = N ? 0 : W * 0.48, sw = N ? W : W - sx, lh = N ? 30 : 34, base = N ? shelfH + 40 + 5 * (lh + 6) + 24 : top + 12 + 5 * (lh + 6) + 40;
-    o += txt(sx, N ? shelfH + 30 : 16, 'snapshotter', 'h') + (N ? '' : txt(W, 16, '解包后的文件系统层', 't', { a: 'end' }));
-    o += `<line x1="${sx}" x2="${sx + sw}" y1="${base}" y2="${base}" stroke="var(--ink-3)"/>`;
-    for (let i = 0; i < LAYERS; i++) {
-      const y = base - (i + 1) * (lh + 6), done = i < s.unpacked, broke = s.err && i === s.unpacked;
-      o += `<rect x="${sx}" y="${y}" width="${sw}" height="${lh}" rx="2" fill="${done ? 'var(--shoal-2)' : broke ? 'none' : 'none'}" stroke="${done ? 'var(--ink-3)' : broke ? 'var(--bad)' : 'var(--rule)'}"${done ? '' : ' stroke-dasharray="4 4"'}/>`;
-      o += txt(sx + 10, y + lh / 2 + 5, done ? `committed · layer ${i + 1}` : broke ? `layer ${i + 1} 解包失败：${s.err}` : `layer ${i + 1} 还没解包`, 's', { f: done ? 'var(--ink)' : broke ? 'var(--bad)' : 'var(--ink-3)', z: N ? 11.5 : 12 });
-    }
-    // 两个容器的 active snapshot
-    const ay = base - LAYERS * (lh + 6) - lh - 6, aw = (sw - 10) / 2;
-    ['A', 'B'].forEach((c, i) => {
-      const on = s.ctrs.includes(c), x = sx + i * (aw + 10), ed = on && readDemo(s, c) === 'changed';
-      o += `<rect x="${x}" y="${ay}" width="${aw}" height="${lh}" rx="2" fill="${on ? 'var(--route-wash)' : 'none'}" stroke="${on ? 'var(--route)' : 'var(--rule)'}"${on ? '' : ' stroke-dasharray="4 4"'}/>`;
-      o += txt(x + 8, ay + lh / 2 + 5, on ? (N ? `${c}：demo=${readDemo(s, c)}` : `容器 ${c} 的 active · /etc/demo=${readDemo(s, c)}`) : `容器 ${c}`, 's', { f: ed ? 'var(--route)' : on ? 'var(--ink)' : 'var(--ink-3)', z: N ? 11.5 : 12 });
+    // 本机
+    const X = N ? 0 : W * 0.46, Y = N ? 246 : 0, full = W - X, bw = (full - gap) * 0.64, nw = full - gap - bw;
+    o += txt(X, Y + 18, '本机解开后的目录', 'h');
+    if (!N) o += `<path d="M${cw * 2 + gap + 12} 128H${X - 14}" stroke="var(--ink-3)" stroke-width="1.4" marker-end="${f.arrow('ink-3')}"/>`;
+    const row = (i) => Y + i * (h + 6) - (N ? 14 : 0);
+    const slot = (l, x, y, w) => {
+      const L = LAYERS[l], here = s.have.includes(l);
+      o += here ? card(x, y, w, h, `${L.snap} 号`, L.t, { fill: 'var(--route-wash)', on: s.last.includes(l), fresh: s.last.includes(l) }) : card(x, y, w, h, '空', '', { dash: 1, fill: 'none' });
+    };
+    slot('old', X, row(2), bw); slot('neu', X + bw + gap, row(2), nw);
+    slot('title', X, row(3), full); slot('alpine', X, row(4), full);
+    ['notes-a', 'notes-b'].forEach((b, i) => {
+      const w2 = (bw - 8) / 2;
+      if (!s.boxes.includes(b)) return;
+      o += card(X + i * (w2 + 8), row(1), w2, h, `${i ? 6 : 5} 号 ${b}`, s.files[b] ? '有一个新文件' : '空的上层', { on: 1, fresh: s.boxes.at(-1) === b && !s.files['notes-a'], fill: 'var(--shoal-2)' });
     });
-    // blob 到层的解包线
-    if (!N && s.pulled) {
-      const ly = (k) => top + 12 + k * (gh + 8) + gh / 2;
-      for (let k = 0; k < Math.min(LAYERS, s.unpacked + (s.err ? 1 : 0)); k++) {
-        const ty = base - (k + 1) * (lh + 6) + lh / 2, bad = s.err && k === s.unpacked;
-        o += `<path d="M${gw * 2 + 8} ${ly(k)}C${sx - 40} ${ly(k)} ${sx - 50} ${ty} ${sx - 4} ${ty}" fill="none" stroke="${bad ? 'var(--bad)' : 'var(--route)'}" stroke-width="1.4" stroke-dasharray="5 4" marker-end="${f.arrow(bad ? 'bad' : 'route')}"/>`;
-      }
-    }
-    const fy = Math.max(base, shelfH) + 24;
-    o += txt(0, fy, N ? '流程为课程推演，摘要与层数为示意' : '流程按课程推演；层数、名称为示意。blob 摘要算的是压缩字节，config 里的 diff_ids 算的是解压后的字节', 's', { f: 'var(--ink-3)', z: N ? 11.5 : 12 });
-    f.draw(o, fy + 8);
+    if (s.boxes.length) o += txt(X + bw + gap, row(1) + 20, 'merged 是从这里', 't', { z: N ? 12 : 13 }) + txt(X + bw + gap, row(1) + 38, '往下看到的样子', 't', { z: N ? 12 : 13 });
+    const by = N ? row(4) + h + 26 : row(4) + h - 14;
+    o += txt(0, by, s.pulled.length ? `这次下载 ${s.boxes.length ? '0 MB' : mb(s.bytes)}` : '还没有下载', 'm', { w: 500 });
+    f.draw(o, N ? by + 8 : row(4) + h + 8);
+    go.set({ disabled: n >= STEPS.length, text: BTN[Math.min(n, STEPS.length - 1)] });
+    rs.set({ disabled: !n });
   }
   draw();
-  f.say('左边是 content store，右边是 snapshotter。先下载，再解包。');
+  f.say(START);
   return { update() {}, destroy: () => f.destroy() };
 }

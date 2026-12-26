@@ -1,411 +1,450 @@
+# 从集群外进来：Ingress、TLS 与 Gateway API
+
 <a id="ingress-与-tls"></a>
-
-# HTTPS 不通，先看卡在握手还是路由
-
-一次 HTTPS 请求过入口要走三段，握手选证书、按 Host/path 找路由、再转给后端。先找到认领它的控制器，再把证书、路由规则和后端访问拆开，一段一段验。
-
-## 本课问题
-
-Ingress 建好了，客户端还是拿不到正文。请求到底停在哪一段，是证书、路由，还是后端？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/ingress-tls) · 约 25 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1确认-ingressclass-与控制器存在"></a>
-
-## 步骤 1：先找是谁在接这个 Ingress
-
-看 IngressClass 和控制器 Pod，弄清这份声明该归哪个实现管，那个实现有没有在跑。
-
-### 操作
-
-```bash
-kubectl get ingressclass
-kubectl get pods -A -l app.kubernetes.io/name=ingress-nginx
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-NAME    CONTROLLER             PARAMETERS   AGE
-nginx   k8s.io/ingress-nginx   <none>       10d
-（教学推演样例；控制器标签因实现而异，以实际集群为准）
-```
-
-示例里 class 叫 nginx，controller 是 k8s.io/ingress-nginx。Ingress 的 ingressClassName 要和它对上，控制器才会认领这份配置。
-
-Ingress 对象建出来，入口不一定能用。status.loadBalancer 的地址一般由控制器回填，长期是空的，就顺着认领、配置加载和入口发布往下查。但地址空着，控制器也可能在跑。有的部署回报地址的方式不一样，要结合日志和实际访问来看。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。控制器 Pod 的标签因实现而异，这条查询只对带这个标签的部署有效，查出来为空要回头看实际怎么部署的。
-
-</details>
-
 <a id="步骤-2读路由规则与-tls-声明"></a>
-
-## 步骤 2：把 host、path 和证书引用分开读
-
-TLS 段和 HTTP 规则各读各的，记下这份声明打算接什么请求、交给哪个 Service。
-
-### 先预测
-
-握手已经成功了，可请求的 Host 和哪条 rules.host 都对不上，也没有别的业务规则能接。按本课常见的控制器模型，这个请求会怎样？
-
-1. 进入默认后端处理，或返回 404
-2. TLS 握手失败
-3. 返回 502 Bad Gateway
-4. 随机转发到某个业务后端
-
-### 操作
-
-```bash
-kubectl -n atlas-ingress get ingress atlas-web -o yaml
-kubectl -n atlas-ingress describe ingress atlas-web
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-spec:
-  ingressClassName: nginx
-  tls:
-  - hosts: [atlas.example.com]
-    secretName: atlas-tls
-  rules:
-  - host: atlas.example.com
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: atlas-web
-            port:
-              number: 80
-（教学推演样例）
-```
-
-TLS 段引用 atlas-tls，声明 atlas.example.com。HTTP 规则也匹配这个 host，把 Prefix 类型的 / 交给 atlas-web 的 80 端口。
-
-两段管的是不同的事。握手时选证书看 SNI（服务器名称指示，客户端在握手里报的目标主机名）和证书覆盖了哪些名字，握手完了路由才读 Host 和 path。所以只改一个 Host 头，测不出证书那一段。secretName 指的是同命名空间里 kubernetes.io/tls 类型的 Secret。
-
-答案：第 1 项。
-
-握手已经过了，接下来判断的是 HTTP 路由。没有匹配的业务 host，通常交给默认后端，最常见的就是 404，具体回什么看控制器配置。
-
-Host 和证书很容易被搅在一起。Host 不匹配，不代表握手出了问题，也不代表后端连不上。502 一般是网关跟上游打交道时出了错，要看日志和后端状态。用 curl -v 能把握手和 HTTP 响应分开看，再拿控制器的访问记录对一下。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-pathType 有 Exact、Prefix、ImplementationSpecific 三种，最后一种由具体控制器解释。这里只是教学规则。
-
-</details>
-
 <a id="步骤-3核对证书-secret-的存在与类型"></a>
-
-## 步骤 3：只读查证书对象和公开证书
-
-先看 Secret 的类型和公开证书键，再在授权范围内看域名和有效期。私钥不展示、不导出。
-
-### 操作
-
-```bash
-kubectl -n atlas-ingress get secret atlas-tls -o jsonpath='{.type} {.data.tls\.crt}' | cut -c1-40
-kubectl -n atlas-ingress get secret atlas-tls -o jsonpath='{.type}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-kubernetes.io/tls
-（教学推演样例；仅确认类型与 tls.crt 键存在，不输出私钥）
-```
-
-期望的类型是 kubernetes.io/tls，里面有 tls.crt 和 tls.key，并且和 Ingress 在同一个命名空间。证书的主题备用名称（SAN）列着它覆盖哪些名字，请求的主机名得在里面，证书链和有效期也要看。
-
-第一条命令会带出类型和一段公开证书编码，第二条只读类型。两条都不碰私钥。tls.key 在不在、证书链完不完整、证书当前有没有效，这两条命令都回答不了。示例里只打出一行类型，后面几项还没查。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。后续的只读校验也只到键在不在、公开证书这一层。
-
-</details>
-
 <a id="步骤-4分段请求定位故障层"></a>
-
-## 步骤 4：先打后端，再打 HTTPS 入口
-
-从同一个客户端发两次请求，一次直连 Service，一次走入口的握手和 HTTP，看入口多出来的那几段。
-
-### 操作
-
-```bash
-kubectl -n atlas-ingress exec client -- wget -T 2 -q -O - http://atlas-web/
-kubectl -n atlas-ingress exec client -- sh -c 'wget -T 2 -q -O - --no-check-certificate https://atlas.example.com/ --header "Host: atlas.example.com"'
-# 或从可访问入口的机器：curl -vk --resolve atlas.example.com:443:<入口地址> https://atlas.example.com/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-直连后端 Service：返回 atlas-web 正文
-经入口 HTTPS：握手完成，返回 200 与正文
-（教学推演样例；--no-check-certificate/-k 仅用于隔离证书校验，不代表生产可接受）
-```
-
-样例里后端 Service 回了正文，入口也握手成功、回了 200。这是两条路径各自通了，客户端能直连后端，控制器到后端却不一定通。
-
-握手或证书校验报错，就去看 SNI、公开证书、信任链和时间。已经收到 HTTP 响应，再按 Host/path 和控制器日志看路由和上游。404、502 只是线索，单看状态码定不了原因，应用自己也可能回这些码。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-本课模型在入口终止 TLS，后端走 HTTP，别的实现也可能给上游另配 TLS。--no-check-certificate 和 -k 只是在隔离测试里把证书校验摘出去，证明不了信任链没问题，也不能拿来当正式访问的配置。
-
-</details>
-
 <a id="步骤-5对照-gateway-api-的资源分工"></a>
-
-## 步骤 5：换成 Gateway API，同样分段看
-
-集群用的是 Gateway API 的话，先认清监听和路由各写在哪类对象里，再按同样的分段去读状态。
-
-### 操作
-
-```bash
-kubectl get gatewayclass
-kubectl get gateway,httproute -A
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-（教学推演样例：未安装 Gateway API CRD 时命令返回 No resources found 或资源类型不存在）
-```
-
-GatewayClass 代表基础设施实现，Gateway 写监听端口、协议和证书引用，HTTPRoute 写 HTTP 的匹配和转发，GRPCRoute 管 gRPC 路由。Ingress 可以和它们并存，能用到哪些能力看控制器支持什么。
-
-跨命名空间引用后端或证书，要按资源类型看 ReferenceGrant 这类授权。路由想挂到监听器上，还得看监听器允许哪些 Route。这两件事各有各的规则，别当成同一种引用。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-本步为教学推演。没装相应 CRD 时，kubectl 一般提示资源类型不存在。No resources found 也可能是类型装了、只是还没有对象，两种结果要分开读。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="ingress-控制器的控制循环与路由语义"></a>
-
-### 一份声明，怎么变成入口在用的配置
-
-Ingress 控制器 WATCH Ingress、IngressClass、Service、EndpointSlice 和 Secret 这些对象，生成自己的数据面配置。拿 nginx 实现来说，会生成 server/location 和 upstream，按实现加载或 reload，再按配置回填 status.loadBalancer。WATCH 走的是控制信息，真正的 HTTP/TLS 请求由入口数据面处理。
-
-Exact 是精确匹配路径。Prefix 按路径段匹配，/foo 能匹配 /foo 和 /foo/bar，匹配不了 /foobar。ImplementationSpecific 怎么解释由控制器决定。判断时要看实际加载进去的配置，API 对象写成功了不算数。
-
-本课在入口终止 TLS。secretName 指向同命名空间的 kubernetes.io/tls Secret，SAN 要覆盖请求的名字。SNI 决定多张证书里选哪张，HTTP 的 Host 和 path 决定后面的路由，一层出了问题，不能拿另一层的检查顶替。
-
-annotations 一般是各家实现的扩展，支持范围和 TLS 行为都不一样。常见的坑有 class 对不上、控制器没认领、Secret 放错命名空间、把某家私有注解当成通用语义，这些都值得一项项过。Address 为空只是条线索，还得结合认领记录和入口发布配置来判断。
-
 <a id="gateway-api-分工与分段排障方法"></a>
 
-### 从 Gateway 监听器到后端，一段段验
+第六部分 让应用互相找得到
 
-GatewayClass 对应基础设施实现，Gateway 的监听器写端口、协议和证书，HTTPRoute/GRPCRoute 写匹配和转发。跨命名空间的目标引用按类型看 ReferenceGrant，Route 和监听器的绑定范围也单独看。迁移前要先看当前实现支持什么，光把资源名一一换掉是不够的。
+集群内部的路已经全部通了，但用户在集群外面。多个网站怎样共用一个固定入口，HTTPS 在看到网页前做了什么，证书错和路由错又该怎么分清？
 
-概念上，请求从客户端出发，经过负载均衡器（LB）或 NodePort 这类入口，到网关数据面，再到后端 Service 对应的 Pod。实现也可能直接拿端点地址去连 Pod，所以别把每个逻辑对象都画成报文真的会经过的一层代理。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/ingress-tls) · 约 27 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-客户端直连后端只能算一组对照，控制器自己去连后端是另一条路。HTTP 测试要带对 Host，HTTPS 还要带对 SNI。curl -v 能把握手和 HTTP 响应分开，-k/--no-check-certificate 只在隔离测试里跳过证书校验，正式验证还是要把信任和域名都校验完。
+前面几课，集群内部的路都铺通了：跨节点网络能直连，Service 给会变的 Pod 挂上稳定地址，DNS 把名字翻译成 IP。
 
-404 常跟路由或默认后端有关，502 常跟上游交互失败有关，503 常跟没有可用后端有关，具体要读控制器和应用的记录。公开证书的有效期用 openssl x509 -enddate -noout 就能看，不用碰私钥。看到 502 就去换入口证书，看到 404 就重启后端，这两种反应都走错了层。
+现在只剩最后一个方向：用户在集群外面。浏览器里敲下 `https://notes.example.com`，请求怎么走进集群？
 
-</details>
+本课我们在集群里部署两个网站：notes（返回 `# 这里是 notes`）和 blog（返回 `# 这里是 blog`），从集群外的实验机 lab（192.0.2.14）向集群发请求。
 
-<details>
-<summary>看系统对象与关系</summary>
+实验域名都用文档域名 example.com，curl 里加 `--resolve` 直接指定目标节点地址，相当于替 DNS 作答。
 
-## 系统对象与关系
+## 三级台阶：NodePort、LoadBalancer 与 Ingress
 
-| 对象 | 观察线索 |
-| --- | --- |
-| 客户端 | 这次请求用的是什么名字和路径 |
-| Ingress 控制器 | 入口实际加载的是哪份配置 |
-| Ingress 对象 | Host 和路径是怎么匹配的 |
-| TLS Secret | 公开证书覆盖了哪些名字 |
-| 后端 Service | 后端端口映射到了哪里 |
-| 后端 Pod | 这次请求有没有拿到正文 |
+讲 Service 时我们见过第一级台阶：NodePort 在每台节点上开一个高位端口（比如 30080）对外接活。可没人会让用户记 192.0.2.11:30080，节点坏了还得换 IP。
 
-</details>
+于是有了第二级台阶：把 Service 的 type 写成 LoadBalancer，希望云厂商自动配一个固定公网地址并把流量转到各个节点的 NodePort 上。
 
-## 迁移练习
+我们在自建实验集群里建一个 LoadBalancer 类型的 notes-lb 看看：
 
-换一个场景，再用刚才的机制判断一次。
+```console
+[node-1]$ kubectl apply -f lb.yaml; sleep 5; kubectl get svc notes-lb; kubectl describe svc notes-lb | grep -A3 Events
+service/notes-lb created
+NAME       TYPE           CLUSTER-IP      EXTERNAL-IP   PORT(S)        AGE
+notes-lb   LoadBalancer   203.0.113.253   <pending>     80:31947/TCP   6s
+Events:                   <none>
+[lab]$ curl -s http://192.0.2.11:31947/
+# 这里是 notes
+```
 
-访问 https://atlas.example.com 回了 502，从客户端直连后端 Service 却能拿到正文。先查哪一项最有用？
+EXTERNAL-IP 一直停在 `<pending>`，也没有报错事件。Kubernetes 自己不会造负载均衡器，它只把愿望记在对象里，等云厂商的控制器来认领；自建集群里没有这个控制器，就一直等。
 
-1. 查控制器到后端的可达性与端口映射
-2. 更换 TLS 证书
-3. 修改 Ingress host 规则
-4. 重启 CoreDNS
+但同时它照常分到了 NodePort 31947，直接连节点端口是通的，说明 LoadBalancer 建立在 NodePort 之上。
+
+就算在公有云上拿到了外部地址，新的问题也来了：如果集群里有五十个网站，给每个 Service 都买一个 LoadBalancer 太浪费，证书也没法统一管。
+
+于是有了第三级台阶：Ingress。它让集群只暴露一个统一入口，收到 HTTP 请求后按域名和路径分给不同的 Service。
+
+实验前我们自己签了一套证书：根证书签中间证书，中间证书再签网站证书。删掉 notes-lb 后，先把两个网站的证书连同中间证书存成 Secret（专门存密钥一类内容的对象，第七部分细讲），再创建一份 Ingress 对象 sites，把 notes.example.com 交给 notes、把 blog.example.com 交给 blog：
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: sites, namespace: demo}
+spec:
+  ingressClassName: traefik                 # 交给哪个控制器
+  tls:
+  - {hosts: [notes.example.com], secretName: notes-tls}
+  - {hosts: [blog.example.com],  secretName: blog-tls}
+  rules:
+  - host: notes.example.com
+    http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: notes, port: {number: 80}}}}]}
+  - host: blog.example.com
+    http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: blog, port: {number: 80}}}}]}
+```
+
+提交证书和 Ingress，然后从 lab 访问 node-1 的 30080 端口：
+
+```console
+[node-1]$ kubectl create secret tls notes-tls --cert=pki/notes-chain.crt --key=pki/notes.key; kubectl create secret tls blog-tls --cert=pki/blog-chain.crt --key=pki/blog.key
+secret/notes-tls created
+secret/blog-tls created
+[node-1]$ kubectl apply -f ingress.yaml; sleep 3; kubectl get ingress
+ingress.networking.k8s.io/sites created
+NAME    CLASS     HOSTS                                ADDRESS   PORTS     AGE
+sites   traefik   notes.example.com,blog.example.com             80, 443   3s
+[lab]$ curl -sS -m 2 http://192.0.2.11:30080/
+curl: (7) Failed to connect to 192.0.2.11 port 30080: Connection refused
+```
+
+Ingress 创建成功了，域名也列得清清楚楚，但访问却直接被拒绝。原因和前面 LoadBalancer 一样：<strong>Ingress 本身只是一张写着转发愿望的声明，没有入口控制器去读它，集群里什么也不会发生。</strong>
+
+## 装上控制器：七层路由按 Host 分流
+
+我们装上入口控制器 Traefik v3.8.3（大家以前熟悉的 ingress-nginx 已宣布退役，维护至 2026 年 3 月）。
+
+看一眼 `traefik.yaml` 里的清单：它就是一个普通的 Deployment，加上一份 ClusterRole（授予读取这些对象的集群权限声明，第八部分细讲）允许它 watch Ingress、Service、EndpointSlice 和 Secret。
+
+外面再配一个把 80/443 映射到 30080/30443 的 NodePort Service 让集群外能连进来，没有任何内核特权。
+
+不改刚才那份 Ingress 的一个字，装完 Traefik 后直接从 lab 连同一个地址和端口，只换请求头里的 Host：
+
+```console
+[node-1]$ kubectl apply -f traefik.yaml 2>/dev/null; kubectl -n ingress rollout status deploy traefik | tail -1
+namespace/ingress configured
+serviceaccount/traefik created
+clusterrole.rbac.authorization.k8s.io/traefik created
+clusterrolebinding.rbac.authorization.k8s.io/traefik created
+ingressclass.networking.k8s.io/traefik created
+deployment.apps/traefik created
+configmap/traefik created
+service/traefik created
+deployment "traefik" successfully rolled out
+[node-1]$ kubectl -n ingress get pod,svc
+NAME                           READY   STATUS    RESTARTS   AGE
+pod/traefik-5c95d67998-jz7lq   1/1     Running   0          3s
+
+NAME              TYPE       CLUSTER-IP      EXTERNAL-IP   PORT(S)                      AGE
+service/traefik   NodePort   203.0.113.140   <none>        80:30080/TCP,443:30443/TCP   3s
+[lab]$ curl -s -w '[%{http_code}]\n' -H 'Host: notes.example.com' http://192.0.2.11:30080/
+# 这里是 notes
+[200]
+[lab]$ curl -s -w '[%{http_code}]\n' -H 'Host: blog.example.com' http://192.0.2.11:30080/
+# 这里是 blog
+[200]
+[lab]$ curl -s -w '[%{http_code}]\n' -H 'Host: other.example.com' http://192.0.2.11:30080/
+404 page not found
+[404]
+```
+
+三次访问的 IP 和端口完全一样，只有 HTTP 里的 Host 不同：notes 和 blog 各自到达对应服务，other.example.com 没有匹配规则，由入口自己直接回了一个 404。
+
+像这样拆开 HTTP 报文、按域名或路径分流，叫做七层路由。前面两课讲的 Service 只看 IP 和端口（四层），看不到 HTTP 里的域名。
+
+## 一次 HTTPS 请求：先握手，再说话
+
+上面走的是明文 HTTP，网线上谁都能看清内容。换到 HTTPS（30443 端口），我们用 `curl -sv` 带着实验根证书 `--cacert pki/root.crt` 访问一次 notes.example.com，把看到正文之前的过程拆开看。
+
+输出里的 Dec 25 18:01 是 UTC 时间，对应本地 12 月 26 日 02:01。
+
+```console
+[lab]$ curl --cacert pki/root.crt --resolve notes.example.com:30443:192.0.2.11 -sv https://notes.example.com:30443/ 2>&1 | grep -vE 'TLS header|bytes data|^[{}]|stream|Stream'
+* Added notes.example.com:30443:192.0.2.11 to DNS cache
+* Hostname notes.example.com was found in DNS cache
+*   Trying 192.0.2.11:30443...
+* Connected to notes.example.com (192.0.2.11) port 30443 (#0)
+...
+* TLSv1.3 (OUT), TLS handshake, Client hello (1):
+* TLSv1.3 (IN), TLS handshake, Server hello (2):
+* TLSv1.3 (IN), TLS handshake, Encrypted Extensions (8):
+* TLSv1.3 (IN), TLS handshake, Certificate (11):
+* TLSv1.3 (IN), TLS handshake, CERT verify (15):
+* TLSv1.3 (IN), TLS handshake, Finished (20):
+* TLSv1.3 (OUT), TLS change cipher, Change cipher spec (1):
+* TLSv1.3 (OUT), TLS handshake, Finished (20):
+...
+* Server certificate:
+*  subject: CN=notes.example.com
+*  start date: Dec 25 18:01:05 2026 GMT
+*  expire date: Jan  4 18:01:05 2027 GMT
+*  subjectAltName: host "notes.example.com" matched cert's "notes.example.com"
+*  issuer: CN=Lab Intermediate CA
+*  SSL certificate verify ok.
+...
+> GET / HTTP/2
+> Host: notes.example.com:30443
+...
+< HTTP/2 200 
+< content-type: text/plain; charset=utf-8
+< date: Fri, 25 Dec 2026 18:01:31 GMT
+< x-served-by: notes-566ddd4df-6hcvh
+< content-length: 18
+< 
+* Connection #0 to host notes.example.com left intact
+# 这里是 notes
+[lab]$ curl --cacert pki/root.crt --resolve notes.example.com:30443:192.0.2.11 -s -o /dev/null -w 'TCP 连上 %{time_connect}  握手完 %{time_appconnect}  首字节 %{time_starttransfer} 秒\n' https://notes.example.com:30443/
+TCP 连上 0.000433  握手完 0.008979  首字节 0.010424 秒
+```
+
+按时间顺序，这次请求清晰地分成三段。
+
+第一段是普通的 TCP 三次握手，0.4 毫秒连上 192.0.2.11:30443。
+
+第二段是 TLS 握手：客户端发 `Client hello` 报出自己支持的加密方式和要找的域名；服务器回 `Server hello`、拿出证书并用私钥签名（`CERT verify`），证明证书确实归自己。
+
+客户端核对三件事：谁签的（issuer）、名字对不对（subjectAltName matched）、有没有过期（expire date），全部通过才完成握手。
+
+第三段才在建好的加密通道里发 `GET /` 并拿到 `# 这里是 notes`。注意证书的作用是证明身份，真正加密网页内容的是握手期间临时商量出来的对称密钥。
+
+看最后那行耗时：TCP 连上只花了 0.4 毫秒，TLS 握手花了约 8.5 毫秒，总首字节 10.4 毫秒。这两台虚拟机离得很近，握手仍比建连慢得多，所以生产环境要尽量复用 HTTPS 长连接。
+
+## 证书链与 SNI：同端口怎么选证书
+
+这里有一个很自然的问题：notes.example.com 和 blog.example.com 共用同一个 IP 和 30443 端口，而且 HTTP 里的 Host 头要等加密建立之后才发。那在握手阶段，Traefik 怎么知道该递出哪一张证书？
+
+办法是在握手第一句 Client hello 里加一个字段，叫 SNI（Server Name Indication），由客户端提前报出自己要访问哪个域名。
+
+我们用 `openssl s_client` 换不同的 `-servername` 连同一个 192.0.2.11:30443，再把一次完整 HTTPS 请求在网线上的包抓下来，搜索里面有没有可读的明文字符串：
+
+```console
+[lab]$ openssl s_client -connect 192.0.2.11:30443 -CAfile pki/root.crt -servername notes.example.com < /dev/null 2>/dev/null | grep -E '^ *[0-9] s:|^ +i:|^Verify return code'
+ 0 s:CN=notes.example.com
+   i:CN=Lab Intermediate CA
+ 1 s:CN=Lab Intermediate CA
+   i:CN=Lab Root CA
+Verify return code: 0 (ok)
+[lab]$ openssl s_client -connect 192.0.2.11:30443 -CAfile pki/root.crt -servername blog.example.com < /dev/null 2>/dev/null | grep -E '^ *[0-9] s:|^ +i:|^Verify return code'
+ 0 s:CN=blog.example.com
+   i:CN=Lab Intermediate CA
+ 1 s:CN=Lab Intermediate CA
+   i:CN=Lab Root CA
+Verify return code: 0 (ok)
+[lab]$ openssl s_client -connect 192.0.2.11:30443 -CAfile pki/root.crt -noservername < /dev/null 2>/dev/null | grep -E '^ *[0-9] s:|^ +i:|^Verify return code'
+ 0 s:CN=notes.example.com
+   i:CN=Lab Intermediate CA
+ 1 s:CN=Lab Intermediate CA
+   i:CN=Lab Root CA
+Verify return code: 0 (ok)
+[lab]$ grep -aoE "[a-z]+\.example\.com|这里是|GET /" wire.txt | sort | uniq -c
+      1 notes.example.com
+```
+
+先看证书链。s: 是证书主人，i: 是签发人。Traefik 一次给了两张证书：第 0 张是网站证书，由 Lab Intermediate CA 签发；第 1 张是中间机构证书，由 Lab Root CA 签发。
+
+Lab Root CA 正是客户端 `-CAfile` 手里信任的根证书，这样从网站到中间再到根连成一条链，校验返回 0 (ok)。
+
+再看 SNI。换一个 `-servername`，Traefik 就换出对应的证书。用 `-noservername` 什么都不说时，则拿出我们配的默认证书（不同控制器处理方式不同，有的会直接拒绝握手）。
+
+最后一行抓包结果值得记住：网页正文「这里是」和 GET / 都加密成了乱码，但 notes.example.com 在网线上明文出现了一次，那就是 Client hello 里的 SNI。
+
+HTTPS 藏得住请求路径和内容，但普通配置下藏不住你访问了哪个域名。
+
+## 四种常见报错：分清停在握手还是停在路由
+
+实际排查 HTTPS 故障时，很多人看到报错就去改 Ingress 规则。下面四个实验把最常见的四种错放在一起对照：
+
+- 不给 `--cacert`，客户端不认识自签根证书；
+- 信任了根证书，但访问没有配证书的 shop.example.com（Traefik 拿出默认的 notes 证书）；
+- 握手时用 notes.example.com，进门后在 HTTP 头里故意写 `Host: shop.example.com`；
+- 临时把 notes-tls Secret 换成不带中间证书的那一份（实验完再换回完整证书链并重启 Traefik）。
+
+先猜一下：在情形 3 中，curl 用 `https://notes.example.com:30443/` 建立连接（所以 SNI 是 `notes.example.com`），但额外加了 `-H 'Host: shop.example.com'`。这次请求会报证书错误，还是返回 HTTP 404？
+
+1. 会报证书错误，因为 Host 和证书上的名字不一致
+2. 握手通过，进入加密通道后入口按 Host 找不到 shop 的规则，返回 404
+3. 正常返回 `# 这里是 notes`，因为 SNI 已经选定了 notes
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 1 项。
+答案：第 2 项。
 
-502 已经是 HTTP 层的回应，先看入口的上游配置、选到的端点、端口，以及从控制器所在的位置能不能连到后端。客户端直连通了，控制器到后端这条路还是要单独查。单凭 502 也定不了是哪一项错。
-
-证书的问题主要在握手校验阶段暴露，换入口证书对这个上游 502 帮不上忙。改 Host 规则要先有路由不匹配的证据，重启 CoreDNS 也代替不了解析和连接记录。把控制器错误日志和对应的 EndpointSlice 放在一起看，更容易分清是没端点、端口错了，还是路不通。
+SNI 发生在 TLS 握手阶段，客户端用 URL 里的 `notes.example.com` 核对证书通过了；进门后发出的 HTTP 请求里 `Host` 是 `shop.example.com`，入口按 `Host` 查路由表找不到规则，返回 404。
 
 </details>
 
-## 改变一个条件
+看四种情形的真实输出：
 
-<details>
-<summary>展开四种组合与验证方法（教学推演）</summary>
-
-入口已经能连上，证书和路径的问题怎么分开看？
-
-入口可达、配置已加载，客户端严格校验证书，SNI 和 Host 不变，证书链和域名都对，后端健康。只变证书有效期，以及请求路径能不能匹配业务路由。
-
-| 组别 | 证书有效期 | HTTP 请求路径 | 预期现象 | 为什么 | 怎样核对 |
-| --- | --- | --- | --- | --- | --- |
-| A | 当前仍有效 | 匹配业务路由 | TLS 校验通过，收到业务正文 | 证书校验和路径匹配都满足，请求转给健康的后端，拿到了正文。 | 把证书校验、请求路径和正文分别记下来，再和入口加载的规则对一遍。 |
-| B | 当前仍有效 | 没有业务路由匹配 | TLS 校验通过，收到默认处理响应 | 证书有效，可路径没匹配上业务规则，入口走了默认处理，回什么状态看配置。 | 先看 TLS 是否通过，再比 Host、pathType、请求路径和默认处理的记录。 |
-| C | 已经过期 | 匹配业务路由 | 证书过期，HTTP 请求未发出 | 严格校验先因为过期失败了，路径虽然能匹配，这次也没走到 HTTP 业务转发。 | 只读看公开证书的有效期和客户端时间，路径匹配规则另外单独读。 |
-| D | 已经过期 | 没有业务路由匹配 | 证书过期，HTTP 请求未发出 | 证书校验已经把请求拦住了，路径对不上的问题，这次 HTTP 请求还没机会暴露。 | 公开证书和已加载路径分开看、分开记，证书恢复以后还要再验一次 HTTP。 |
-
-</details>
-
-## 独立复现与预检
-
-只在可丢弃的测试集群里建临时 Namespace atlas-ingress，以及里面的 Deployment、Service、Secret 和 Ingress。集群要有可用的 IngressClass 和控制器，入口怎么访问要先弄清楚，节点能拉到 busybox:1.36.1。命令用的是 nginx class，先对一下目标实现是不是它。Namespace 和 /tmp/atlas-tls.key、/tmp/atlas-tls.crt 必须能由本课独占创建，文件已经存在就停下，不覆盖也不删。临时私钥只留在本地受控的地方，用完清掉。没有控制器时，只能记一句完整验证不支持。服务端 dry-run 要另外准备，下面的序列里没有这一支。碰到这几种情况就先停下：Namespace 不归本课，没有 IngressClass，镜像拉不到，或者入口不可达。弄清归属以后再清理。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-kubectl create namespace atlas-ingress
-kubectl get ingressclass
-kubectl -n atlas-ingress apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 1
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","printf '%s\n' atlas-web > /work/index.html; exec httpd -f -p 8080 -h /work"]
-        ports: [{containerPort: 8080}]
-        volumeMounts: [{name: work, mountPath: /work}]
-      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: atlas-web
-spec:
-  selector: {app: web}
-  ports: [{port: 80, targetPort: 8080}]
-EOF
-openssl req -x509 -nodes -newkey rsa:2048 -keyout /tmp/atlas-tls.key -out /tmp/atlas-tls.crt -days 2 -subj '/CN=atlas.example.com' -addext 'subjectAltName=DNS:atlas.example.com'
-kubectl -n atlas-ingress create secret tls atlas-tls --cert=/tmp/atlas-tls.crt --key=/tmp/atlas-tls.key
-kubectl -n atlas-ingress apply -f - <<'EOF'
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: atlas-web
-spec:
-  ingressClassName: nginx
-  tls:
-  - hosts: [atlas.example.com]
-    secretName: atlas-tls
-  rules:
-  - host: atlas.example.com
-    http:
-      paths:
-      - path: /
-        pathType: Prefix
-        backend:
-          service:
-            name: atlas-web
-            port:
-              number: 80
-EOF
-kubectl -n atlas-ingress get ingress atlas-web
-kubectl -n atlas-ingress run client --image=busybox:1.36.1 --restart=Never --command -- /bin/sh -ec 'exec sleep 600'
-kubectl -n atlas-ingress wait --for=condition=Ready pod/client --timeout=65s
-kubectl -n atlas-ingress exec client -- wget -T 2 -q -O - http://atlas-web/
-rm -f /tmp/atlas-tls.key /tmp/atlas-tls.crt
+```console
+# ① 不认识这个签发者
+[lab]$ curl -sS --resolve notes.example.com:30443:192.0.2.11 https://notes.example.com:30443/ 2>&1 | head -1
+curl: (60) SSL certificate problem: unable to get local issuer certificate
+# ② 证书上的名字对不上
+[lab]$ curl --cacert pki/root.crt --resolve shop.example.com:30443:192.0.2.11 -sS https://shop.example.com:30443/ 2>&1 | head -1
+curl: (60) SSL: no alternative certificate subject name matches target host name 'shop.example.com'
+# ③ 证书没问题，但没有这个网站的规则
+[lab]$ curl --cacert pki/root.crt --resolve notes.example.com:30443:192.0.2.11 -s -w '[%{http_code}]\n' -H 'Host: shop.example.com' https://notes.example.com:30443/
+404 page not found
+[404]
+# ④ 把证书换成不带中间证书的那一份，再访问
+[lab]$ curl --cacert pki/root.crt --resolve notes.example.com:30443:192.0.2.11 -sS https://notes.example.com:30443/ 2>&1 | head -1
+curl: (60) SSL certificate problem: unable to get local issuer certificate
+[lab]$ openssl s_client -connect 192.0.2.11:30443 -CAfile pki/root.crt -servername notes.example.com < /dev/null 2>/dev/null | grep -E '^ *[0-9] s:|^ +i:|^Verify return code'
+ 0 s:CN=notes.example.com
+   i:CN=Lab Intermediate CA
+Verify return code: 21 (unable to verify the first certificate)
 ```
 
-预期与验证：有合适的控制器、入口也发布对了，就能看它的地址和状态，再分别验后端 Service 和 HTTPS 入口。下面的命令实际只请求了后端 Service，没有完整的入口请求，也没有服务端 dry-run，所以不能记成入口已验证。自签证书只给隔离实验用，有效期 2 天，跳过校验拿到正文，不代表证书可信。只删本课自己生成的证书和私钥。
+这四类报错的分界线很清晰。
 
+①、②、④ 全部停在 TLS 握手阶段，都是客户端自己拒绝的（curl 退出码 60），HTTP 请求还没有发出去，服务端访问日志里什么也看不到。
 
-## 清理
+其中 ① 和 ④ 的 curl 报错一字不差，用 `openssl s_client` 看服务器递了几张证书就能分辨：④ 只递了第 0 张，少了中间证书，链条断在半路。
 
-先看清归属，再执行 kubectl delete namespace atlas-ingress --wait=true，然后执行 kubectl get namespace atlas-ingress --ignore-not-found，应当没有输出。删掉本课生成的本地临时证书和私钥，事先就有的或归属不明的文件不要动。只清本课的 Namespace 和临时文件，控制器和全局配置一概不改。
+浏览器有时缓存过中间证书或会自动补齐，所以 ④ 经常表现为「浏览器打得开，程序里 curl 报错」。
 
-## 关联实测
+③ 则是握手完全通过，进入 HTTP 阶段后，入口按 Host 找不到规则返回的 404。<strong>证书不对是客户端在握手时拒绝，改证书或信任链；返回 404 是入口路由没匹配上，改 Ingress 规则。</strong>
 
-本条采用阅读与自行验证，复现条件见上文。
+## 加密到哪里为止，以及控制器的控制循环
+
+把完整证书链换回并重启 Traefik 后，我们追问一个关键问题：客户端到 Traefik 之间是加密的，那 Traefik 到后端 notes Pod 这一段也是加密的吗？
+
+我们在 Traefik 所在节点的网卡上抓它发往后端的包（存进 back.txt），再对照 notes Pod 和 Service 的 IP：
+
+```console
+[lab]$ curl --cacert pki/root.crt --resolve notes.example.com:30443:192.0.2.11 -s https://notes.example.com:30443/
+# 这里是 notes
+[node-1]$ grep -aoE "IP [0-9.]+ > [0-9.]+|GET / HTTP.*|(Host|X-Forwarded-[A-Za-z]+|X-Real-Ip): .*" back.txt
+IP 198.51.100.58.37794 > 198.51.100.73.8080
+GET / HTTP/1.1
+GET / HTTP/1.1
+Host: notes.example.com:30443
+X-Forwarded-For: 198.51.100.1
+X-Forwarded-Host: notes.example.com:30443
+X-Forwarded-Port: 30443
+X-Forwarded-Proto: https
+X-Forwarded-Server: traefik-5c95d67998-qkw5s
+X-Real-Ip: 198.51.100.1
+[node-1]$ kubectl get pods -l app=notes -o custom-columns=NAME:.metadata.name,IP:.status.podIP; kubectl get svc notes; kubectl -n ingress get pod -o custom-columns=NAME:.metadata.name,IP:.status.podIP
+NAME                    IP
+notes-566ddd4df-6hcvh   198.51.100.176
+notes-566ddd4df-qdkzg   198.51.100.73
+NAME    TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)   AGE
+notes   ClusterIP   203.0.113.89   <none>        80/TCP    61s
+NAME                       IP
+traefik-5c95d67998-qkw5s   198.51.100.58
+```
+
+这段输出里藏着三条重要事实。
+
+第一，在 Traefik 发往后端的网线上，直接读出了明文 `GET / HTTP/1.1`。加密在入口处就解开了，这种常见做法叫做 TLS 终止（TLS Termination）。如果想让后半段也加密，需要应用自己启 HTTPS，或留到第九部分的服务网格处理。
+
+第二，Traefik 添上了 `X-Forwarded-Proto: https` 告诉应用用户侧是加密的，但 `X-Forwarded-For` 和 `X-Real-Ip` 写的却是 198.51.100.1（node-1 的 cni0），不是 lab 的 192.0.2.14。
+
+因为 Traefik 自己走的是默认 Cluster 模式的 NodePort，进门前源地址已被 SNAT 改写，这正是 Service 一课讲过的 `externalTrafficPolicy`。生产里要保留真实源 IP，需改用 Local 或由前端负载均衡器透传。
+
+第三，Traefik 发包的目的地是 198.51.100.73:8080（notes Pod IP），而不是 Service 的 ClusterIP 203.0.113.89。它自己盯着 EndpointSlice 挑后端，Service 在这里只起提供名单的作用。
+
+另外，入口控制器同样是一个标准的控制循环。我们新增一份 `extra.yaml` 把 new.example.com 指给 notes，计时看多久生效、控制器有没有重启：
+
+```console
+[node-1]$ cat extra.yaml; kubectl apply -f extra.yaml; A=$(date +%s%N); until curl -sf -o /dev/null -H "Host: new.example.com" http://192.0.2.11:30080/; do sleep 0.02; done; echo "$(( ($(date +%s%N)-A)/1000000 )) 毫秒后生效"
+# 新增一条规则：new.example.com 也去 notes
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: extra, namespace: demo}
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: new.example.com
+    http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: notes, port: {number: 80}}}}]}
+ingress.networking.k8s.io/extra created
+19 毫秒后生效
+[node-1]$ kubectl -n ingress get pod
+NAME                       READY   STATUS    RESTARTS   AGE
+traefik-5c95d67998-qkw5s   1/1     Running   0          18s
+```
+
+几十毫秒后新域名就通了，Traefik 的重启次数依然是 0。它盯着 API Server 里的 Ingress 变化，在内存里实时更新转发表。
+
+## Gateway API：把一张纸拆给三种人
+
+Ingress 足够好用，但它有两个历史包袱。一是端口、证书、域名和转发规则全挤在同一份对象里，集群管理员和应用开发者不好分权。
+
+二是按比例灰度分流这类常见需求没写进标准字段，只能靠各家控制器自己的注解，换控制器就得重写。
+
+Kubernetes 官方已宣布 Ingress API 冻结不再加新功能（仍是稳定版，无移除计划），推荐的新一代标准是 Gateway API。
+
+它把原来的一份 Ingress 拆成三种对象，对应三种角色：基础设施提供者建 `GatewayClass`，集群管理员在 ingress 命名空间建 `Gateway`（管开哪些端口、用哪张证书、允许哪些命名空间挂路由）。
+
+应用开发者在自己的 demo 命名空间只写 `HTTPRoute`，专门管域名和分流权重。
+
+我们装上 Gateway API v1.7.0 的 CRD（自定义资源定义，用来给集群扩充新对象类型，第九部分细讲），给 Traefik 打开 `--providers.kubernetesgateway` 参数，准备一份把 canary.example.com 按 90 比 10 分给 notes 和 blog 的配置。Traefik 容器内部把 HTTP 入口听在 8000 端口，前面的 NodePort Service 把节点的 30080 转到它的 8000，所以下面 `listeners` 写 8000、外部访问仍走 30080：
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass                 # 基础设施提供者：用哪种实现
+metadata: {name: traefik}
+spec: {controllerName: traefik.io/gateway-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway                      # 集群管理员：开哪些端口、用哪张证书、谁可以挂上来
+metadata: {name: front, namespace: ingress}
+spec:
+  gatewayClassName: traefik
+  listeners:
+  - {name: web, port: 8000, protocol: HTTP, allowedRoutes: {namespaces: {from: All}}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute                    # 应用开发者：哪个域名去哪个 Service，各占多少
+metadata: {name: canary, namespace: demo}
+spec:
+  parentRefs: [{name: front, namespace: ingress}]
+  hostnames: [canary.example.com]
+  rules:
+  - backendRefs: [{name: notes, port: 80, weight: 90}, {name: blog, port: 80, weight: 10}]
+```
+
+提交这份配置，查看三类对象的状态，再从 lab 连续请求 200 次验证分流比例：
+
+```console
+[node-1]$ kubectl apply -f gateway.yaml; sleep 5; kubectl get gatewayclass; kubectl -n ingress get gateway; kubectl get httproute canary -o json | jq -c ".status.parents[0].conditions[] | {type,status,reason}"
+gatewayclass.gateway.networking.k8s.io/traefik created
+gateway.gateway.networking.k8s.io/front created
+httproute.gateway.networking.k8s.io/canary created
+NAME      CONTROLLER                      ACCEPTED   AGE
+traefik   traefik.io/gateway-controller   True       5s
+NAME    CLASS     ADDRESS   PROGRAMMED   AGE
+front   traefik             True         5s
+{"type":"Accepted","status":"True","reason":"Accepted"}
+{"type":"ResolvedRefs","status":"True","reason":"ResolvedRefs"}
+[lab]$ for i in $(seq 200); do curl -s -H "Host: canary.example.com" http://192.0.2.11:30080/ | head -1; done | sort | uniq -c
+     20 # 这里是 blog
+    180 # 这里是 notes
+```
+
+除了权限切分和标准权重字段（Traefik 按权重轮流，200 次恰好 180 比 20），每种对象还有清晰的 status 条件（Accepted、ResolvedRefs、Programmed）。写错引用或被权限拒绝时就能直接看到原因，而 Ingress 出了错，对象上往往看不出来。
+
+下面这张互动图把一次 HTTPS 请求依次走过的 TCP 建连、TLS 握手（SNI 与证书链核对）、加密 HTTP 请求（Host 查路由）与明文转发到 Pod 串成四段：先点「下一步」走完正常流程，再切换不同故障逐步推进，看请求分别停在哪一段。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/ingress-tls)
+
+## 总结
+
+LoadBalancer 搭在 NodePort 之上，入口控制器自己也要靠它们暴露到集群外；Ingress 本身只是一份声明，靠普通 Deployment 跑起来的入口控制器以控制循环把规则翻译成七层路由。
+
+HTTPS 在发 HTTP 之前先做 TLS 握手，靠第一句里的明文 SNI 挑选证书并核对完整证书链，加密通常在入口终止再以明文 HTTP 直连 Pod。
+
+排障时先分清是客户端握手报错（证书链、签发者或域名不符）还是入口回 404（Host 没命中规则）。面向未来，Gateway API 把职责拆给了三类角色并补齐了标准权重与状态反馈。
+
+到这里，集群内外的所有网络通路都已经打通：Pod 跨节点直连，Service 稳住后端，DNS 解析名字，外部请求也能按域名加密进来。
+
+可全部打通之后，新的麻烦马上出现：如果测试命名空间里的程序也能直接连上生产服务甚至数据库，怎么把入口和出口收紧？下一课我们来看网络策略。
+
+## 换个地方想一想
+
+运维刚给 `notes.example.com` 换了一张新证书。用浏览器打开网页正常，但集群外的监控脚本用 `curl https://notes.example.com/` 却报 `curl: (60) SSL certificate problem: unable to get local issuer certificate`，而 Ingress 的访问日志里查不到这条请求。最可能的原因是什么？
+
+1. Ingress 里的 `host` 规则拼错了，入口把请求拦掉了
+2. 服务器 Secret 里只放了网站证书、漏掉了中间证书，导致证书链不完整，curl 在 TLS 握手阶段就拒绝了连接
+3. notes Pod 没有启 HTTPS，导致入口转发失败
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 2 项。
+
+退出码 60 且服务端访问日志里没有任何记录，说明连接停在 TLS 握手阶段被客户端拒绝，还没到 Ingress 路由或后端转发这一步。浏览器有时会缓存或自动补全中间证书，而 curl 严格依赖服务器递出完整证书链，用 `openssl s_client` 检查服务器返回的证书张数即可确认。
+
+</details>
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测，同一次会话（02:01:06 至 02:02:38）；Kubernetes v1.34.10，Traefik v3.8.3，Gateway API v1.7.0，lab 使用 curl 7.76.1 与 OpenSSL 3.2.2。实验使用临时自签三级证书与 example.com 文档域名，全部地址为文档网段真实值。
 
-教学推演：IngressClass、规则、Secret 类型和请求结果均为教学推演，未在真实集群执行。Ingress TLS 结构、pathType 和 Gateway API 模型依据已登记的官方文档，实际状态码、地址回报与数据面行为仍取决于控制器。
+- [Ingress (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/services-networking/ingress/>)：Ingress 七层路由概念与 API 冻结说明
+- [Gateway API (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/services-networking/gateway/>)：Gateway API 概念及从 Ingress 迁移指引
+- [Gateway API Roles and Personas](<https://gateway-api.sigs.k8s.io/docs/concepts/roles-and-personas/>)：GatewayClass、Gateway 与 HTTPRoute 三种角色分工
+- [Ingress NGINX Retirement](<https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/>)：ingress-nginx 退役与维护终止公告
+- [RFC 8446: TLS 1.3](<https://www.rfc-editor.org/rfc/rfc8446#section-2>)：TLS 1.3 握手次序与证书验证规范
+- [RFC 6066: TLS Extensions (SNI)](<https://www.rfc-editor.org/rfc/rfc6066#section-3>)：ClientHello 中明文 SNI 扩展的定义
+- [Traefik Kubernetes Ingress Provider v3.8](<https://doc.traefik.io/traefik/v3.8/reference/install-configuration/providers/kubernetes/kubernetes-ingress/>)：Traefik 作为 Ingress 控制器的配置与默认证书机制
 
-配套现场实验未覆盖入口和 TLS。此 lab 的现有序列只包含后端访问，没有完整 HTTPS 或无控制器 dry-run 命令，不能视作已经完成这些验证。证书排查限于公开证书与键存在性，不读取私钥内容，生成临时私钥的路径需预先独占检查。
-
-内容修订：1。
-
-- [Kubernetes 文档：Ingress（含 TLS）](<https://kubernetes.io/docs/concepts/services-networking/ingress/>)
-- [Kubernetes 文档：Ingress 控制器](<https://kubernetes.io/docs/concepts/services-networking/ingress-controllers/>)
-- [Kubernetes 文档：Gateway API](<https://kubernetes.io/docs/concepts/services-networking/gateway/>)
-- [Gateway API 官方文档](<https://gateway-api.sigs.k8s.io/>)
-
-</details>
-
-## 关联课程与演练
-
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
-- [外部域名偶尔慢，集群内名字却很快](dns-path.md)
-- [清晨一批节点接连失联，新补的节点却没事](missing-rule.md)
-- [加了一条出站策略，DNS 还查得动吗](network-policy.md)
-- [请求一直成功，发布却卡住了](rollout.md)
-
-上一篇：[外部域名偶尔慢，集群内名字却很快](dns-path.md) · 下一篇：[加了一条出站策略，DNS 还查得动吗](network-policy.md)
+上一篇：[DNS：名字怎样变成地址](dns-path.md) · 下一篇：[网络策略：默认全通，怎样收紧](network-policy.md)
 
 ---
 

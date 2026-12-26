@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {el,button,link,showDialog,download} from './ui/dom.js';
-import {catalog,loadIndex,loadItem,prepareArchive} from './data.js';
-import {emptyArchive,newAttempt,randomId,cachedReplay,appendEvent,validateArchive,LIMITS,FORMAT,VERSION} from './state.js';
+import {catalog,parts as outline,loadIndex,loadItem,prepareArchive} from './data.js';
+import {emptyArchive,newAttempt,itemFor,randomId,cachedReplay,appendEvent,validateArchive,LIMITS,FORMAT,VERSION} from './state.js';
 import {home,courses,cases,labs} from './ui/pages.js';
 const main=document.querySelector('#main');
 const root=new URL('.',location.href).pathname, storageKey=`kube-atlas:v1:${root}`;
@@ -9,11 +9,15 @@ let archive=emptyArchive(), lastSaved=null, locked=false, validator, cleanup=()=
 const archiveErrors=new Map(),preparedAttempts=new WeakSet();
 const archiveChanged='另一个标签页刚存了新记录，刷新后再来一次。';
 const replacementFailed='这次没能保存，原来的记录还在。先导出一份，再试一次。';
-export const ctx={catalog,archiveErrors,get archive(){return archive},get recent(){return archive.attempts.filter(a=>a&&catalog.has(a.itemId)&&Array.isArray(a.events)&&a.events.length).at(-1)},get validator(){return validator},loadItem,
+export const ctx={catalog,get parts(){return outline},archiveErrors,get archive(){return archive},get recent(){return archive.attempts.filter(a=>a&&catalog.has(a.itemId)&&Array.isArray(a.events)&&a.events.length).at(-1)},get validator(){return validator},loadItem,
  routeFor:item=>`#/${item.group==='incidents'?'case':'learn'}/${item.id}`,
- notify,save,replay:a=>cachedReplay(a,catalog.get(a.itemId),validator),
- async observations(){return observations ??= await (await import('./data.js')).json('./data/observations.json?v=4')},
- active(item){let a=archive.attempts.find(a=>a?.id===archive.active[item.id]&&!archiveErrors.has(a));if(!a){if(archive.attempts.length>=LIMITS.attempts)throw new Error('记录满了，先导出，再清理一些练习。');a=newAttempt(item);archive.attempts.push(a);archive.active[item.id]=a.id;save()}return a},
+ notify,save,replay:a=>cachedReplay(a,itemFor(catalog,a),validator),
+ async observations(){return observations ??= await (await import('./data.js')).json('./data/observations.json?v=5')},
+ active(item){
+  let a=archive.attempts.find(a=>a?.id===archive.active[item.id]&&!archiveErrors.has(a));
+  // An imported archive may point at the revision 1 text. Keep that record, and go on with the latest attempt at this text.
+  if(a&&a.revision!==item.revision){a=archive.attempts.filter(a=>a?.itemId===item.id&&a.revision===item.revision&&!archiveErrors.has(a)).at(-1);if(a){archive.active[item.id]=a.id;save()}}
+  if(!a){if(archive.attempts.length>=LIMITS.attempts)throw new Error('记录满了，先导出，再清理一些练习。');a=newAttempt(item);archive.attempts.push(a);archive.active[item.id]=a.id;save()}return a},
  event(item,attempt,type,data={}){
   const next=appendEvent(attempt,item,type,data,validator);
   const previous=archive.attempts;archive.attempts=previous.map(a=>a?.id===attempt.id?next:a);
@@ -70,8 +74,9 @@ async function render(){
  else if(parts[0]==='records')view=await (await import('./ui/records.js')).records(ctx,parts[1]);
  else if(['case','learn'].includes(parts[0])&&catalog.has(parts[1])){
  const item=await loadItem(parts[1]);if((item.group==='incidents')!==(parts[0]==='case'))throw new Error('这篇内容的链接变了，请从目录重新打开。');
- view=await (await import(item.group==='incidents'?'./ui/case.js':'./ui/lesson.js')).mount(ctx,item);
- }else view={node:el('section',{class:'reading'},el('h1',{},'这页没有找到'),el('p',{},'可以从目录再找找。'),link('打开课程','#/courses'))};
+ view=await (await import(item.group==='incidents'?'./ui/case.js':item.sections?'./ui/article.js':'./ui/lesson.js')).mount(ctx,item,Number(parts[2])||0);
+ }else if(parts[0]==='learn'&&outline.some(p=>p.lessons.some(x=>x.id===parts[1])))view=(await import('./ui/course.js')).unwritten(ctx,parts[1]);
+ else view={node:el('section',{class:'reading'},el('h1',{},'这页没有找到'),el('p',{},'可以从目录再找找。'),link('打开课程','#/courses'))};
  if(token!==serial){view.destroy?.();return}main.replaceChildren(view.node??view);cleanup=view.destroy??(()=>{});document.title=`${main.querySelector('h1')?.textContent??'Kube Atlas'} · Kube Atlas`;window.scrollTo(0,0);
  view.ready?.();
  }catch(error){if(token!==serial)return;main.replaceChildren(el('section',{class:'reading'},el('h1',{},'这页没能打开'),el('p',{},error.message),button('重试',render,'primary')))}

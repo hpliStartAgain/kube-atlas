@@ -1,0 +1,64 @@
+{
+  "contrast": true,
+  "id": "cluster-ops",
+  "nodes": [
+    "版本偏差",
+    "证书",
+    "控制面组件",
+    "节点维护",
+    "PDB 与工作负载",
+    "备份与恢复"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "先升 apiserver，再升控制器，最后升 kubelet",
+      "先把所有 kubelet 升完，再处理控制面",
+      "先把 etcd 升到最新主版本，再处理 Kubernetes",
+      "先把 kubectl 升到 1.36，再升其他组件"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl version\nkubectl get nodes -o wide",
+      "focus": 0,
+      "output": "Client Version: v1.34.x\nServer Version: v1.34.x\nnodes: VERSION v1.34.x（教学推演样例）",
+      "title": "先把各组件的实际版本列出来"
+    },
+    {
+      "command": "# 仅在获准登录控制面节点时执行（只读）：\nkubeadm certs check-expiration",
+      "focus": 1,
+      "output": "CERTIFICATE AUTHORITY 各证书剩余有效期（教学推演样例）\nkubeadm 默认证书有效期 1 年，CA 10 年",
+      "title": "只读看证书还剩多久"
+    },
+    {
+      "command": "kubectl get --raw '/readyz?verbose'\nkubectl -n kube-system get pods -o wide\nkubectl get --raw '/livez?verbose'",
+      "focus": 2,
+      "output": "readyz check passed\nkube-system: apiserver/etcd/controller-manager/scheduler Pod Running\n（教学推演样例）",
+      "title": "API 就绪和组件状态，分开读"
+    },
+    {
+      "command": "kubectl get pdb -A\nkubectl drain <node-name> --ignore-daemonsets --dry-run=server\nkubectl get node <node-name> -o jsonpath='{.spec.unschedulable}'",
+      "focus": 3,
+      "output": "（教学推演样例：dry-run 列出将被驱逐的 Pod，不真正驱逐；PDB 不允许时报告等待）",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "强行删掉这个 Pod，再接着驱逐",
+          "跳过这个 Pod，宣布维护完成",
+          "等着重试，直到预算允许",
+          "把节点的 Ready 改成 NotReady"
+        ]
+      },
+      "title": "先读预算，再看 drain 预演"
+    },
+    {
+      "command": "# 只读规划，不执行升级：\nkubeadm upgrade plan\nkubectl get nodes -o wide",
+      "focus": 5,
+      "output": "（教学推演样例：upgrade plan 列出可用版本与组件升级建议，不改变集群）",
+      "title": "升级顺序和回退材料，先写清楚"
+    }
+  ]
+}

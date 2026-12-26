@@ -1,78 +1,45 @@
-// veth-pair：一端的 TX 就是另一端的 RX。一次 ping 在四个接口上各留下 RX、TX 计数；关掉 host-b，计数停在桥前。
+// veth-pair：一次 curl 的前四个帧怎样越过 veth。每一步写明谁在动、帧头里的地址、两张邻居表。
 import { frame, css, txt } from './_kit.js';
 
-export const IFS = ['peer-a', 'host-a', 'host-b', 'peer-b'];
-export const init = () => ({ c: Object.fromEntries(IFS.map((k) => [k, { rx: 0, tx: 0 }])), arp: false, down: false, last: null });
-// 一次 ping。首次要先 ARP，每个接口收发各 2 帧（实测）；ARP 已缓存后各 1 帧（示意）。
-export function ping(s) {
-  const frames = s.arp ? 1 : 2;
-  const add = (k, rx, tx) => { s.c[k].rx += rx; s.c[k].tx += tx; };
-  if (s.down) {
-    // 请求出了左端，进了桥，host-b 关着，出不去
-    add('peer-a', 0, 1); add('host-a', 1, 0);
-    s.last = { sent: 1, recv: 0, rc: 1, reach: 1 };
-  } else {
-    IFS.forEach((k) => add(k, frames, frames));
-    s.arp = true;
-    s.last = { sent: 1, recv: 1, rc: 0, reach: 3 };
-  }
-  return s.last;
-}
-export const flags = (s, k) => (k === 'host-b' && s.down ? 'DOWN' : k === 'peer-b' && s.down ? 'UP, NO-CARRIER' : 'UP');
+const H = '02:..:01:0a', C = '02:..:00:0a';
+export const STEPS = [
+  { at: 'h', dir: 0, t: '宿主机上的 curl 要访问 198.51.100.11。查路由，从 veth-a 直接送。可是对方的 MAC 还不知道。', f: null, h: '没有记录', c: '没有记录' },
+  { at: 'w', dir: 1, t: '先广播一句 ARP：谁是 198.51.100.11？veth-a 的发送函数把它交给对端 eth0，算作 eth0 收到。', f: ['ARP 询问', H, 'ff:ff:..:ff:ff', '谁是 .11，请告诉 .1'], h: '正在问', c: '没有记录' },
+  { at: 'c', dir: 0, t: 'notes-a 的内核一看，问的正是自己。它顺手记下提问者的 MAC，省得回头再问。', f: null, h: '正在问', c: '.1 是 ' + H },
+  { at: 'w', dir: -1, t: '回答只发给提问者一个，目的地址不再是广播。', f: ['ARP 回答', C, H, '.11 在 ' + C], h: '正在问', c: '.1 是 ' + H },
+  { at: 'w', dir: 1, t: '宿主机记下答案，一直等着的 SYN 立刻填好目的 MAC，发了出去。', f: ['TCP SYN', H, C, '.1:58008 到 .11:8080'], h: '.11 是 ' + C, c: '.1 是 ' + H },
+  { at: 'w', dir: -1, t: '容器里的 TCP 层回一个 SYN+ACK。到这里 notes 进程还没有醒，都是内核在 curl 占用的 CPU 上做的。', f: ['TCP SYN+ACK', C, H, '.11:8080 到 .1:58008'], h: '.11 是 ' + C, c: '.1 是 ' + H },
+];
 
 export default function mount(host, ctx = {}) {
   css('veth-pair', '');
-  let s = init(), base = init().c, moving = -1;
-  const f = frame(host, 'veth-pair', { label: '两对 veth 接在一座桥上，每个接口的收发计数', render: draw, onSay: ctx.onSay });
-  f.btn('ping 一次', () => {
-    base = JSON.parse(JSON.stringify(s.c));
-    const first = !s.arp && !s.down, r = ping(s);
-    const end = () => { moving = -1; draw(); f.say(r.rc ? 'peer-a 发出去了，host-a 也收到了，可 host-b 关着，桥送不出去。1 发 0 收。peer-b 自己还是 UP。' : first ? '通了。四个接口各收各发 2 帧：一来一回的 ARP，加一来一回的 ICMP。' : 'ARP 已经缓存，这次每个接口只多 1 收 1 发（示意）。'); };
-    f.seq([0, 1, 2, 3].slice(0, r.reach + 1).map((k) => () => { moving = k; draw(); }).concat(end), 300);
-  });
-  f.seg('host-b', [[false, 'UP'], [true, 'DOWN']], false, (v) => { s.down = v; f.say(v ? 'host-b 关了。peer-b 那头还显示 UP，只是多了 NO-CARRIER。再 ping 一次。' : 'host-b 重新打开，再 ping 一次。'); draw(); });
-  f.btn('计数清零', () => { s = init(); base = init().c; f.say('计数清零，ARP 缓存也清掉了。'); draw(); });
-
-  function draw() {
-    const N = !f.wide, W = f.W, top = 26;
-    // 三个空间：左端、宿主、右端
-    const zones = N ? null : [[0, W * 0.24, '左端空间'], [W * 0.24, W * 0.76, '宿主空间'], [W * 0.76, W, '右端空间']];
-    let o = '';
-    if (zones) zones.forEach(([a, b, t], i) => { o += `<rect x="${a}" y="${top}" width="${b - a}" height="190" fill="${i === 1 ? 'var(--shoal-2)' : 'var(--sea)'}" opacity="${i === 1 ? 0.5 : 1}" stroke="var(--rule)"/>` + txt(a + 10, top + 20, t, 't'); });
-    const X = N ? [0, 1, 2, 3].map((k) => 14 + k * 0) : [W * 0.12, W * 0.34, W * 0.66, W * 0.88];
-    if (!N) {
-      const y = top + 80;
-      o += `<rect x="${W * 0.42}" y="${y - 18}" width="${W * 0.16}" height="36" rx="2" fill="var(--land)" stroke="var(--land-line)"/>` + txt(W / 2, y + 5, 'br-lab', 'm', { a: 'middle', w: 500 });
-      // 两根 veth 管道，和接到桥上的线
-      [[0, 1], [2, 3]].forEach(([a, b]) => { o += `<line x1="${X[a]}" x2="${X[b]}" y1="${y}" y2="${y}" stroke="var(--ink-3)" stroke-width="8" stroke-linecap="round"/>`; });
-      o += `<line x1="${X[1]}" x2="${W * 0.42}" y1="${y}" y2="${y}" stroke="var(--ink-3)" stroke-width="2"/><line x1="${W * 0.58}" x2="${X[2]}" y1="${y}" y2="${y}" stroke="var(--ink-3)" stroke-width="2"/>`;
-      o += txt((X[0] + W * 0.24) / 2, y - 14, 'veth 对', 's', { a: 'middle' }) + txt((X[3] + W * 0.76) / 2, y - 14, 'veth 对', 's', { a: 'middle' });
-      IFS.forEach((k, i) => {
-        const down = flags(s, k) !== 'UP', hot = moving === i;
-        o += `<circle cx="${X[i]}" cy="${y}" r="13" fill="${hot ? 'var(--route)' : 'var(--sea)'}" stroke="${down ? 'var(--bad)' : 'var(--ink-2)'}" stroke-width="2"/>`;
-        o += txt(X[i], y + 40, k, 'm', { a: 'middle', w: 500 }) + txt(X[i], y + 58, flags(s, k), 's', { a: 'middle', f: down ? 'var(--bad)' : 'var(--ok)' });
-        const d = s.c[k], b = base[k];
-        o += txt(X[i], y + 86, `RX ${d.rx}`, 'm', { a: 'middle', f: d.rx > b.rx ? 'var(--route)' : 'var(--ink)' }) + txt(X[i], y + 104, `TX ${d.tx}`, 'm', { a: 'middle', f: d.tx > b.tx ? 'var(--route)' : 'var(--ink)' });
-      });
-    } else {
-      // 窄屏竖排：一行一个接口
-      IFS.forEach((k, i) => {
-        const y = top + 20 + i * 62 + (i >= 2 ? 34 : 0), down = flags(s, k) !== 'UP', hot = moving === i;
-        o += `<circle cx="16" cy="${y}" r="11" fill="${hot ? 'var(--route)' : 'var(--sea)'}" stroke="${down ? 'var(--bad)' : 'var(--ink-2)'}" stroke-width="2"/>`;
-        o += txt(38, y - 2, k, 'm', { w: 500 }) + txt(38, y + 16, `${['左端空间', '宿主', '宿主', '右端空间'][i]} · ${flags(s, k)}`, 's', { f: down ? 'var(--bad)' : undefined });
-        const d = s.c[k], b = base[k];
-        o += txt(W - 80, y + 4, `RX ${d.rx}`, 'm', { a: 'end', f: d.rx > b.rx ? 'var(--route)' : 'var(--ink)' }) + txt(W, y + 4, `TX ${d.tx}`, 'm', { a: 'end', f: d.tx > b.tx ? 'var(--route)' : 'var(--ink)' });
-        if (i < 3) o += `<line x1="16" x2="16" y1="${y + 12}" y2="${y + (i === 1 ? 84 : 50)}" stroke="var(--ink-3)" stroke-width="${i === 1 ? 2 : 6}"/>`;
-      });
-      o += `<rect x="40" y="${top + 20 + 62 + 30}" width="120" height="26" rx="2" fill="var(--land)" stroke="var(--land-line)"/>` + txt(50, top + 20 + 62 + 48, 'br-lab', 'm');
-    }
-    const ry = N ? top + 20 + 3 * 62 + 34 + 44 : top + 220;
-    const L = s.last;
-    o += txt(0, ry, L ? `ping：${L.sent} 发 ${L.recv} 收，rc=${L.rc}` : 'ping：还没发', 'm', { f: L ? (L.rc ? 'var(--bad)' : 'var(--ok)') : 'var(--ink-3)' });
-    o += txt(0, ry + 22, N ? '首次 ping 各 +2 为实测' : '首次 ping 每个接口 RX、TX 各 +2 为实测；ARP 已缓存后的 +1 为示意', 's', { f: 'var(--ink-3)' });
-    f.draw(o, ry + 30);
+  let i = 0;
+  const f = frame(host, 'veth-pair', { label: '一个请求怎样越过一对 veth', render: draw, onSay: ctx.onSay });
+  const next = f.btn('下一步', () => { i = Math.min(i + 1, STEPS.length - 1); go(); });
+  const again = f.btn('重来', () => { i = 0; go(); });
+  function side(x, y, w, h, title, ip, mac, nic, neigh, on) {
+    const N = !f.wide;
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="${on ? 'var(--route-wash)' : 'var(--sea)'}" stroke="var(--${on ? 'route' : 'ink-3'})" stroke-width="${on ? 1.8 : 1.1}"/>` +
+      txt(x + 12, y + 24, title, 'h', { z: N ? 14 : 16 }) + txt(x + 12, y + 50, nic, 'm', { w: 600 }) + txt(x + 12, y + 70, ip, 'm', { z: N ? 11 : 13 }) + txt(x + 12, y + 89, mac, 's', { z: N ? 11 : 12 }) +
+      txt(x + 12, y + 118, '邻居表', 't') + txt(x + 12, y + 137, neigh, 'm', { z: N ? 11 : 13 });
   }
-  draw();
-  f.say('peer-a 在左端空间，peer-b 在右端空间，中间是宿主上的桥。ping 一次看计数。');
+  function draw() {
+    const s = STEPS[i], N = !f.wide, W = f.W, bw = N ? (W - 16) / 2 : 270, h = 152, y = 4;
+    let o = side(0, y, bw, h, '宿主机 node-1', '198.51.100.1', H, 'veth-a', s.h, s.at === 'h') + side(W - bw, y, bw, h, '容器 notes-a', '198.51.100.11', C, 'eth0', s.c, s.at === 'c');
+    const L = N ? bw / 2 : bw, R = N ? W - bw / 2 : W - bw, wy = N ? y + h + 26 : y + 46, live = s.dir;
+    const col = live ? 'route' : 'ink-3';
+    if (N) o += `<path d="M${L} ${y + h}V${wy}M${R} ${y + h}V${wy}" stroke="var(--${col})" stroke-width="1.6" fill="none"/>`;
+    const a = live < 0 ? R : L, b = live < 0 ? L : R, pad = N ? 0 : 6 * (live < 0 ? -1 : 1);
+    o += `<path d="M${a + pad} ${wy}H${b - pad}" stroke="var(--${col})" stroke-width="2"${live ? ` marker-end="${f.arrow('route')}"` : ''}/>`;
+    const fy = N ? wy + 14 : wy + 16, fw = N ? W : Math.min(300, W - 2 * bw - 40), fx = N ? 0 : (W - fw) / 2;
+    if (s.f) {
+      o += `<rect x="${fx}" y="${fy}" width="${fw}" height="92" rx="3" fill="var(--land)" stroke="var(--route)"/>` + txt(fx + 12, fy + 22, s.f[0], 'h', { z: 14 }) +
+        txt(fx + 12, fy + 43, '源 MAC   ' + s.f[1], 's') + txt(fx + 12, fy + 61, '目的 MAC ' + s.f[2], 's') + txt(fx + 12, fy + 80, s.f[3], 's');
+    } else o += txt(W / 2, fy + 34, '线上没有东西', 't', { a: 'middle' });
+    f.draw(o, N ? fy + 98 : y + h + 8);
+    next.set({ disabled: i === STEPS.length - 1 }); again.set({ disabled: i === 0 });
+  }
+  function go() { f.say(STEPS[i].t); draw(); }
+  go();
   return { update() {}, destroy: () => f.destroy() };
 }

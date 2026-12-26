@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { catalogs } from './helpers/lessons.mjs';
 const root = path.resolve(process.argv[2] ?? 'web');
 const { reviewReasons, recentAttempts, lastActivity, activeItemIds } = await import(
   pathToFileURL(path.join(root, 'ui/records.js'))
@@ -11,9 +11,7 @@ const { newAttempt, appendEvent, emptyArchive, validateArchive } = await import(
   pathToFileURL(path.join(root, 'state.js'))
 );
 const { validateModelValues } = await import(pathToFileURL(path.join(root, 'models.js')));
-const catalog = new Map();
-for (const entry of JSON.parse(await readFile(path.join(root, 'data', 'index.json'), 'utf8')))
-  catalog.set(entry.id, JSON.parse(await readFile(path.join(root, 'data', 'items', `${entry.id}.json`), 'utf8')));
+const { current, first: catalog } = catalogs(pathToFileURL(root + path.sep));
 const lesson = catalog.get('pid-proc'),
   incident = catalog.get('service-selector');
 const add = (a, item, type, data) => appendEvent(a, item, type, data, validateModelValues);
@@ -44,6 +42,11 @@ assert.deepEqual(
 assert.deepEqual([...activeItemIds([view, a, b])].sort(), [lesson.id, incident.id].sort());
 const doc = { ...emptyArchive(), attempts: [a, b, view], active: { [lesson.id]: a.id, [incident.id]: b.id } };
 assert.deepEqual(validateArchive(JSON.stringify(doc), catalog, validateModelValues), doc);
+const article = current.get('pid-proc');
+let reading = newAttempt(article);
+reading = add(reading, article, 'predict', { index: 0, choice: (article.predictions[0].answer + 1) % article.predictions[0].choices.length });
+reading = add(reading, article, 'quiz', { choice: (article.quiz.answer + 1) % article.quiz.choices.length });
+assert.deepEqual(reviewReasons(reading, article), ['第 1 道预测题答错过', '课后题答错过']);
 console.log(
   'PASS review reasons retain wrong choices, last actual action controls ordering, navigation does not reorder practice, active IDs derive from events, archive schema unchanged'
 );

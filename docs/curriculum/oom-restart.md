@@ -620,9 +620,9 @@ journalctl -k --since '-10m' | grep 'Memory cgroup out of memory' | tail -1
 <details>
 <summary>继续读相关主题</summary>
 
-- [进程以 137 退出，谁杀的？](memory-oom.md)
-- [内存只给 50 MiB，怎么写完了 80 MiB 的文件？](page-cache.md)
-- [Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+- [内存上限与 OOM：退出码 137 是谁留下的](memory-oom.md)
+- [页缓存：不算占用的占用](page-cache.md)
+- [节点压力与驱逐：机器自己撑不住的时候](node-pressure.md)
 - [CPU 只用了三成，p99 为什么快到 2 秒？](cpu-latency.md)
 
 </details>

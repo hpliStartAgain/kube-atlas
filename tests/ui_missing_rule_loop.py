@@ -14,7 +14,7 @@ def main():
  with server()as origin,sync_playwright()as p:
   browser=p.chromium.launch(executable_path=CHROME,headless=True);page=browser.new_page(viewport={'width':390,'height':844});page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(origin+'/#/case/missing-rule');page.wait_for_selector('#command-input');box=page.locator('#command-input');box.fill(SCRIPT);assert box.input_value()==SCRIPT;box.scroll_into_view_if_needed();page.screenshot(path=str(out/'390-loop-input.png'));box.press('Enter')
-  result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');const {simulationFor}=await import('./state.js?v=4');const i='missing-rule',a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[i]),s=ctx.replay(a),{engine,scenario}=simulationFor(i);return {events:a.events,observation:s.observations.at(-1),health:engine.health(s.world,scenario)}}")
+  result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');const {simulationFor}=await import('./state.js?v=5');const i='missing-rule',a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[i]),s=ctx.replay(a),{engine,scenario}=simulationFor(i);return {events:a.events,observation:s.observations.at(-1),health:engine.health(s.world,scenario)}}")
   assert len(result['events'])==1 and result['events'][0]['data']['line']==SCRIPT,result
   assert result['observation']['code']==0 and result['observation']['changed'],result
   assert result['health']['ok']and result['health']['value']==6,result

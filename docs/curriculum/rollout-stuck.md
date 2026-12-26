@@ -580,9 +580,9 @@ kubectl -n "$NS" rollout undo deployment/web && kubectl -n "$NS" rollout status 
 <details>
 <summary>继续读相关主题</summary>
 
-- [请求一直成功，发布却卡住了](rollout.md)
-- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
-- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
+- [滚动发布：新旧交替，不丢请求，坏版本停在半路](rollout.md)
+- [探针：活着不等于能干活](probes.md)
+- [控制循环：看一眼，补一点，再看一眼](controllers.md)
 - [发布 3.8.0 后，订单服务一直在重启](probe-loop.md)
 
 </details>

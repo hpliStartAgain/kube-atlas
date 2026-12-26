@@ -1,0 +1,61 @@
+{
+  "id": "shim-task",
+  "nodes": [
+    "配置",
+    "containerd",
+    "shim",
+    "Task",
+    "进程"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "退出记录和管理器当前的运行期望",
+      "镜像 blob 是否齐全、摘要是否一致",
+      "snapshotter 插件具备哪些支持能力",
+      "容器地址和默认路由有没有记录"
+    ]
+  },
+  "revision": 1,
+  "scene": "runtime",
+  "steps": [
+    {
+      "command": "containerd --version\nctr version",
+      "focus": 1,
+      "output": "实测节选：containerd=1.7.29；ctr Client Version=v1.7.29；Server Version=v1.7.29；rc=0。",
+      "title": "版本号，要在两个地方读"
+    },
+    {
+      "command": "kubectl -n \"$NS\" get pod web-a -o json\nctr -n k8s.io tasks ls\n# 仅核对自有容器对应行与 /proc/$OWN_PID/status",
+      "focus": 3,
+      "output": "实测投影：taskStatus=RUNNING；podContainerIDEqualsMatchedTaskID=true；taskPIDEqualsContainerPID=true。",
+      "title": "拿容器 ID 去对 Task"
+    },
+    {
+      "command": "# 只读本次进程的 PPid，再读取该父进程 cmdline\ncat /proc/\"$OWN_PID\"/status\ntr '\\0' ' ' < /proc/\"$OWN_PPID\"/cmdline",
+      "focus": 2,
+      "output": "实测投影：shimBinary=containerd-shim-runc-v2；shimArgumentMatchesSandboxID=true；shimArgumentMatchesContainerID=false。",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "两个业务容器共用同一个 PID namespace",
+          "shim 参数应该分别等于两个业务容器的 ID",
+          "同一个 shim 可以管理多个 Task"
+        ]
+      },
+      "title": "它的父进程是 shim"
+    },
+    {
+      "command": "ctr -n \"$CTRD_NS\" containers info \"$OWN_ID\"\nctr -n \"$CTRD_NS\" tasks ls",
+      "focus": 0,
+      "output": "教学推演：containers info 仍有 Spec、Runtime、SnapshotKey；tasks ls 无该 ID。",
+      "title": "配置记录还在，Task 呢"
+    },
+    {
+      "command": "# 只读本次容器 /proc/$OWN_PID/cgroup，再读对应 v2 控制文件\ncat \"$OWN_CGROUP/cpu.max\" \"$OWN_CGROUP/memory.max\"",
+      "focus": 4,
+      "output": "实测节选：cpu.max=10000 100000；memory.max=33554432；实验清理后 ownTaskRemaining=0，ownCgroupRemaining=false。",
+      "title": "追到进程实际受的限额"
+    }
+  ]
+}

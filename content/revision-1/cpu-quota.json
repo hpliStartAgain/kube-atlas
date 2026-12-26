@@ -1,0 +1,60 @@
+{
+  "id": "cpu-quota",
+  "nodes": [
+    "可运行任务",
+    "周期预算",
+    "CPU 执行",
+    "节流等待",
+    "统计采样"
+  ],
+  "quiz": {
+    "answer": 0,
+    "choices": [
+      "父组的预算仍然在卡这个叶组",
+      "叶组设成 max 后就不受祖先带宽限制",
+      "父组的计数只反映同级其他任务被限流"
+    ]
+  },
+  "revision": 1,
+  "scene": "cpu",
+  "steps": [
+    {
+      "command": "cat /proc/self/cgroup\nfindmnt -t cgroup,cgroup2",
+      "focus": 4,
+      "output": "旧 v1：2:cpu,cpuacct:/atlas-demo\n新 v2：0::/atlas-demo\nv1：cpu.cfs_quota_us / cpu.cfs_period_us\nv2：cpu.max",
+      "title": "先看是 v1 还是 v2，进程到底在哪个组"
+    },
+    {
+      "command": "python3 -c \"print(20000/100000)\"\n# 历史组：cat cpu.cfs_quota_us cpu.cfs_period_us cpu.stat",
+      "focus": 1,
+      "output": "0.2\n历史：wall=5.05s cpu_user=1.03s cpu_sys=0.01s\nnr_periods=51 nr_throttled=51\nthrottled_time=4024684812 ns",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "每个线程各有 20 ms，约 20 ms 墙钟后用完",
+          "整组共用 100 ms，什么时候用完看权重",
+          "整组共用 20 ms，约 10 ms 墙钟后用完"
+        ]
+      },
+      "title": "20 ms 一个周期，折合多少核"
+    },
+    {
+      "command": "# 固定脚本建立独立叶组并从组外采样\n(c / \"cpu.max\").write_text(\"100000 100000\")\n# 同一段 2 秒单线程计算",
+      "focus": 2,
+      "output": "wallSeconds≈2.000\nuserSeconds=2.016603\nΔnr_periods=21\nΔnr_throttled=0\nΔthrottled_usec=0",
+      "title": "先跑一遍 1 核基线"
+    },
+    {
+      "command": "(c / \"cpu.max\").write_text(\"20000 100000\")\n# 同一计算前后读取 cpu.stat",
+      "focus": 3,
+      "output": "wallSeconds≈2.000\nuserSeconds≈0.426671\nΔnr_periods=21\nΔnr_throttled=21\nΔthrottled_usec=1632851",
+      "title": "把预算压到 0.2 核"
+    },
+    {
+      "command": "(c / \"cpu.max\").write_text(\"100000 100000\")\n# 新叶组再跑相同 2 秒计算",
+      "focus": 4,
+      "output": "userSeconds=2.018397\nΔnr_periods=20\nΔnr_throttled=0\nΔthrottled_usec=0\nemptyAfter=true（全部样本）",
+      "title": "把预算放回去，再跑一次"
+    }
+  ]
+}

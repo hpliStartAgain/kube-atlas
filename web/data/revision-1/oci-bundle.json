@@ -1,0 +1,67 @@
+{
+  "id": "oci-bundle",
+  "nodes": [
+    "程序",
+    "rootfs",
+    "配置",
+    "内核",
+    "进程"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "程序架构和宿主架构是否一致",
+      "mountinfo 里 procfs 的挂载视角",
+      "PT_INTERP 路径和新根里的共享库",
+      "cgroup 的 pids.current 和任务上限"
+    ]
+  },
+  "revision": 1,
+  "scene": "oci",
+  "steps": [
+    {
+      "command": "set -eu\n# 只在可丢弃 Linux 的 root shell 中，位于 Linux 实验包目录执行。\ntest \"$(id -u)\" -eq 0\ntest -f /sys/fs/cgroup/cgroup.controllers\npython3 - <<'CHECK'\nfrom pathlib import Path\nassert {'cpu','memory','pids'} <= set(Path('/sys/fs/cgroup/cgroup.subtree_control').read_text().split())\nCHECK\nrunc --version\nWORK=$(mktemp -d /tmp/atlas-bundle.XXXXXXXX)\nexport WORK\nCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -trimpath -o \"$WORK/lab-init\" lab-init.go\nmkdir -p \"$WORK/bundle/rootfs/proc\" \"$WORK/bundle/rootfs/dev\" \"$WORK/state\"\ninstall -m 0555 \"$WORK/lab-init\" \"$WORK/bundle/rootfs/lab-init\"",
+      "focus": 0,
+      "output": "教学推演：rootfs/ 下只有 lab-init、proc/、dev/；静态程序不要求 /bin/sh。",
+      "title": "先把静态程序放进去"
+    },
+    {
+      "command": "python3 - <<'CONFIG'\nimport json,os,pathlib,secrets\nw=pathlib.Path(os.environ['WORK'])\nc={\n 'ociVersion':'1.2.0',\n 'root':{'path':'rootfs','readonly':True},\n 'hostname':'atlas-container',\n 'process':{'terminal':False,'user':{'uid':65534,'gid':65534},\n   'args':['/lab-init'],'env':['PATH=/'],'cwd':'/',\n   'noNewPrivileges':True,\n   'capabilities':{k:[] for k in ['bounding','effective','inheritable','permitted','ambient']},\n   'rlimits':[{'type':'RLIMIT_NOFILE','hard':64,'soft':64}]},\n 'mounts':[\n   {'destination':'/proc','type':'proc','source':'proc','options':['nosuid','nodev','noexec']},\n   {'destination':'/dev','type':'tmpfs','source':'tmpfs','options':['nosuid','noexec','size=1m','mode=755']}],\n 'linux':{'cgroupsPath':'/atlas-manual-'+secrets.token_hex(4),\n   'resources':{'cpu':{'quota':100000,'period':100000},'memory':{'limit':134217728},'pids':{'limit':32}},\n   'namespaces':[{'type':t} for t in ['pid','mount','uts','ipc','network','cgroup']],\n   'rootfsPropagation':'private'}}\n(w/'bundle/config.json').write_text(json.dumps(c,indent=2))\nCONFIG",
+      "focus": 2,
+      "output": "教学推演：ociVersion=1.2.0；root.path=rootfs；process.args=[\"/lab-init\"]；cwd=/；user=65534:65534。",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "create 能成功，到 start 才去解析根目录",
+          "create 会失败，准备不出要用的根目录",
+          "create 沿用旧根，访问文件时才出错"
+        ]
+      },
+      "title": "入口和根目录，分别写在哪"
+    },
+    {
+      "command": "python3 - <<'READ'\nimport json,os,pathlib\nc=json.loads((pathlib.Path(os.environ[\"WORK\"])/\"bundle/config.json\").read_text())\nfor k in [\"namespaces\",\"cgroupsPath\",\"resources\"]: print(k,c[\"linux\"][k])\nprint(\"mounts\",c[\"mounts\"])\nREAD",
+      "focus": 3,
+      "output": "教学推演：namespaces 包含 pid/mount/uts/ipc/network/cgroup；mounts 含 proc 与 tmpfs；memory.limit=134217728；pids.limit=32。",
+      "title": "哪些字段改视角，哪些字段定预算"
+    },
+    {
+      "command": "python3 -m json.tool \"$WORK/bundle/config.json\"\ntest -x \"$WORK/bundle/rootfs/lab-init\"\nfile \"$WORK/bundle/rootfs/lab-init\"",
+      "focus": 1,
+      "output": "教学推演：JSON 可解析；目标为 Linux amd64 静态可执行文件。",
+      "title": "启动前，先把输入查一遍"
+    },
+    {
+      "command": "runc --root \"$WORK/state\" create --bundle \"$WORK/bundle\" atlas-demo > \"$WORK/init.log\" 2> \"$WORK/init.err\"\nrunc --root \"$WORK/state\" state atlas-demo",
+      "focus": 3,
+      "output": "实测节选：status=created；cpu.max=100000 100000；memory.max=134217728；pids.max=32。",
+      "title": "create 之后，读状态和限额"
+    },
+    {
+      "command": "runc --root \"$WORK/state\" start atlas-demo\nrunc --root \"$WORK/state\" state atlas-demo\nsleep 4\ncat \"$WORK/init.log\"\nrunc --root \"$WORK/state\" state atlas-demo\nrunc --root \"$WORK/state\" delete atlas-demo\nrunc --root \"$WORK/state\" list --format json",
+      "focus": 4,
+      "output": "实测节选：running → stopped；程序内 pid=1、ppid=0；CapEff=0；NoNewPrivs=1；Seccomp=0；delete 后独立 list=[]。",
+      "title": "启动、等它退出、再删掉"
+    }
+  ]
+}

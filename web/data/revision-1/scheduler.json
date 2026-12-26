@@ -1,0 +1,63 @@
+{
+  "id": "scheduler",
+  "nodes": [
+    "API Server",
+    "调度队列",
+    "过滤",
+    "打分",
+    "绑定",
+    "kubelet"
+  ],
+  "quiz": {
+    "answer": 2,
+    "choices": [
+      "重启目标节点的 kubelet，重新上报容量",
+      "把 imagePullPolicy 改为 IfNotPresent",
+      "降低 Pod 的 CPU requests，或释放已有 requests 额度",
+      "调低容器 CPU limits，减少资源占用"
+    ]
+  },
+  "revision": 1,
+  "scene": "schedule",
+  "steps": [
+    {
+      "command": "kubectl -n atlas-lab get pod schedule-check -o json",
+      "focus": 4,
+      "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true\n}",
+      "title": "先记下能跑时的绑定状态"
+    },
+    {
+      "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  nodeSelector:\n    atlas.example/zone: nonexistent\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab get pod schedule-check -o json",
+      "focus": 2,
+      "output": "{\n  \"phase\": \"Pending\",\n  \"bound\": false,\n  \"condition\": {\n    \"type\": \"PodScheduled\",\n    \"status\": \"False\",\n    \"reason\": \"Unschedulable\",\n    \"message\": \"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\"\n  }\n}",
+      "predict": {
+        "answer": 2,
+        "choices": [
+          "调度器给某个节点补上标签，然后绑定 Pod",
+          "Pod 已绑定，但容器启动失败并进入 CrashLoopBackOff",
+          "Pod 保持 Pending，原因是 Unschedulable，未绑定节点",
+          "等待超时后，强制绑定到负载最低的节点"
+        ]
+      },
+      "title": "只加一个不存在的 nodeSelector 值"
+    },
+    {
+      "command": "kubectl -n atlas-lab get pods -o wide\nkubectl -n atlas-lab get endpointslices -l kubernetes.io/service-name=atlas-web -o yaml\nkubectl -n atlas-lab exec client -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 0,
+      "output": "web-a   1/1   Running   192.0.2.11\nweb-b   1/1   Running   192.0.2.12\nschedule-check   0/1   Pending   <none>\nendpointslice: web-a(ready=true), web-b(ready=true)\n\natlas-web-b",
+      "title": "这一个 Pod 在等，别的请求怎么样？"
+    },
+    {
+      "command": "kubectl -n atlas-lab delete pod schedule-check\nkubectl -n atlas-lab apply -f - <<'EOF'\napiVersion: v1\nkind: Pod\nmetadata:\n  name: schedule-check\nspec:\n  restartPolicy: Never\n  containers:\n  - name: app\n    image: busybox:1.36.1\n    command: [\"/bin/sh\",\"-ec\",\"exec sleep 600\"]\nEOF\nkubectl -n atlas-lab wait --for=condition=Ready pod/schedule-check --timeout=65s\nkubectl -n atlas-lab exec schedule-check -- wget -T 2 -q -O - http://atlas-web/",
+      "focus": 4,
+      "output": "{\n  \"phase\": \"Running\",\n  \"bound\": true,\n  \"rc\": 0,\n  \"body\": \"atlas-web-a\"\n}",
+      "title": "去掉条件再重建，从新 Pod 发请求"
+    },
+    {
+      "command": "kubectl -n atlas-lab describe pod schedule-check\nkubectl describe node <node-name>\nkubectl get node <node-name> -o jsonpath='{.status.allocatable}'",
+      "focus": 2,
+      "output": "Events: Warning  FailedScheduling  0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector.\nnode: Taints <none>（教学样例）\nallocatable: cpu 1900m, memory 3Gi（教学样例，以实际节点为准）",
+      "title": "用事件分清是标签、资源还是污点"
+    }
+  ]
+}

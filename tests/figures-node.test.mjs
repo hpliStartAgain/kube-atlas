@@ -1,93 +1,61 @@
 // SPDX-License-Identifier: MIT
 // Run: node --test tests/figures-node.test.mjs
-// 内核与运行时 22 课机制图：只测计算部分，并核对图中实测值与课程 JSON 一致。
+// 机制图的计算部分。只测算错会误导读者的不变量，不测文案；页面上的表现由 tests/ui_figures.py 检查。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
+import { article, outputs } from './helpers/lessons.mjs';
 
 const ROOT = new URL('../', import.meta.url);
-const KERNEL = ['overlay-copy', 'page-cache', 'memory-oom', 'cpu-quota', 'pids-limit', 'pid-proc', 'ns-handles', 'mount-propagation', 'root-switch', 'signals', 'capabilities'];
-const RUNTIME = ['oci-bundle', 'runc-life', 'image-snapshot', 'volume-mount', 'cri-sandbox', 'shim-task', 'veth-pair', 'bridge-fdb', 'cni-ipam', 'route-nat', 'vxlan-mtu'];
-const load = (id) => import(new URL(`web/figures/${id}.js`, ROOT));
-// 课程 JSON 里所有命令输出拼在一起，用来核对实测值
-const outputs = (group, id) => JSON.parse(readFileSync(new URL(`content/${group}/${id}.json`, ROOT), 'utf8')).steps.map((s) => s.output).join('\n');
-const has = (group, id, ...xs) => { const o = outputs(group, id); xs.forEach((x) => assert.ok(o.includes(x), `${id} 的课程输出里应有 ${x}`)); };
+const path = (p) => new URL(p, ROOT);
+const load = (id) => import(path(`web/figures/${id}.js`));
+const FILES = readdirSync(path('web/figures/')).filter((f) => f.endsWith('.js') && !f.startsWith('_')).map((f) => f.slice(0, -3));
+const LESSONS = JSON.parse(readFileSync(path('content/course/syllabus.json'), 'utf8')).parts.flatMap((p) => p.lessons.map((l) => l.id));
+const written = (id) => existsSync(path(`content/course/${id}.md`));
+const cited = (id) => [...article(id).matchAll(/^::figure ([a-z0-9-]+)\s*$/gm)].map((m) => m[1]);
+// 图里标为实测的数要能在课文或实测输出里找到
+const has = (id, ...xs) => { const o = outputs(id); for (const x of xs) assert.ok(o.includes(String(x)), `${id} 的课文里应有 ${x}`); };
+// 固定种子的随机数，出错时可以原样重放
+const dice = (seed) => () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32; };
+const oneOf = (r, xs) => xs[Math.floor(r() * xs.length)];
 
-test('每个模块可在 Node 导入、默认导出 mount、压缩前不超过 14 KB', async () => {
-  for (const id of [...KERNEL, ...RUNTIME, '_kit']) {
-    const size = statSync(new URL(`web/figures/${id}.js`, ROOT)).size;
-    assert.ok(size <= 14336, `${id}.js ${size} B`);
-    const m = await load(id);
-    if (id !== '_kit') assert.equal(typeof m.default, 'function', id);
+test('每个图模块都能在 Node 导入，默认导出 mount', async () => {
+  for (const id of FILES) assert.equal(typeof (await load(id)).default, 'function', id);
+});
+
+test('课与图对得上：引用的图都在，没有多余的图', () => {
+  const used = new Set();
+  for (const id of LESSONS) {
+    if (written(id)) for (const f of cited(id)) { assert.ok(FILES.includes(f), `${id} 引用了不存在的图 ${f}`); used.add(f); }
+    // 还没改写的旧课，页面按课 id 找图
+    else if (existsSync(path(`content/revision-1/${id}.json`))) { assert.ok(FILES.includes(id), `旧课 ${id} 没有图`); used.add(id); }
+  }
+  assert.deepEqual(FILES.filter((f) => !used.has(f)), [], '没有课用到的图');
+});
+
+// 一课的图代码连同共用框架，压缩后要放得进 TCP 的初始窗口（RFC 6928：10 个报文段，每段 1460 字节），
+// 这样一个来回就能取完。读者实际下载的是压缩后的大小，所以不限制源文件大小。
+test('每课的图代码压缩后不超过 14600 字节', () => {
+  const gz = (f) => gzipSync(readFileSync(path(`web/figures/${f}.js`)), { level: 6 }).length;
+  for (const id of LESSONS) {
+    const figs = written(id) ? cited(id) : FILES.filter((f) => f === id);
+    const kits = new Set(figs.flatMap((f) => [...readFileSync(path(`web/figures/${f}.js`), 'utf8').matchAll(/from '\.\/(_[\w-]+)\.js/g)].map((m) => m[1])));
+    const total = [...figs, ...kits].reduce((a, f) => a + gz(f), 0);
+    assert.ok(total <= 14600, `${id} 的图共 ${total} 字节`);
   }
 });
 
-test('overlay-copy：copy-up、whiteout、重建、换容器', async () => {
-  const m = await load('overlay-copy');
-  const s = m.init();
-  assert.equal(m.append(s, 'base.txt'), 'copied');
-  assert.equal(m.append(s, 'base.txt'), 'again');
-  assert.deepEqual(m.view(s, 'base.txt'), { v: 'base +changed', from: 'upper' });
-  assert.equal(s.low['base.txt'], 'base');
-  m.remove(s, 'gone.txt');
-  assert.equal(m.view(s, 'gone.txt'), null);
-  assert.equal(s.low['gone.txt'], 'keep lower');
-  m.recreate(s, 'gone.txt');
-  assert.deepEqual(m.view(s, 'gone.txt'), { v: 'keep lower', from: 'upper' });
-  m.reset(s);
-  assert.equal(m.view(s, 'base.txt').from, 'lower');
-  has('kernel', 'overlay-copy', 'whiteout=character device 0:0', 'restoredMergedContent="keep lower\\n"');
-});
+// ---- 进程、内核与容器 ----
 
-test('page-cache：普通文件水位停在上限下，tmpfs 顶满', async () => {
-  const m = await load('page-cache');
-  const f = m.level('file', 80);
-  assert.ok(f.measured && f.usage < m.LIMIT && Math.abs(f.usage * 1048576 - m.MEASURED.usage) < 1);
-  assert.ok(f.dropped > 30 && f.disk + f.dirty === 80);
-  assert.equal(m.MEASURED.usage - m.MEASURED.inactive, m.MEASURED.ws);
-  const t = m.level('tmpfs', 80);
-  assert.ok(t.full && t.usage <= m.LIMIT && t.dropped === 0);
-  assert.equal(m.level('tmpfs', 40).full, false);
-  has('kernel', 'page-cache', `usage=${m.MEASURED.usage}`, `cache ${m.MEASURED.cache}`, `inactive_file ${m.MEASURED.inactive}`, String(m.MEASURED.ws));
-});
-
-test('memory-oom：第 5 次申请触发组内 OOM，外部 kill 与 fork 失败痕迹不同', async () => {
-  const m = await load('memory-oom');
-  let s = m.init();
-  for (let i = 0; i < 4; i++) assert.equal(m.alloc(s), 'ok');
-  assert.equal(m.alloc(s), 'oom');
-  assert.deepEqual(m.traces(s), { exit: 137, oomKill: 1, log: true, errno: null });
-  s = m.init(); m.killOutside(s);
-  assert.deepEqual(m.traces(s), { exit: 137, oomKill: 0, log: false, errno: null });
-  s = m.init(); m.forkInDeadNs(s);
-  assert.deepEqual(m.traces(s), { exit: null, oomKill: 0, log: false, errno: 'ENOMEM' });
-  has('kernel', 'memory-oom', 'allocated 40 MB', 'exit_code=137', 'memory.limit_in_bytes=52428800');
-});
-
-test('cpu-quota：整组共享配额，两个线程 10 ms 用完', async () => {
-  const m = await load('cpu-quota');
-  assert.deepEqual([m.plan(20, 2).run, m.plan(20, 2).wait, m.plan(20, 2).throttled], [10, 90, true]);
-  assert.equal(m.plan(20, 1).run, 20);
-  assert.equal(m.plan(100, 1).throttled, false);
-  assert.equal(m.plan(100, 2).throttled, true);
-  assert.equal(m.plan(20, 1).cpuMax, '20000 100000');
-  const q = m.MEASURED[20], b = m.MEASURED[100];
-  has('kernel', 'cpu-quota', `userSeconds≈${q.user}`, `Δnr_throttled=${q.throttled}`, `Δthrottled_usec=${q.usec}`, `userSeconds=${b.user}`, `Δnr_throttled=${b.throttled}`);
-});
-
-test('pids-limit：线程也占名额', async () => {
-  const m = await load('pids-limit');
-  const s = m.init();
-  for (let i = 0; i < 3; i++) m.addThread(s);
-  assert.deepEqual([m.procs(s), m.current(s)], [1, 4]);
-  assert.equal(m.fork(s), 'ok');
-  assert.equal(m.runPs(s), 'EAGAIN');
-  assert.equal(m.addThread(s), 'EAGAIN');
-  m.joinThread(s);
-  assert.equal(m.runPs(s), 'ok');
-  m.psDone(s);
-  assert.equal(m.current(s), 4);
-  has('kernel', 'pids-limit', 'pids.current=4', 'cgroup.threads 行数=4', 'cgroup.procs 行数=1', 'pids.max=5');
+test('process-birth：fork 多出进程，exec 不换编号，wait 之后子进程消失', async () => {
+  const m = await load('process-birth');
+  const at = m.STAGES.map((_, stage) => m.view({ stage }));
+  assert.deepEqual(at.map((v) => v.child), [false, true, true, true, false]);
+  assert.equal(at[1].program, '/usr/bin/bash');
+  assert.equal(at[2].program, '/bin/true');
+  assert.deepEqual(at.slice(1, 4).map((v) => v.memory), ['shared', 'own', 'none']);
+  has('process-birth', m.PARENT, m.CHILD, 'execve("/bin/true"');
 });
 
 test('pid-proc：重挂 /proc 前后，/proc/self 与 getpid 的关系', async () => {
@@ -98,200 +66,401 @@ test('pid-proc：重挂 /proc 前后，/proc/self 与 getpid 的关系', async (
   s.remount = true;
   v = m.psView(s);
   assert.ok(v.self === 1 && v.selfEqualsGetpid && v.rows.length === 2);
-  has('kernel', 'pid-proc', 'proc1SamePidNamespace=false', 'procSelfEqualsGetpid=false', 'proc1SamePidNamespace=true', 'procSelfEqualsGetpid=true');
+  has('pid-proc', m.OUTER, m.OUTER_PS);
 });
 
-test('ns-handles：每类独立，改 UTS 只影响共用时的宿主', async () => {
+test('files-mounts：名字删光还不够，最后一个打开者关掉才释放', async () => {
+  const m = await load('files-mounts');
+  for (const forked of [false, true]) for (const unlinked of [false, true]) for (const closedAll of [false, true]) {
+    const v = m.view({ ...m.init(), forked, unlinked, closedAll });
+    assert.equal(v.freed, unlinked && closedAll);
+    if (!closedAll) assert.equal(v.f1Refs + v.f2Refs, forked ? 6 : 3); // fork 只加引用
+    assert.equal(v.openFiles, closedAll ? 0 : 2); // 不加打开对象
+  }
+  has('files-mounts', m.INODE, m.BLOCK);
+});
+
+test('ns-handles：改名只影响指着同一份的进程', async () => {
   const m = await load('ns-handles');
-  const s = m.init();
-  assert.deepEqual(m.TYPES.filter((t) => s.shared[t]), ['cgroup', 'user']);
-  assert.equal(m.setHost(s).outside, '原主机名');
-  m.toggle(s, 'uts');
-  assert.equal(m.setHost(s).outside, 'atlas-uts');
-  assert.equal(m.inode(s, 'user', 'L'), m.inode(s, 'user', 'R'));
-  assert.notEqual(m.inode(s, 'net', 'L'), m.inode(s, 'net', 'R'));
-  has('kernel', 'ns-handles', 'ipc/mnt/net/pid/uts: different', 'user/cgroup: same', 'inside=atlas-uts');
+  const names = m.STEPS.map((s, k) => s.procs.map((_, i) => m.answer(k, i)));
+  assert.deepEqual(names, [['node-1', 'node-1'], ['node-1', 'node-1'], ['node-1', 'notes-a'], ['node-1', 'notes-a', 'notes-a'], ['node-1', 'notes-a', 'notes-a', 'notes-a']]);
+  has('ns-handles', m.HOST_UTS, m.NEW_UTS);
 });
 
-test('mount-propagation：shared 双向、slave 单向、private 不传', async () => {
-  const m = await load('mount-propagation');
-  for (const [mode, l, r] of [['shared', true, true], ['slave', true, false], ['private', false, false]]) {
-    const s = m.init(mode);
-    assert.equal(m.mountOn(s, 'L'), l, mode);
-    assert.equal(m.mountOn(s, 'R'), r, mode);
-  }
-  assert.equal(m.tag('slave', 'R'), 'master:12');
-});
-
-test('root-switch：缺加载器 ENOENT，缺 libc 由加载器报错，静态程序不需要它们', async () => {
-  const m = await load('root-switch');
-  assert.equal(m.exec({ kind: 'dyn', ld: false, libc: true }).stop, 'ld');
-  assert.equal(m.exec({ kind: 'dyn', ld: true, libc: false }).stop, 'libc');
-  assert.equal(m.exec({ kind: 'dyn', ld: true, libc: true }).ok, true);
-  assert.equal(m.exec({ kind: 'static', ld: false, libc: false }).ok, true);
-  has('kernel', 'root-switch', m.KERNEL, 'VERSION="18.04.5 LTS');
-});
-
-test('signals：PID 1 无 handler 丢弃 TERM，祖先发 KILL 照样结束', async () => {
+test('signals：1 号没有处理函数时 TERM 被丢掉，外面来的 KILL 挡不住', async () => {
   const { fate } = await load('signals');
-  const o = (x) => ({ target: 'init', sig: 'TERM', from: 'same', handler: false, blocked: false, ...x });
-  assert.equal(fate(o({})), 'drop');
-  assert.equal(fate(o({ from: 'ancestor' })), 'drop');
-  assert.equal(fate(o({ handler: true })), 'handler');
-  assert.equal(fate(o({ blocked: true })), 'pending');
-  assert.equal(fate(o({ sig: 'KILL' })), 'drop');
-  assert.equal(fate(o({ sig: 'KILL', from: 'ancestor', blocked: true, handler: true })), 'exit');
-  assert.equal(fate(o({ target: 'normal' })), 'exit');
-  assert.equal(fate(o({ target: 'normal', sig: 'KILL', handler: true })), 'exit');
-});
-
-test('capabilities：位图解码与三个独立读数', async () => {
-  const m = await load('capabilities');
-  const d = m.decode(m.PRESETS.docker);
-  assert.equal(d.length, 14);
-  assert.deepEqual(d.map((i) => m.CAPS[i]).slice(0, 3), ['chown', 'dac_override', 'fowner']);
-  assert.equal(m.decode(m.PRESETS.wide).length, 38);
-  assert.equal(m.encode(d), m.PRESETS.docker);
-  assert.deepEqual(m.status({ bits: [], nnp: true, seccomp: false }), { CapEff: '0000000000000000', NoNewPrivs: 1, Seccomp: 0 });
-  has('kernel', 'capabilities', '00000000a80425fb', '0000003fffffffff', 'NoNewPrivs=1', 'Seccomp=0');
-});
-
-test('oci-bundle：读回值与实测一致', async () => {
-  const m = await load('oci-bundle');
-  assert.deepEqual(m.GROUPS, ['挂载', '进程', 'cgroup']);
-  has('runtime', 'oci-bundle', `memory.max=${m.TARGET.mem[2]}`, `pids.max=${m.TARGET.pids[2]}`, 'pid=1、ppid=0');
-});
-
-test('runc-life：状态转换与错误', async () => {
-  const { op, objects } = await load('runc-life');
-  let st = 'none';
-  for (const [cmd, to] of [['create', 'created'], ['start', 'running'], ['exit', 'stopped'], ['delete', 'deleted']]) {
-    const r = op(st, cmd);
-    assert.equal(r.rc, 0, cmd);
-    assert.equal(r.to, to);
-    st = r.to;
+  for (const from of ['same', 'outer']) for (const target of ['init', 'child']) {
+    assert.equal(fate({ target, sig: 'TERM', from, handler: true }), 'handler');
+    assert.equal(fate({ target, sig: 'TERM', from, handler: false }), target === 'init' ? 'drop' : 'exit');
+    for (const handler of [true, false]) assert.equal(fate({ target, sig: 'KILL', from, handler }), target === 'init' && from === 'same' ? 'drop' : 'exit');
   }
-  assert.equal(op('running', 'delete').rc, 1);
-  assert.equal(op('stopped', 'start').rc, 1);
-  assert.equal(op('deleted', 'state').rc, 1);
-  assert.equal(objects('created')['/lab-init'], false);
-  assert.equal(objects('created')['runc init（等 fifo）'], true);
-  has('runtime', 'runc-life', 'status=created', 'status=running', 'status=stopped', 'state 返回码=1');
 });
 
-test('image-snapshot：下载齐了，解包可能停在半截', async () => {
+test('mount-propagation：shared 双向，slave 只进不出，private 互不可见', async () => {
+  const m = await load('mount-propagation');
+  for (const [mode, L, R] of [['shared', true, true], ['slave', true, false], ['private', false, false]]) {
+    const s = m.init(mode);
+    assert.equal(m.mountOn(s, 'L'), L);
+    assert.equal(m.mountOn(s, 'R'), R);
+    assert.equal(s.L.length, 2 + (R ? 1 : 0));
+    assert.equal(s.R.length, 2 + (L ? 1 : 0));
+  }
+});
+
+test('capabilities：位图与能力名单互相换得回来', async () => {
+  const m = await load('capabilities');
+  for (const hex of Object.values(m.PRESETS)) { assert.equal(m.encode(m.decode(hex)), hex); has('capabilities', hex); }
+  assert.equal(m.decode(m.PRESETS.host).length, m.CAPS.length);
+  assert.equal(m.decode(m.PRESETS.docker).length, 14);
+  const bit = (name) => m.CAPS.indexOf(name);
+  // 编号取自 include/uapi/linux/capability.h
+  assert.deepEqual(['chown', 'net_bind_service', 'net_raw', 'sys_module', 'sys_admin', 'sys_time'].map(bit), [0, 10, 13, 16, 21, 25]);
+  for (const [, b] of m.OPS) assert.ok(b < m.CAPS.length);
+});
+
+test('oci-bundle：三份能力的位图就是第 0、5、10 位', async () => {
+  const { view } = await load('oci-bundle');
+  const { decode } = await load('capabilities');
+  const all = view({ uts: 1, mem: 1, cap: 1, ro: 1 }), none = view({});
+  assert.deepEqual(decode(all.cap.v), [0, 5, 10]);
+  assert.equal(decode(none.cap.v).length, 41);
+  assert.equal(Number(all.mem.v), 50 * 1024 * 1024);
+  has('oci-bundle', all.cap.v, all.mem.v, all.ro.v, none.cap.v);
+});
+
+test('user-ns：换算只在 65536 个编号之内，时间永远改不了', async () => {
+  const m = await load('user-ns');
+  assert.equal(m.outside(0, false), 0);
+  assert.equal(m.outside(0, true), m.BASE);
+  assert.equal(m.outside(m.SIZE - 1, true), m.BASE + m.SIZE - 1);
+  assert.equal(m.outside(m.SIZE, true), null);
+  assert.deepEqual(m.OPS.map((_, op) => m.can(op, 0, false)), [true, true, false, false]);
+  assert.deepEqual(m.OPS.map((_, op) => m.can(op, 0, true)), [true, false, true, false]);
+  has('user-ns', m.BASE, m.SIZE);
+});
+
+test('cgroup-tree：上一级的账等于自己的加上各小组的', async () => {
+  const { STEPS, MB, usage } = await load('cgroup-tree');
+  STEPS.forEach((s, i) => {
+    const alive = Object.keys(s.where).reduce((a, p) => a + MB[p], 0);
+    assert.equal(usage(i, 'root').mb, alive);
+    if (s.groups.includes('web')) assert.equal(usage(i, 'notes').mb, usage(i, 'web').mb + usage(i, 'job').mb);
+    if (s.limit) assert.ok(usage(i, 'notes').mb <= s.limit);
+  });
+});
+
+test('cpu-quota：全组共用一份配额，一个周期最多用这么多', async () => {
+  const { plan, PERIOD, CPUS } = await load('cpu-quota');
+  for (let quota = 10; quota <= 400; quota += 10) for (let n = 1; n <= CPUS; n++) {
+    const p = plan(quota, n);
+    assert.ok(p.run * n <= quota + 1e-9 && p.run <= PERIOD && Math.abs(p.run + p.wait - PERIOD) < 1e-9);
+    assert.equal(p.wait > 0, quota < n * PERIOD); // 线程数乘周期超过配额才会被停
+  }
+  assert.equal(plan(20, 2).run, 10);
+  has('cpu-quota', plan(20, 2).cpuMax);
+});
+
+test('memory-oom：总量不过上限，文件页够丢就不杀进程', async () => {
+  const m = await load('memory-oom');
+  const r = dice(1);
+  for (let round = 0; round < 200; round++) {
+    const s = m.init();
+    for (let i = 0; i < 12; i++) {
+      const file = s.file, over = s.anon + s.file + 10 - m.LIMIT, dead = s.dead;
+      const how = m.take(s, oneOf(r, ['anon', 'file']));
+      assert.equal(how, dead ? 'dead' : over <= 0 ? 'ok' : file >= over ? 'reclaim' : 'oom');
+      assert.ok(s.anon + s.file <= m.LIMIT && s.file >= 0);
+    }
+  }
+});
+
+test('page-cache：占用不过上限，丢掉的只能是干净页', async () => {
+  const m = await load('page-cache');
+  const r = dice(2);
+  for (let round = 0; round < 200; round++) {
+    const s = m.init();
+    for (let i = 0; i < 20; i++) {
+      const dirty = s.dirty, act = oneOf(r, ['write', 'sync', 'eat']);
+      m[act](s);
+      assert.ok((s.w - s.lo) * m.CELL + s.anon <= m.LIMIT);
+      assert.equal(s.dirty, act === 'sync' ? 0 : act === 'write' && s.dirty !== dirty ? 2 : dirty, '脏页没写回就丢了');
+    }
+  }
+});
+
+test('pids-limit：线程和僵尸都占名额，僵尸不在 cgroup.procs 里', async () => {
+  const m = await load('pids-limit');
+  const r = dice(3);
+  const s = m.init();
+  for (let i = 0; i < 2000; i++) {
+    const before = m.current(s), seen = m.listed(s), full = before >= m.MAX, act = oneOf(r, ['addThread', 'fork', 'exitChild', 'reap']);
+    const ok = m[act](s);
+    if (act === 'addThread' || act === 'fork') assert.equal(ok, !full);
+    if (act === 'exitChild') assert.deepEqual([m.current(s), m.listed(s)], [before, seen - ok]);
+    if (act === 'reap') assert.deepEqual([m.current(s), m.listed(s)], [before - ok, seen]);
+    assert.ok(m.current(s) <= m.MAX);
+    if (s.ps[0].t > 4) Object.assign(s, m.init());
+  }
+});
+
+test('overlay-copy：怎么改 merged，下层都不变', async () => {
+  const m = await load('overlay-copy');
+  const s = m.init(), low = JSON.stringify(s.low);
+  assert.equal(m.append(s, 'motd'), 'copied');
+  assert.equal(m.append(s, 'motd'), 'again');
+  assert.equal(m.view(s, 'motd').from, 'upper');
+  m.remove(s, 'busybox');
+  assert.equal(m.view(s, 'busybox'), null);
+  assert.equal(m.append(s, 'busybox'), 'blocked');
+  m.recreate(s, 'busybox');
+  assert.equal(m.view(s, 'busybox').from, 'upper');
+  assert.equal(m.view(s, 'alpine-release').from, 'lower');
+  assert.equal(JSON.stringify(s.low), low);
+  has('overlay-copy', ...low.match(/\d[\d.]+/g), m.init().low['alpine-release']);
+});
+
+test('image-snapshot：第二个版本只下载不同的层', async () => {
   const m = await load('image-snapshot');
   const s = m.init();
-  assert.equal(m.unpack(s), 'nothing');
-  s.pulled = true; s.full = true;
-  assert.equal(m.unpack(s), 'fail');
-  assert.equal(s.unpacked, 1);
-  assert.equal(m.run(s), false);
-  s.full = false;
-  assert.equal(m.unpack(s), 'ok');
-  assert.equal(m.run(s), true);
-  s.edited = true;
-  assert.deepEqual([m.readDemo(s, 'A'), m.readDemo(s, 'B')], ['changed', 'original']);
-  assert.ok(m.blobs('arm64').includes('manifest arm64'));
+  assert.deepEqual(m.pull(s, 'old').got, m.IMAGES.old.layers);
+  const second = m.pull(s, 'neu');
+  assert.deepEqual(second.got, ['neu']);
+  assert.equal(second.bytes, m.LAYERS.neu.size + m.IMAGES.neu.extra);
+  assert.equal(m.pull(s, 'neu').bytes, 0);
+  has('image-snapshot', ...Object.values(m.LAYERS).flatMap((l) => [l.d, l.size]), ...Object.values(m.IMAGES).map((i) => i.name));
 });
 
-test('volume-mount：文件寿命跟着主人', async () => {
-  const m = await load('volume-mount');
-  const s = m.init();
-  m.write(s);
-  m.restart(s);
-  assert.deepEqual(s.files.map((f) => m.alive(s, f)), [false, true, true]);
-  m.replace(s);
-  assert.deepEqual(s.files.map((f) => m.alive(s, f)), [false, false, true]);
-});
+// ---- 网络 ----
 
-test('cri-sandbox：重启只换容器 ID，重建换 sandbox 和 IP', async () => {
-  const m = await load('cri-sandbox');
-  const s = m.init(), a = m.ids(s);
-  m.restartApp(s);
-  const b = m.ids(s);
-  assert.deepEqual([a['sandbox ID'] === b['sandbox ID'], a['Pod IP'] === b['Pod IP'], a['业务容器 ID'] === b['业务容器 ID']], [true, true, false]);
-  m.recreateSandbox(s);
-  const c = m.ids(s);
-  assert.ok(c['sandbox ID'] !== b['sandbox ID'] && c['Pod IP'] !== b['Pod IP'] && c['Pod UID'] === a['Pod UID']);
-  s.cniFail = true;
-  assert.equal(m.recreateSandbox(s), 'FailedCreatePodSandBox');
-  assert.equal(m.restartApp(s), false);
-});
-
-test('shim-task：containerd 重启不影响 Task；Task 没了记录还在', async () => {
-  const m = await load('shim-task');
-  const s = m.init();
-  assert.equal(m.restartContainerd(s), 'running');
-  assert.equal(m.taskDelete(s), false);
-  m.appExit(s);
-  assert.equal(m.containerRm(s), false);
-  m.taskDelete(s);
-  assert.deepEqual(m.lists(s), { containers: ['lab'], tasks: [] });
-  m.containerRm(s);
-  assert.deepEqual(m.lists(s), { containers: [], tasks: [] });
-  has('runtime', 'shim-task', 'shimArgumentMatchesSandboxID=true', 'taskPIDEqualsContainerPID=true');
-});
-
-test('veth-pair：首次 ping 每个接口各 2 收 2 发；关掉 host-b 停在桥前', async () => {
-  const m = await load('veth-pair');
-  let s = m.init();
-  assert.equal(m.ping(s).rc, 0);
-  m.IFS.forEach((k) => assert.deepEqual(s.c[k], { rx: 2, tx: 2 }));
-  m.ping(s);
-  assert.deepEqual(s.c['peer-a'], { rx: 3, tx: 3 });
-  s = m.init(); s.down = true;
-  assert.deepEqual(m.ping(s), { sent: 1, recv: 0, rc: 1, reach: 1 });
-  assert.deepEqual([s.c['host-b'].tx, s.c['peer-b'].rx], [0, 0]);
-  assert.equal(m.flags(s, 'peer-b'), 'UP, NO-CARRIER');
-  has('runtime', 'veth-pair', 'ΔRX=2、ΔTX=2', '1 发 0 收');
-});
-
-test('bridge-fdb：先学源 MAC，未知目的泛洪', async () => {
+test('bridge-fdb：不发回来路；没学到就泛洪，学到了只送一个口', async () => {
   const m = await load('bridge-fdb');
-  const s = m.init();
-  let r = m.send(s, 'A', 'B', false);
-  assert.ok(r.learned && r.flood && r.out.length === 3);
-  r = m.send(s, 'B', 'A', false);
-  assert.deepEqual([r.learned, r.flood, r.out], [true, false, ['A']]);
-  r = m.send(s, 'A', 'B', false);
-  assert.deepEqual([r.learned, r.flood, r.out], [false, false, ['B']]);
-  r = m.send(s, 'C', null, true);
-  assert.ok(r.flood && r.out.length === 3);
+  const r = dice(4), ks = Object.keys(m.WHO);
+  for (let round = 0; round < 50; round++) {
+    let fdb = [];
+    for (let i = 0; i < 10; i++) {
+      const src = oneOf(r, ks), dst = oneOf(r, [...ks.filter((k) => k !== src), 'all']);
+      const known = fdb.includes(dst), x = m.send(fdb, src, dst);
+      assert.ok(!x.to.includes(src) && x.fdb.includes(src));
+      assert.ok(dst === 'all' || x.to.includes(dst));
+      assert.equal(x.to.length, known ? 1 : ks.length - 1);
+      fdb = x.fdb;
+    }
+  }
 });
 
-test('cni-ipam：失败的 ADD 留下记录，只有原身份 DEL 能还回来', async () => {
-  const m = await load('cni-ipam');
-  const s = m.init();
-  m.add(s, true);
-  const bad = m.add(s, false);
-  assert.equal(m.used(s), 2);
-  assert.deepEqual(m.del(s, 'c-unknown'), { rc: 0, released: null });
-  assert.equal(m.used(s), 2);
-  s.nsIf = null;
-  assert.equal(m.used(s), 2);
-  assert.equal(m.del(s, bad.id).released, bad.ip);
-  assert.equal(m.del(s, bad.id).rc, 0);
-  assert.equal(m.used(s), 1);
-  for (let i = 0; i < m.POOL - 1; i++) m.add(s, false);
-  assert.ok(m.add(s, true).err);
+test('route-nat：成功的走法里，回来的地址正好是去时的对调', async () => {
+  const { FLOWS } = await load('route-nat');
+  for (const [k, f] of Object.entries(FLOWS)) {
+    const [first, last] = [f.on[0], f.on.at(-1)];
+    assert.deepEqual([last[2], last[3], last[1]], [first[3], first[2], first[0]], `${k}：发起方认不出这个回答`);
+    assert.ok(f.on.every((h) => !h[5]) && f.off.at(-1)[5]);
+    for (const hops of [f.on, f.off]) for (let i = 1; i < hops.length; i++) assert.equal(hops[i][0], hops[i - 1][1], `${k} 第 ${i + 1} 跳接不上`);
+    for (const h of [...f.on, ...f.off]) for (const end of [h[2], h[3]]) has('route-nat', ...end.split(':'));
+  }
 });
 
-test('route-nat：报文头逐跳改写与回程匹配', async () => {
-  const m = await load('route-nat');
-  const on = m.trace(true), off = m.trace(false);
-  assert.deepEqual([on.at(-1).src, on.at(-1).dst, on.at(-1).ok], [m.VIP, m.C, true]);
-  assert.deepEqual([off.at(-1).src, off.at(-1).ok], [m.B, false]);
-  assert.equal(on.find((x) => x.note.startsWith('后端收到')).src, m.S);
-  const ct = m.conntrack(true);
-  has('runtime', 'route-nat', `original: ${ct.original}`, `reply: ${ct.reply}`, `${m.S} → ${m.B}`);
+test('netfilter-conntrack：路过的包不进 INPUT，同网桥的一个关口也不过', async () => {
+  const { count, HOOKS } = await load('netfilter-conntrack');
+  assert.deepEqual(Object.keys(HOOKS), ['pre', 'in', 'fwd', 'out', 'post']);
+  assert.deepEqual(['local', 'pass', 'self', 'bridge'].map(count), [[1, 1, 0, 0, 0], [1, 0, 1, 0, 1], [0, 0, 0, 1, 1], [0, 0, 0, 0, 0]]);
 });
 
-test('vxlan-mtu：1322 过，1323 停在中途，超过 vxlan0 本机报错', async () => {
-  const { send } = await load('vxlan-mtu');
-  assert.deepEqual([send(1322).stop, send(1322).outer], [null, 1400]);
-  assert.equal(send(1323).stop, 'mid');
-  assert.deepEqual([send(1422).stop, send(1422).outer], ['mid', 1500]);
-  assert.equal(send(1423).stop, 'vtep');
-  has('runtime', 'vxlan-mtu', '1322+28+50=1400', '1323 在给定故障条件下失败', 'vxlan0 MTU=1450');
+test('vxlan-mtu：套上 50 字节以后，刚好等于链路 MTU 能过，多一个字节都不行', async () => {
+  const { GATE_STEPS } = await load('vxlan-mtu');
+  for (const g of GATE_STEPS) { assert.equal(g.overhead, 8 + 8 + 20 + 14); assert.equal(g.pass, g.inner + g.overhead <= g.gate, g.name); }
+  assert.ok(GATE_STEPS.some((g) => g.inner + g.overhead === g.gate) && GATE_STEPS.some((g) => !g.pass));
+  has('vxlan-mtu', ...GATE_STEPS.map((g) => g.gate), 98, 148);
+});
+
+test('network-policy：两头的门都开才通，用名字还要 DNS 那道门', async () => {
+  const { STAGES, PODS } = await load('network-policy');
+  for (const s of STAGES) for (const p of PODS) {
+    const d = s.doors[p], open = (x) => x !== 'closed';
+    const addr = open(d.egNotes) && open(d.inNotes);
+    assert.deepEqual(s.rows[p].slice(0, 2).map((x) => x === 'o'), [addr, addr && open(d.egDns)], `${s.name} ${p}`);
+  }
+});
+
+// ---- 控制面 ----
+
+test('raft：提交过的内容不能丢；当选要过半数', async () => {
+  const { COMMON, RULE, NAMES } = await load('raft');
+  const half = Math.floor(NAMES.length / 2) + 1;
+  const have = (s, i, v) => s.logs.filter((l) => l[i]?.[0] === v[0] && l[i]?.[1] === v[1]).length;
+  for (const s of COMMON) for (let i = 0; i < s.done; i++) assert.ok(have(s, i, s.logs[0][i]) >= half);
+  for (const rule of ['own', 'count']) for (const s of RULE[rule]) if (s.votes) {
+    assert.equal(s.leader !== null, s.votes.length >= half, `${rule}：票数与当选不符`);
+    // 投票规矩：最后一条的任期不比候选人大才投
+    const last = (k) => s.logs[k].at(-1)[1];
+    for (const k of s.votes) assert.ok(last(k) <= last(4));
+    for (const k of s.refuse ?? []) assert.ok(last(k) > last(4));
+  }
+  const kept = RULE.own.at(-1), lost = RULE.count.at(-1), blue = COMMON.at(-1).logs[0][1];
+  assert.ok(have(kept, 1, blue) >= half && kept.leader === null);
+  assert.ok(lost.bad && lost.done >= 2 && have(lost, 1, blue) < half);
+});
+
+test('raft-partition：少数派写不成，已提交的不会改，一个任期只有一个领导者', async () => {
+  const { STEPS } = await load('raft-partition');
+  const settled = new Map(), leaders = new Map();
+  for (const s of STEPS) {
+    s.logs.forEach((log, n) => { for (let i = 14; i <= s.done[n]; i++) {
+      const v = log[i - 14].join();
+      assert.ok(s.logs.filter((l) => l[i - 14]?.join() === v).length >= 3, `第 ${i} 条没过半数`);
+      assert.equal(settled.get(i) ?? v, v, `第 ${i} 条提交后变了`); settled.set(i, v);
+    } });
+    s.roles.forEach((role, n) => { if (role === '领导者') { assert.equal(leaders.get(s.term[n]) ?? n, n); leaders.set(s.term[n], n); } });
+  }
+  assert.ok(![...settled.values()].some((v) => v.startsWith('红')));
+  assert.equal(new Set(STEPS.at(-1).logs.map(String)).size, 1);
+});
+
+test('etcd-watch：从续上的地方起，自己的变化一条不漏；忘掉了就必须重新列', async () => {
+  const m = await load('etcd-watch');
+  const r = dice(5);
+  for (const mark of [false, true]) for (let round = 0; round < 200; round++) {
+    const s = m.init(mark), missed = [];
+    for (let i = 0; i < 30; i++) {
+      const act = oneOf(r, ['mine', 'other', 'other', 'cut', 'resume']);
+      if (act === 'mine' || act === 'other') { if (!s.on && act === 'mine') missed.push(s.head + 1); m.change(s, act === 'mine'); }
+      else if (act === 'cut') { if (!s.gone) m.cut(s); }
+      else if (!s.on) {
+        const lost = s.dropped && s.win[0].r > s.rv + 1, n = m.resume(s);
+        assert.equal(n === -1, lost);
+        if (n === -1) m.relist(s); else assert.equal(n, missed.length);
+        missed.length = 0;
+      }
+      assert.ok(s.rv <= s.head && s.win.length <= m.CAP);
+    }
+  }
+});
+
+test('etcd-storage：压缩不缩文件，碎片整理才缩；最新一版不丢', async () => {
+  const m = await load('etcd-storage');
+  const r = dice(6);
+  for (let round = 0; round < 200; round++) {
+    const s = m.init();
+    for (let i = 0; i < 20; i++) {
+      const size = s.pages.length, last = s.idx.at(-1), act = oneOf(r, ['put', 'put', 'del', 'compact', 'defrag']);
+      if ((act === 'put' || act === 'del') && m.full(s) || act === 'del' && (!last || last.t)) continue;
+      m[act](s);
+      if (act === 'compact') { assert.equal(s.pages.length, size); assert.deepEqual(s.idx, last && !last.t ? [last] : []); }
+      if (act === 'defrag') assert.equal(s.pages.length, m.used(s));
+      assert.ok(s.pages.length <= m.CAP);
+      assert.deepEqual(s.pages.filter(Boolean).map((p) => p.r).sort((a, b) => a - b), s.idx.map((x) => x.r));
+    }
+  }
+});
+
+test('informer：名字不重复排队，正在做的不在队里，最后一次变化总会做到', async () => {
+  const m = await load('informer');
+  const r = dice(7);
+  for (let round = 0; round < 300; round++) {
+    const s = m.init(), done = { ...s.cache };
+    const finish = () => { done[s.doing] = s.seen; m.done(s); };
+    for (let i = 0; i < 30; i++) {
+      const act = oneOf(r, ['change', 'change', 'get', 'done']);
+      if (act === 'change') {
+        const name = oneOf(r, m.NAMES), how = m.change(s, name);
+        // 只有答「合并」「排上」时，名字才真的在队里；图按这个答案决定圆点落在哪一格
+        assert.equal(s.queue.includes(name), how === 'queued' || how === 'merged', how);
+      } else if (act === 'get') m.get(s); else if (s.doing) finish();
+      assert.equal(new Set(s.queue).size, s.queue.length);
+      assert.ok(!s.queue.includes(s.doing) && s.works <= s.events);
+    }
+    while (s.doing || s.queue.length) { if (s.doing) finish(); else m.get(s); }
+    assert.deepEqual(done, s.cache);
+  }
+});
+
+test('controllers：记一笔就不会多建', async () => {
+  const m = await load('controllers');
+  const most = (note) => { const s = m.init(note); let n = 0; for (let i = 0; i < m.LAST; i++) { m.next(s); n = Math.max(n, s.real.length); } return [n, s.real.length]; };
+  assert.deepEqual(most(true), [3, 3]);
+  assert.deepEqual(most(false), [4, 3]);
+});
+
+test('scheduler：选中的节点放得下，而且剩得最多', async () => {
+  const m = await load('scheduler');
+  for (const want of [0.5, 1, 2, 3, 4, 5]) {
+    const nodes = m.NODES(), best = m.pick(nodes, want), fit = nodes.filter((n) => !m.why(n, want));
+    if (!fit.length) { assert.equal(best, null); continue; }
+    assert.ok(!best.off && m.sum(best.use) + want <= m.CPU);
+    assert.equal(m.score(best, want), Math.max(...fit.map((n) => m.score(n, want))));
+  }
+});
+
+test('scheduling-policy：放完以后各区相差不过 maxSkew，关掉的区仍算最少', async () => {
+  const m = await load('scheduling-policy');
+  const gap = (s) => Math.max(...s.c) - Math.min(...s.c);
+  for (const max of [1, 2]) {
+    const s = { ...m.init(), max };
+    for (let i = 0; i < 9; i++) { assert.notEqual(m.put(s), -1); assert.ok(gap(s) <= max); }
+    s.off = true;
+    let n = 0;
+    while (m.put(s) !== -1) { assert.ok(++n < 10); assert.ok(gap(s) <= max && s.last !== 2); }
+    assert.deepEqual(s.c.slice(0, 2), [s.c[2] + max, s.c[2] + max]);
+  }
+});
+
+test('hpa-pdb：图上写出的每个算式都算得对，读数出自实测', async () => {
+  const { MODES } = await load('hpa-pdb');
+  const sums = MODES.hpa.steps.flatMap((s) => [...`${s.name} ${s.formula} ${s.fShort}`.matchAll(/(\d+)\s*×\s*(\d+)%?\s*÷\s*(\d+)%?\s*=\s*(\d+(\.\d+)?)/g)].map((m) => ({ n: +m[1], use: +m[2], goal: +m[3], says: m[4] })));
+  assert.ok(sums.length >= 6);
+  for (const x of sums) {
+    assert.equal(((x.n * x.use) / x.goal).toFixed(x.says.split('.')[1]?.length ?? 0), x.says, `${x.n} × ${x.use} ÷ ${x.goal}`);
+    has('hpa-pdb', `${x.use}%`);
+  }
+});
+
+test('control-plane-ha：只有冻住那种情形，两个副本会同时干活', async () => {
+  const m = await load('control-plane-ha');
+  assert.deepEqual(['kill', 'cut'].map(m.overlap), [[], []]);
+  assert.deepEqual(m.overlap('freeze'), [[m.FAIL + m.FREEZE, m.FAIL + m.FREEZE + m.DEADLINE]]);
+  assert.ok(m.DEADLINE < m.LEASE);
+  for (const k of ['kill', 'cut', 'freeze']) assert.equal(m.plan(k).takeover - Math.max(...m.renews(k).filter((x) => x[1] === 'A').map((x) => x[0])), m.LEASE);
+});
+
+test('api-authn：有人报错又没人认识，就是 401，轮不到匿名', async () => {
+  const { CASES } = await load('api-authn');
+  for (const [k, c] of Object.entries(CASES)) {
+    const known = c.v.slice(0, 3).indexOf('ok'), bad = c.v.includes('bad');
+    assert.equal(c.stop === 0, known < 0 && bad, k);
+    assert.equal(c.who === null, c.stop === 0, k);
+    assert.equal(c.v[3], known < 0 && !bad ? 'ok' : 'skip', k);
+    if (known >= 0) assert.ok(c.v.slice(known + 1).every((x) => x === 'skip'), k);
+  }
+});
+
+test('api-rbac：规则只会叠加；没写的动作一律不行', async () => {
+  const { ASKS, allowed } = await load('api-rbac');
+  const pass = (on) => Object.keys(ASKS).filter((a) => allowed(on, ASKS[a]));
+  assert.deepEqual(pass({}), []);
+  assert.deepEqual(pass({ get: true }), ['get']);
+  assert.deepEqual(pass({ scale: true }), ['scale']);
+  assert.deepEqual(pass({ get: true, scale: true }), ['get', 'scale']);
+});
+
+test('api-admission：问不到时 Fail 拦下、Ignore 放行但没有标签', async () => {
+  const { run, WAIT } = await load('api-admission');
+  for (const p of ['Fail', 'Ignore']) {
+    assert.deepEqual([run('up', p).ok, run('up', p).label], [true, true]);
+    for (const st of ['down', 'hang']) {
+      const x = run(st, p);
+      assert.deepEqual([x.ok, x.label, x.wait], [p === 'Ignore', false, st === 'hang' ? WAIT : 0]);
+    }
+  }
+});
+
+test('kubelet-sync：冻住期间新 Pod 起不来，节点过了两分钟才报 NotReady，心跳一直没断', async () => {
+  const { FROZEN, NOTREADY, SANDBOX, T0, T1, beats, state } = await load('kubelet-sync');
+  assert.ok(NOTREADY - FROZEN[0] > 120 && NOTREADY < FROZEN[1] && SANDBOX >= FROZEN[1]);
+  for (let t = T0; t <= T1; t++) {
+    const s = state(t);
+    if (s.frozen) assert.notEqual(s.late, 'run');
+    if (!s.ready) assert.ok(t >= NOTREADY);
+  }
+  const at = beats().map((b) => b[0]);
+  // 控制面默认 50 秒收不到续约才算失联，这里的间隔要远小于它
+  for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] < 20, `${at[i - 1]} 到 ${at[i]}`);
 });

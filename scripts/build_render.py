@@ -7,10 +7,10 @@ import re
 import stat
 import zipfile
 
-from build_validate import GROUPS
+from build_course import plain
 
 SITE = "https://hplistartagain.github.io/kube-atlas/"
-LABELS = {"kernel": "从进程到文件系统", "runtime": "从手工容器到容器网络", "cluster": "从 API 对象到请求成功", "incidents": "值班演练"}
+NUMERALS = "一二三四五六七八九十"
 
 
 # Published heading aliases keep existing course-book bookmarks usable.
@@ -845,41 +845,109 @@ def item_markdown(item, related_observations, titles=None):
     return preserve_anchors(out + license_footer(), item['id'])
 
 
-def curriculum(groups, observations, version):
+def inline_markdown(nodes, in_table=False):
+    out = ""
+    for node in nodes:
+        if isinstance(node, str):
+            out += cell(node) if in_table else prose(node)
+        elif "code" in node:
+            out += "`" + (node["code"].replace("|", "\\|") if in_table else node["code"]) + "`"
+        else:
+            out += "<strong>" + inline_markdown(node["strong"], in_table) + "</strong>"
+    return out
+
+
+def course_question(q):
+    body = inline_markdown(q["prompt"]) + "\n\n"
+    body += "\n".join(f"{n}. {inline_markdown(c)}" for n, c in enumerate(q["choices"], 1)) + "\n\n"
+    return body + details("看答案与理由", f"答案：第 {q['answer'] + 1} 项。\n\n{inline_markdown(q['reason'])}") + "\n"
+
+
+def block_markdown(block, lesson):
+    kind = block["type"]
+    if kind == "text":
+        return inline_markdown(block["text"]) + "\n\n"
+    if kind == "code":
+        return code(block["text"], block["language"]) + "\n"
+    if kind == "note":
+        return "\n>\n".join("> " + inline_markdown(x) for x in block["items"]) + "\n\n"
+    if kind == "list":
+        return "\n".join("- " + inline_markdown(x) for x in block["items"]) + "\n\n"
+    if kind == "figure":
+        return f"[在网页里操作这张机制图]({SITE}#/learn/{lesson['id']})\n\n"
+    if kind == "predict":
+        return "先猜一下：" + course_question(lesson["predictions"][block["index"]])
+    rows = [block["head"], None, *block["rows"]]
+    return "\n".join("| " + " | ".join("---" if r is None else inline_markdown(c, True) for c in (r or block["head"])) + " |" for r in rows) + "\n\n"
+
+
+def lesson_markdown(lesson, part, related_observations, titles):
+    # Bookmarks into the revision 1 text now open the top of the lesson.
+    aliases = [x for x in dict.fromkeys(LEGACY_ANCHORS.get(lesson["id"], {}).values()) if x]
+    out = f"# {prose(lesson['title'])}\n\n" + "".join(f'<a id="{html.escape(x, quote=True)}"></a>\n' for x in aliases) + ("\n" if aliases else "")
+    out += f"第{NUMERALS[lesson['part'] - 1]}部分 {prose(part['title'])}\n\n{inline_markdown(lesson['lead'])}\n\n"
+    out += f"[在网页里读这一课]({SITE}#/learn/{lesson['id']}) · 约 {lesson['minutes']} 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)\n\n"
+    out += "".join(block_markdown(b, lesson) for b in lesson["intro"])
+    for section in lesson["sections"]:
+        out += f"## {inline_markdown(section['title'])}\n\n" + "".join(block_markdown(b, lesson) for b in section["blocks"])
+    out += "## 换个地方想一想\n\n" + course_question(lesson["quiz"])
+    if related_observations:
+        out += "## 关联实测\n\n" + "\n".join(f"- [{prose(o['title'])}](observation-{o['id']}.md)：{prose(o['boundary'])}" for o in related_observations) + "\n\n"
+    out += "## 来源\n\n" + prose(lesson["evidence"]) + "\n\n"
+    out += "\n".join(f"- [{prose(x['title'])}](<{x['url']}>)：{prose(x['note'])}" for x in lesson["sources"]) + "\n\n"
+    if lesson["cases"]:
+        out += "## 相关的值班\n\n" + related_links(lesson["cases"], titles) + "\n"
+    return out + license_footer()
+
+
+def curriculum(outline, lessons, incidents, observations, version):
     result = {}
-    items = [item for group in GROUPS for item in groups[group]]
+    items = [*lessons, *incidents]
+    readable = {item["id"]: item for item in lessons}
     titles = {item['id']: item['title'] for item in items}
-    index = "# Kube Atlas 课程书\n\n从 Linux 进程、文件系统和容器网络，读到 Kubernetes 对象与值班排障。每课先提问题，预测后再看命令与输出。演练从影响开始，自选检查，再判断和复验。\n\n"
-    index += f"[{prose(titles['pid-proc'])}](pid-proc.md) · [{prose(titles['service-selector'])}](service-selector.md) · [覆盖与实测](coverage.md)\n\n"
-    index += "完整脚本包：[Linux](../../labs/linux/README.md)、[Kubernetes](../../labs/kubernetes/README.md)。课文预检、执行与清理按各课说明。\n\n"
+    planned = sum(len(part["lessons"]) for part in outline["parts"])
+    index = f"# Kube Atlas 课程书\n\n{len(outline['parts'])} 个部分连成一条线，跟着同一个小程序，从一个进程读到一群集群。共 {planned} 课，现在可以读 {len(lessons)} 课。演练从影响开始，自选检查，再判断和复验。\n\n"
+    index += f"[{prose(lessons[0]['title'])}]({lessons[0]['id']}.md) · [{prose(titles['service-selector'])}](service-selector.md) · [覆盖与实测](coverage.md)\n\n"
+    index += "完整脚本包：[Linux](../../labs/linux/README.md)、[Kubernetes](../../labs/kubernetes/README.md)。\n\n"
     coverage = "# 课程与实测覆盖\n\n各项实测的适用范围见记录自身的日期、版本与边界。\n\n"
     coverage += "| 条目 | 类型与来源 | 可回放记录 | 预检、操作、清理与限制 |\n| --- | --- | --- | --- |\n"
-    for group in GROUPS:
-        index += "## " + LABELS[group] + "\n\n"
-        for item in groups[group]:
-            related = [x for x in observations if item["id"] in x["related"]]
-            body = item_markdown(item, related, titles)
-            position = items.index(item)
-            neighbors = []
-            if position:
-                previous = items[position - 1]
-                neighbors.append(f"上一篇：[{prose(previous['title'])}]({previous['id']}.md)")
-            if position + 1 < len(items):
-                following = items[position + 1]
-                neighbors.append(f"下一篇：[{prose(following['title'])}]({following['id']}.md)")
-            body = body.replace(license_footer(), " · ".join(neighbors) + "\n\n" + license_footer())
-            result[f"docs/curriculum/{item['id']}.md"] = body.encode()
-            index += f"{item['order']}. [{prose(item['title'])}]({item['id']}.md) · {item['minutes']} 分钟\n"
-            links = "、".join(f"[{cell(x['title'])}](observation-{x['id']}.md)" for x in related) or "阅读与自行验证"
-            scope = {
-                "现场实测": "关联限于记录内步骤，其他分支按课文另验",
-                "笔记实测": "历史观察，先核对版本与本课改编范围",
-                "公开复盘": "原文事实与演练分支分别说明",
-                "教学推演": "模型与样例，手动复现须核对环境",
-            }[item["source"]["kind"]]
-            coverage += f"| [{cell(item['title'])}]({item['id']}.md) | {'演练' if group == 'incidents' else '课程'} · {item['source']['kind']} | {links} | {scope}；[预检与操作]({item['id']}.md#独立复现与预检)、[清理]({item['id']}.md#清理)、[来源与边界]({item['id']}.md#来源) |\n"
+    for number, part in enumerate(outline["parts"]):
+        index += f"## 第{NUMERALS[number]}部分 {prose(part['title'])}\n\n{prose(part['question'])}\n\n"
+        for planned_lesson in part["lessons"]:
+            item = readable.get(planned_lesson["id"])
+            index += f"- [{prose(item['title'])}]({item['id']}.md) · {item['minutes']} 分钟\n" if item else f"- {prose(planned_lesson['title'])}（正在写）\n"
+        if part["cases"]:
+            index += "\n学到这里可以接的班：" + "、".join(f"[{prose(titles[x])}]({x}.md)" for x in part["cases"]) + "\n"
         index += "\n"
-    index += "## 实测回放\n\n"
+    index += "## 值班演练\n\n"
+    for position, item in enumerate(items):
+        related = [x for x in observations if item["id"] in x["related"]]
+        rewritten = "sections" in item
+        body = lesson_markdown(item, outline["parts"][item["part"] - 1], related, titles) if rewritten else item_markdown(item, related, titles)
+        neighbors = []
+        if position:
+            previous = items[position - 1]
+            neighbors.append(f"上一篇：[{prose(previous['title'])}]({previous['id']}.md)")
+        if position + 1 < len(items):
+            following = items[position + 1]
+            neighbors.append(f"下一篇：[{prose(following['title'])}]({following['id']}.md)")
+        body = body.replace(license_footer(), " · ".join(neighbors) + "\n\n" + license_footer())
+        result[f"docs/curriculum/{item['id']}.md"] = body.encode()
+        links = "、".join(f"[{cell(x['title'])}](observation-{x['id']}.md)" for x in related) or "阅读与自行验证"
+        if rewritten:
+            coverage += f"| [{cell(item['title'])}]({item['id']}.md) | 课程 | {links} | {cell(item['evidence'])}；[来源]({item['id']}.md#来源) |\n"
+            continue
+        incident = item["group"] == "incidents"
+        if incident:
+            index += f"{item['order']}. [{prose(item['title'])}]({item['id']}.md) · {item['minutes']} 分钟\n"
+        scope = {
+            "现场实测": "关联限于记录内步骤，其他分支按课文另验",
+            "笔记实测": "历史观察，先核对版本与本课改编范围",
+            "公开复盘": "原文事实与演练分支分别说明",
+            "教学推演": "模型与样例，手动复现须核对环境",
+        }[item["source"]["kind"]]
+        coverage += f"| [{cell(item['title'])}]({item['id']}.md) | {'演练' if incident else '课程'} · {item['source']['kind']} | {links} | {scope}；[预检与操作]({item['id']}.md#独立复现与预检)、[清理]({item['id']}.md#清理)、[来源与边界]({item['id']}.md#来源) |\n"
+    index += "\n## 实测回放\n\n"
     for observation in observations:
         name = f"observation-{observation['id']}.md"
         result["docs/curriculum/" + name] = observation_markdown(observation, titles).encode()

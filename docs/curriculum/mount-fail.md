@@ -509,9 +509,9 @@ kubectl -n "$NS" patch deployment wiki-lab --type=merge -p '{"spec":{"strategy":
 <details>
 <summary>继续读相关主题</summary>
 
-- [PVC 一直 Pending，卡在存储的哪一段](pvc-csi.md)
-- [容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md)
-- [请求一直成功，发布却卡住了](rollout.md)
+- [持久卷与 CSI：让存储脱离单台机器](pvc-csi.md)
+- [卷：让数据活得比容器久](volume-mount.md)
+- [滚动发布：新旧交替，不丢请求，坏版本停在半路](rollout.md)
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 </details>

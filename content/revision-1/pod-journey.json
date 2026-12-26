@@ -1,0 +1,63 @@
+{
+  "id": "pod-journey",
+  "nodes": [
+    "API Server",
+    "etcd",
+    "Deployment 控制器",
+    "ReplicaSet 控制器",
+    "调度器",
+    "kubelet"
+  ],
+  "quiz": {
+    "answer": 3,
+    "choices": [
+      "Deployment 控制器会发现缺少副本并重建",
+      "ReplicaSet 控制器会按 selector 找到并重建",
+      "kubelet 会按本地缓存重新启动这个 Pod",
+      "没有控制器负责重建，Pod 被删除后消失"
+    ]
+  },
+  "revision": 1,
+  "scene": "control",
+  "steps": [
+    {
+      "command": "kubectl create namespace atlas-journey\nkubectl -n atlas-journey apply -f - <<'EOF'\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: atlas-web\nspec:\n  replicas: 2\n  selector:\n    matchLabels: {app: web}\n  template:\n    metadata:\n      labels: {app: web}\n    spec:\n      containers:\n      - name: app\n        image: busybox:1.36.1\n        command: [\"/bin/sh\",\"-ec\",\"printf '%s\\n' atlas-web > /work/index.html; exec httpd -f -p 8080 -h /work\"]\n        ports: [{containerPort: 8080}]\n        volumeMounts: [{name: work, mountPath: /work}]\n      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]\nEOF\nkubectl -n atlas-journey get deployment,replicaset,pods",
+      "focus": 0,
+      "output": "deployment.apps/atlas-web created\nNAME                        READY   UP-TO-DATE   AVAILABLE   AGE\ndeployment.apps/atlas-web   0/2     2            0           1s\nNAME                                   DESIRED   CURRENT   READY\nreplicaset.apps/atlas-web-6f7d9c8b5f   2         2         0\nNAME                                       READY   STATUS              POD IP\npod/atlas-web-6f7d9c8b5f-k2x9p             0/1     ContainerCreating   <none>\npod/atlas-web-6f7d9c8b5f-t7m4q             0/1     Pending             <none>",
+      "title": "提交以后，先看副本和 Pod 状态"
+    },
+    {
+      "command": "kubectl -n atlas-journey get replicaset -o custom-columns='NAME:.metadata.name,DESIRED:.spec.replicas,OWNER:.metadata.ownerReferences[0].kind'\nkubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].kind,NODE:.spec.nodeName'\nkubectl -n atlas-journey get deployment atlas-web -o jsonpath='{.metadata.generation} {.status.observedGeneration}'",
+      "focus": 3,
+      "output": "NAME                    DESIRED   OWNER\natlas-web-6f7d9c8b5f    2         Deployment\nNAME                          OWNER        NODE\natlas-web-6f7d9c8b5f-k2x9p    ReplicaSet   node-1\natlas-web-6f7d9c8b5f-t7m4q    ReplicaSet   node-1\n1 1",
+      "title": "顺着 ownerReferences 找到负责补位的控制器"
+    },
+    {
+      "command": "kubectl -n atlas-journey get events --sort-by=.lastTimestamp\nkubectl -n atlas-journey get pod atlas-web-6f7d9c8b5f-t7m4q -o jsonpath='{.spec.nodeName} {.status.conditions[?(@.type==\"PodScheduled\")].status}'",
+      "focus": 4,
+      "output": "LAST SEEN   TYPE     REASON              OBJECT\n...         Normal   ScalingReplicaSet   deployment/atlas-web\n...         Normal   SuccessfulCreate    replicaset/atlas-web-6f7d9c8b5f\n...         Normal   Scheduled           pod/atlas-web-6f7d9c8b5f-t7m4q\n...         Normal   Pulled/Created/Started  pod/atlas-web-6f7d9c8b5f-t7m4q\n\nnode-1 True",
+      "predict": {
+        "answer": 1,
+        "choices": [
+          "两个 Pod 都已绑定节点，kubelet 已开始调谐",
+          "Deployment 对象已提交并持久化到 etcd",
+          "目标节点已拉取完容器镜像",
+          "EndpointSlice 已列出这两个 Pod 的端点"
+        ]
+      },
+      "title": "找到 Pod 被分到节点的那一步"
+    },
+    {
+      "command": "kubectl -n atlas-journey describe pod atlas-web-6f7d9c8b5f-t7m4q\nkubectl -n atlas-journey get pods -o wide",
+      "focus": 5,
+      "output": "Conditions: PodScheduled=True, Initialized=True, Ready=True, ContainersReady=True\nContainers: app, State Running, Ready True, Restart Count 0\nEvents: Scheduled → Pulled → Created → Started\nNAME                          READY   STATUS    IP           NODE\natlas-web-6f7d9c8b5f-k2x9p    1/1     Running   192.0.2.21  node-1\natlas-web-6f7d9c8b5f-t7m4q    1/1     Running   192.0.2.22  node-1",
+      "title": "读容器状态，看 kubelet 接手了没有"
+    },
+    {
+      "command": "kubectl -n atlas-journey delete pod atlas-web-6f7d9c8b5f-k2x9p\nkubectl -n atlas-journey get pods -o custom-columns='NAME:.metadata.name,UID:.metadata.uid,STATUS:.status.phase'",
+      "focus": 3,
+      "output": "pod \"atlas-web-6f7d9c8b5f-k2x9p\" deleted\nNAME                          UID                                   STATUS\natlas-web-6f7d9c8b5f-t7m4q    3f6b8c1e-...（原 UID）                Running\natlas-web-6f7d9c8b5f-w9z2r    8a2d4f7b-...（新 UID）                ContainerCreating",
+      "title": "删除前后，比一比 Pod UID"
+    }
+  ]
+}

@@ -10,7 +10,7 @@ Copyright © 2026 hpliStartAgain and contributors.
 | 原创课程文字、问题、题解、排障叙述、教学图示，以及由其生成的课文和目录正文 | CC BY 4.0 |
 | 外部引用、改编资料、第三方代码、字体、图标或商标 | 各自的原许可及权利说明 |
 
-JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这些数据的程序适用 MIT。教学图示本身与其渲染程序分别按内容和代码处理。文件内另有有效第三方声明的，保留该声明。标准许可文本本身依其发布条款使用。
+课文 Markdown 与案例 JSON 中的原创文字、问题和解释适用 CC BY 4.0；读取和处理这些数据的程序适用 MIT。教学图示本身与其渲染程序分别按内容和代码处理。文件内另有有效第三方声明的，保留该声明。标准许可文本本身依其发布条款使用。
 
 ## 原创课程的复用
 
@@ -18,7 +18,7 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 
 建议署名格式如下，将章节题名和来源替换为所用内容的实际信息：
 
-> 《Kube Atlas：PID 是 1，进程列表却像在宿主机》，hpliStartAgain and contributors。来源：https://github.com/hpliStartAgain/kube-atlas/blob/main/docs/curriculum/pid-proc.md。许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。修改说明：列明翻译、删节、改绘或内容调整；直接转载时说明未修改。
+> 《Kube Atlas：PID Namespace：让一个进程以为自己是 1 号》，hpliStartAgain and contributors。来源：https://github.com/hpliStartAgain/kube-atlas/blob/main/docs/curriculum/pid-proc.md。许可：CC BY 4.0（https://creativecommons.org/licenses/by/4.0/）。修改说明：列明翻译、删节、改绘或内容调整；直接转载时说明未修改。
 
 上例是便于使用的署名方式；许可允许其他合理方式。
 
@@ -30,7 +30,7 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 
 ### 当前公开内容中的第三方参考与改编
 
-当前已集成的 40 节原理课、17 起值班演练及 [实测回放目录](../curriculum/README.md#实测回放) 所列观察记录中，第三方归属范围如下。
+当前已集成的课程、17 起值班演练及 [实测回放目录](../curriculum/README.md#实测回放) 所列观察记录中，第三方归属范围如下。
 
 - 静态站点、构建脚本、实验脚本与测试均为原创实现，未打包分发第三方前端框架或第三方图标库。界面使用系统正文字体、裁剪字体和原创 SVG。本地浏览器测试可选依赖 Playwright，不随静态站点分发。
 - 课文、实验指南与实测回放中引用的 Linux man-pages、Linux 内核文档与源码、OCI Runtime Specification、Kubernetes、containerd、CoreDNS、systemd 与 BusyBox 资料仅作参考链接和机制核对依据，归各自作者与原许可。
@@ -45,7 +45,7 @@ JSON 中的原创课文、问题和解释适用 CC BY 4.0；读取和处理这�
 | [新租户刚上线，生产写入就开始大面积 503](../curriculum/priority-chain.md#来源)（`priority-chain`） | Grafana Labs / Tom Wilkie，2019 年 7 月 Pod 优先级抢占故障（[Grafana Labs 博客](https://grafana.com/blog/how-a-production-outage-was-caused-using-kubernetes-pod-priorities/)） | 命名空间、节点、数值、写入网关与输出为模拟；写入协议经教学简化 |
 | [刚报完创建超时，容器名又说被占了](../curriculum/cri-timeout.md#来源)（`cri-timeout`） | 上游讨论 `kubernetes/kubernetes#94085`（2020–2021 年 `CreateContainer` 超时与名字保留冲突，[issue #94085](https://github.com/kubernetes/kubernetes/issues/94085)） | 仅按维护者延迟复现的 `attempt` 时序构造教学演练；原讨论未披露慢调用根因，演练中保留为未知 |
 
-各分发面中的许可与署名文件包括根目录的 [LICENSE](../../LICENSE) 与 [LICENSE-CONTENT](../../LICENSE-CONTENT)、[课程书目录](../curriculum/README.md) 及 74 页生成课文页脚、[覆盖表](../curriculum/coverage.md)、[下载目录说明](../../web/downloads/README.md)，以及 [Linux 实验署名](../../labs/linux/ATTRIBUTION.md)、[Kubernetes 实验署名](../../labs/kubernetes/ATTRIBUTION.md) 与打包后的 `linux.zip`、`kubernetes.zip` 内置许可和归属文件。
+各分发面中的许可与署名文件包括根目录的 [LICENSE](../../LICENSE) 与 [LICENSE-CONTENT](../../LICENSE-CONTENT)、[课程书目录](../curriculum/README.md) 及生成课文页脚、[覆盖表](../curriculum/coverage.md)、[下载目录说明](../../web/downloads/README.md)，以及 [Linux 实验署名](../../labs/linux/ATTRIBUTION.md)、[Kubernetes 实验署名](../../labs/kubernetes/ATTRIBUTION.md) 与打包后的 `linux.zip`、`kubernetes.zip` 内置许可和归属文件。
 
 ## 代码复用
 
@@ -55,4 +55,4 @@ MIT 代码复用须按 [LICENSE](../../LICENSE) 保留版权与许可声明。�
 
 标题使用 Google Noto 项目的 Noto Serif SC（Google LLC 与 Noto contributors），按字形裁剪并固定为 600 字重，分发名为 Atlas Serif。命令使用 IBM Plex 项目的 IBM Plex Mono（IBM Corp.，Mike Abbink 与 Bold Monday），裁剪为 Latin 字形，分发名为 Atlas Mono。两者均按 SIL Open Font License 1.1 分发，原作者、版权与完整条款分别保留在 [Noto 字体许可](../../web/fonts/OFL-NotoSerifSC.txt) 和 [IBM Plex 字体许可](../../web/fonts/OFL-IBMPlexMono.txt)。
 
-原项目：[Noto CJK](https://github.com/notofonts/noto-cjk)、[IBM Plex](https://github.com/IBM/plex)。字体经过裁剪、标题字体固定字重并重新命名。源 TTF 不随仓库分发；[字体构建脚本](../../scripts/subset_fonts.py) 接受仓库外的原始文件，读取课程标题、界面和机制图用字，生成 WOFF2 和许可文件。
+原项目：[Noto CJK](https://github.com/notofonts/noto-cjk)、[IBM Plex](https://github.com/IBM/plex)。字体经过裁剪、标题字体固定字重并重新命名。源 TTF 不随仓库分发；[字体构建脚本](../../scripts/subset_fonts.py) 接受仓库外的原始文件，读取课程标题、界面和机制图用字，生成 WOFF2 和许可文件。标题字体分成两个文件，首页与目录用字随首页加载，其余标题用字按需加载；脚本同时改写 `web/chart.css` 中对应的 `@font-face`。

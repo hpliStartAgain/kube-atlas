@@ -497,8 +497,8 @@ rollout-lab.py: verify ownership → inventory → delete exact Namespace → ge
 
 ## 关联阅读
 
-- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
-- [请求一直成功，发布却卡住了](rollout.md)
+- [控制循环：看一眼，补一点，再看一眼](controllers.md)
+- [滚动发布：新旧交替，不丢请求，坏版本停在半路](rollout.md)
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 ---

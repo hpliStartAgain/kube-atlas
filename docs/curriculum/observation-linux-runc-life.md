@@ -87,10 +87,10 @@ delete 后 state rc=1
 
 ## 关联阅读
 
-- [没有镜像，只有一个程序，能让 runc 跑起来吗？](oci-bundle.md)
-- [create 之后，程序启动了吗？](runc-life.md)
-- [drop ALL 写进去了，线程身上真的没能力了吗？](capabilities.md)
-- [文件就在新根里，execve 为什么报 ENOENT？](root-switch.md)
+- [运行标准：一个目录加一份 config.json，谁来跑都一样](oci-bundle.md)
+- [runc 的一生：创建和启动，为什么是两件事](runc-life.md)
+- [把 root 拆开：容器里的 root 为什么改不了时间](capabilities.md)
+- [换一个根目录：从 chroot 到 pivot\_root](root-switch.md)
 
 ---
 

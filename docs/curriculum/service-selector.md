@@ -493,9 +493,9 @@ kubectl exec -n "$NS" client -- wget -T 2 -q -O - "http://atlas-web.$NS.svc.clus
 <details>
 <summary>继续读相关主题</summary>
 
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
-- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
-- [外部域名偶尔慢，集群内名字却很快](dns-path.md)
+- [Service：给一群会变的 Pod 一个不变的地址](service-path.md)
+- [探针：活着不等于能干活](probes.md)
+- [DNS：名字怎样变成地址](dns-path.md)
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
 
 </details>

@@ -557,9 +557,9 @@ kubectl config current-context && kubectl get nodes -L kubernetes.io/arch
 <details>
 <summary>继续读相关主题</summary>
 
-- [镜像都拉完了，容器的根目录在哪？](image-snapshot.md)
-- [业务容器重启了，Pod 的 IP 为什么没变？](cri-sandbox.md)
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
+- [镜像：把整个根目录变成别人能用的一份文件](image-snapshot.md)
+- [为什么是 Pod](cri-sandbox.md)
+- [调度器：给 Pod 找一台机器](scheduler.md)
 - [刚报完创建超时，容器名又说被占了](cri-timeout.md)
 
 </details>

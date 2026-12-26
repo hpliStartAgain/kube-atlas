@@ -12,7 +12,7 @@ def main():
   def cmd(line,action=False):
    box=page.locator('#command-input');box.fill(line);box.press('Enter')
    if action:
-    result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=4');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
+    result=page.evaluate("async()=>{const {ctx}=await import('./app.js?v=5');const id=location.hash.split('/').at(-1),a=ctx.archive.attempts.find(a=>a.id===ctx.archive.active[id]);return ctx.replay(a).observations.at(-1)}");assert result['code']==0,{'line':line,'result':result}
   def reject(text):page.locator('#resolve').click();assert text in page.locator('.judgment-message').inner_text()
   reject('还没恢复')
   cmd(data['probes'][0]['command'])

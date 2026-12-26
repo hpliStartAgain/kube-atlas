@@ -552,9 +552,9 @@ sleep 10; kubectl -n "$NS" get pod w2; kubectl -n "$NS" get events --field-selec
 <details>
 <summary>继续读相关主题</summary>
 
-- [PVC 一直 Pending，卡在存储的哪一段](pvc-csi.md)
-- [Pod 一直 Pending，先看它绑没绑上节点](scheduler.md)
-- [容器重启以后，/data 里的文件有时还在、有时没了](volume-mount.md)
+- [持久卷与 CSI：让存储脱离单台机器](pvc-csi.md)
+- [调度器：给 Pod 找一台机器](scheduler.md)
+- [卷：让数据活得比容器久](volume-mount.md)
 - [内存还空着一大半，扩出来的副本却排不上](pending-fit.md)
 
 </details>

@@ -1,396 +1,370 @@
+# 滚动发布：新旧交替，不丢请求，坏版本停在半路
+
 <a id="滚动发布"></a>
-
-# 请求一直成功，发布却卡住了
-
-给 atlas-web 改一次模板、再改坏一次就绪检查，跟着新旧 ReplicaSet、可用副本和端点看发布走到哪了。业务请求的结果另外记，最后再读一份停滞的实测记录。
-
-## 本课问题
-
-改了一次模板，怎么把发布进度和请求结果对照着看，弄清现在的容量和新版本到底怎样了？
-
-[动手试这一课](https://hplistartagain.github.io/kube-atlas/#/learn/rollout) · 约 30 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
-
 <a id="步骤-1建立带就绪探针的基线"></a>
-
-## 步骤 1：先部署一个能读到就绪状态的基线
-
-让两个副本通过文件探针，再记下发布策略和完成状态。后面只改模板和探针，比的是同一组字段。
-
-### 操作
-
-```bash
-kubectl create namespace atlas-rollout
-kubectl -n atlas-rollout apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  strategy:
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","touch /work/ready; exec httpd -f -p 8080 -h /work"]
-        readinessProbe: {exec: {command: ["test","-f","/work/ready"]}, periodSeconds: 2}
-        volumeMounts: [{name: work, mountPath: /work}]
-      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
-EOF
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-deployment.apps/atlas-web created
-Waiting for deployment "atlas-web" rollout to finish: 0 of 2 updated replicas are available...
-deployment "atlas-web" successfully rolled out
-（教学推演样例）
-```
-
-样例从 0 of 2 available 一直等到 successfully rolled out。配置里 maxSurge=1，允许更新时临时多起一个副本，maxUnavailable=0 限制滚动更新时主动缩掉可用副本的幅度。
-
-就绪通过、再满足 minReadySeconds，才算可用，本课没设这个字段，默认是 0。这套策略约束的是发布动作。节点或应用另有故障时，业务照样可能中断。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。
-
-</details>
-
 <a id="步骤-2触发更新观察新旧-replicaset"></a>
-
-## 步骤 2：改一个环境变量，读 ReplicaSet 和修订
-
-用 RELEASE=v2 改模板，不换镜像，看 ReplicaSet 的身份、数量和 revision，也免得把拉镜像的变数带进来。
-
-### 操作
-
-```bash
-kubectl -n atlas-rollout set env deployment/atlas-web RELEASE=v2
-kubectl -n atlas-rollout get replicaset -o wide
-kubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-NAME                    DESIRED   CURRENT   READY
-atlas-web-6f7d9c8b5f    0         0         0     （旧）
-atlas-web-7c8d9e0f1a    2         2         2     （新）
-revision: 2
-（教学推演样例，哈希为示意）
-```
-
-这里展示的是更新完成以后的状态，旧 ReplicaSet 缩到 0，新 ReplicaSet 是 2/2/2，revision 是 2。set env 之后马上查，也可能看到还在推进的中间状态，不一定立刻就是这张表。
-
-Pod 模板一变，就会有新的模板哈希和修订。控制器在策略允许的范围内扩新、等可用、再缩旧。旧 ReplicaSet 会留着给回滚用，缩到 0 不代表删了。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-哈希和读数都是教学样例。
-
-</details>
-
 <a id="步骤-3核对可用下限与端点切换"></a>
-
-## 步骤 3：可用副本和端点条件，分开看
-
-先读期望、已更新和可用的副本数，再读 Service 对应的端点。不同对象的数量和采样时间要分开记。
-
-### 操作
-
-```bash
-kubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.spec.replicas} {.status.updatedReplicas} {.status.availableReplicas}'
-kubectl -n atlas-rollout get endpointslices -l kubernetes.io/service-name=atlas-web
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-2 2 2
-endpointslice: 两个 ready=true 端点（发布过程中短暂出现 3 个）
-（教学推演样例；需先按 lab 创建 Service）
-```
-
-2 2 2 是这份样例里期望、已更新和可用的副本数，都是 2。maxSurge=1 允许滚动中的活跃副本临时涨到 3，正在终止的 Pod 还可能占着资源，看到的对象总数会比这个还多。总数和可用数别混着用。
-
-minReadySeconds 默认 0，配上以后，可以要求就绪稳定一段时间再算可用。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。这条命令默认的 EndpointSlice 表不显示 conditions.ready，「两个 ready=true」和「过程中短暂出现 3 个端点」是教学摘要，要用 YAML、JSON 或指定字段去读，地址出现了也不等于就绪。还要先按 lab 建好 Service，前一步只有 Deployment。
-
-</details>
-
 <a id="步骤-4制造就绪失败观察发布停滞"></a>
-
-## 步骤 4：改坏探针，再分清两种等待时间
-
-把新模板的文件检查改成 /nonexistent，记下新旧副本和条件。这一步的 20 秒是客户端最多等多久，控制器有自己的进展期限，两者按各自的采样时间读。
-
-### 先预测
-
-期望 2 个副本、maxUnavailable=0，新模板的 Pod 一直不 Ready。旧副本本来可用，也一直健康，没有别的故障。控制器会怎么对待旧副本？
-
-1. 保留旧 Pod，由旧版本继续提供服务
-2. 立即删除旧 Pod，强制切到新版本
-3. 自动回滚 Deployment 到上一修订
-4. 重启全部 Pod，使它们重新就绪
-
-### 操作
-
-```bash
-kubectl -n atlas-rollout patch deployment atlas-web --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/exec/command","value":["test","-f","/nonexistent"]}]'
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=20s
-kubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.status.conditions}'
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-Waiting for deployment "atlas-web" rollout to finish: 1 of 2 updated replicas are available...
-error: timed out waiting for the condition
-conditions: Progressing=False, reason=ProgressDeadlineExceeded（示例）
-旧 ReplicaSet 副本保持，Service 仍返回旧版本正文
-（教学推演样例）
-```
-
-命令把新模板的 readiness 改成检查一个不存在的文件，新容器能 Running，却过不了这项就绪检查。只要旧副本一直健康、也没有别的故障，控制器受 maxUnavailable=0 约束，就会留着旧副本继续服务。
-
-rollout status --timeout=20s 到点，只说明客户端这次没等到完成，默认 600 秒的 progressDeadlineSeconds 并没有因此缩成 20 秒。条件里的 ProgressDeadlineExceeded 是另一份到了进展期限的独立样例，不是这次 20 秒等待之后一定会出的下一行。
-
-Progressing=False 是在报告进展超期，控制器还在调谐，也不会因此自动回滚。等下去、改配置还是回滚，先读新 Pod 的事件和日志再定。
-
-答案：第 1 项。
-
-在这组条件下，新副本没让可用数增加，控制器不会靠删掉健康的旧副本来推进切换。同时读新旧 ReplicaSet 的数量、可用数和端点条件就能看出来。
-
-选自动回滚的人最多，可 ProgressDeadlineExceeded 只报告进展，不执行回滚。maxUnavailable 允许的范围不同，主动缩旧的空间也会不同。探针失败也不会让 Deployment 把所有 Pod 重启一遍，容器怎么动要看探针类型和失败事件。这里业务一直成功，前提是旧副本和转发路径都还健康。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。首行的 1 of 2 updated replicas are available 是一句通用等待提示的示意，不是本步坏探针状态的投影。按本步检查不存在文件的条件，新副本根本就绪不了，这行里的 1 不能算成已经可用的新副本。
-
-</details>
-
 <a id="步骤-5按证据回滚并验证业务"></a>
-
-## 步骤 5：看准目标修订，再回滚并验证
-
-先用 history 看清当前修订和要恢复的模板，再读 undo 之后的状态和业务请求。下面列的修订表和正文是独立的教学样例，要和实际历史、监听内容分开看。
-
-### 操作
-
-```bash
-kubectl -n atlas-rollout rollout history deployment/atlas-web
-kubectl -n atlas-rollout rollout undo deployment/atlas-web
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s
-kubectl -n atlas-rollout exec client -- wget -T 2 -q -O - http://atlas-web/
-```
-
-<details>
-<summary>看输出与解释</summary>
-
-```text
-REVISION  CHANGE-CAUSE
-1         <none>
-2         <none>
-3         <none>（回滚产生新修订，模板回到修订 1）
-deployment "atlas-web" successfully rolled out
-atlas-web
-（教学推演样例）
-```
-
-undo 会把选中的历史模板当成一个新修订来处理，修订号接着往上涨，也可能复用跟那个模板一致的旧 ReplicaSet。原来的历史不会被抹掉。可以用 --to-revision 明确指定目标，执行前先读一遍历史。
-
-rollout 完成以后，还要重新读副本、端点，再发业务请求。revisionHistoryLimit 默认 10，Deployment 完成以后按规则清理历史。
-
-</details>
-
-<details>
-<summary>补充说明</summary>
-
-输出为教学推演。「修订 3 回到模板 1」是独立的修订示意，不能直接套到前面 RELEASE=v2 加改探针的那串操作上。按那串操作，默认 undo 针对的是实际的上一个修订，最终编号以对象历史为准。当前 manifest 也没有建返回 atlas-web 的 index.html，展示的正文是独立的业务样例，这些命令原样跑不一定得到它。
-
-</details>
-
-## 原理深读
-
-<details>
-<summary>沿着观察继续读</summary>
-
 <a id="滚动更新的算术与时序"></a>
-
-### 可用下限怎么约束扩新和缩旧
-
-RollingUpdate 的 maxSurge 和 maxUnavailable 默认都是 25%。换算百分比时，surge 向上取整，unavailable 向下取整，replicas=2 时分别是 1 和 0。这给控制器的更新动作划了容量范围，应用、节点和请求路径可不可用，还得另外验证。
-
-控制器反复比较新旧 ReplicaSet，扩新、等就绪和 minReadySeconds，再缩旧。minReadySeconds 默认 0。终止中的 Pod 不算可用，却可能还没释放资源，所以 Pod 总数可能暂时超过 replicas+maxSurge，一直到宽限期结束。
-
-模板哈希用来认模板，deployment.kubernetes.io/revision 记修订。revisionHistoryLimit 默认 10，留下的 ReplicaSet 可以拿来回滚，清理在更新达到 complete 以后进行。
-
-progressDeadlineSeconds 默认 600 秒，进展超过期限后可以报 ProgressDeadlineExceeded，暂停期间不计这段进展期限。连续触发好几次更新时的滚动叠加（rollover）会把旧的和中间的 ReplicaSet 一起处理，扩缩时也可能按比例分配（proportional scaling）。读 total、available、updated 和 revision 时，各自的含义和时间要分开。
-
 <a id="停滞判断回滚决策与验证"></a>
-
-### 什么时候接着等，什么时候准备回滚
-
-先看新 ReplicaSet 的 Pod。Running 但 0/1 Ready，查就绪探针、初始化和依赖。CrashLoopBackOff，查退出和退避。Pending 就先看绑没绑定，再分调度和启动两段，拉镜像的问题也要读具体的容器状态和事件。
-
-maxUnavailable=0 会让控制器留着可用的旧副本，但旧副本自己也可能出故障，服务正不正常还是要发请求。maxUnavailable 大于 0 时，允许的更新动作可能已经把可用容量降下来了。进展超期本身不会自动回滚。
-
-rollout undo 可以用 --to-revision 指定历史模板，结果按新修订处理。回滚以后要重新看 rollout status、新旧 ReplicaSet 的数量、端点条件和真实请求，光看命令受理成功不够。
-
-删新 Pod，ReplicaSet 会再建一个。直接 scale 旧 ReplicaSet，也可能被 Deployment 调回去。pause 只是暂停更新过程，修不好已经出错的容器，也冻结不了所有下级调谐。连着切好几个修订之前，先把故障和目标弄清楚。金丝雀或蓝绿的流量比例要靠额外的路由能力，Deployment 本身不提供按比例导流。
-
 <a id="真实反例服务仍回包但发布停滞k8s-rollout-stall"></a>
 
-### 一份独立实测：服务照常回包，发布却停住了
+第七部分 配置、数据与变更
 
-公开实验《请求成功了，最新发布完成了吗》（k8s-rollout-stall）采于 2026-12-15，环境是单节点 Kubernetes v1.34.10、containerd 1.7.29、BusyBox 1.36.1。它用 1 个期望副本、maxSurge=1、maxUnavailable=0，显式设了 progressDeadlineSeconds=30 秒。课堂步骤用的是 2 副本、默认 600 秒和 rollout undo，两个样本的条件和恢复方式要分开读。
+点下发布以后，新旧副本按什么算式此消彼长？怎样做到升级期间一个请求都不丢，遇到起不来或几秒后才崩的坏版本又怎么挡住？
 
-实测基线 generation=observedGeneration=1，Available=True，Progressing=True，reason=NewReplicaSetAvailable。原 ReplicaSet 有 1 个 Ready Pod，Service 有 1 个 Ready 端点，请求返回 atlas-rollout-ok。
+[在网页里读这一课](https://hplistartagain.github.io/kube-atlas/#/learn/rollout) · 约 23 分钟 · [课程目录](README.md) · [覆盖与实测](coverage.md)
 
-用 JSON Patch 把探针从 /work/ready 改成 /work/not-ready 以后，generation=observedGeneration=2，surge 让 replicas=2，updated=1、ready=1、available=1。候选 Pod 是 Running 但 ready=false，原 ReplicaSet 还保持 1 个 Ready 副本。
+上一课我们看齐了五种工作负载背后的同一套控制循环。现在回到生产里用得最频繁的 Deployment，把一次发布从头到尾拆开。
 
-Progressing 先是 True、reason=ReplicaSetUpdated，大约 30 秒后变成 False、reason=ProgressDeadlineExceeded，Available 还是 True。唯一的 Ready 端点属于原副本，请求一直 rc=0，正文是 atlas-rollout-ok。业务响应和发布进度，在这里回答的是两个不同的问题。
+在线上给业务发新版本，最怕两件事：一是把老的停掉换新的，期间请求全部报错；二是新版本有缺陷，一口气把线上所有好副本全换掉，整站跟着瘫痪。
 
-改回 /work/ready 以后，generation=observedGeneration=3，原 ReplicaSet 被复用，出故障的 ReplicaSet 缩到 0，Progressing 恢复成 True。这是一次探针引用的对照，实际的 JSON 投影省掉了随机名字、UID 和地址，保留了 ownerReferences 的相等映射。没有单独采 HTTP 状态码，也没验证换镜像、跨节点或生产环境。
+Deployment 的默认解法叫滚动发布（RollingUpdate）：它不是原地修改老容器，而是同时维持新旧两个 ReplicaSet，一个慢慢加、一个慢慢减。
 
-</details>
+下面这份 4 副本的 notes 清单里，藏着让滚动发布既稳又不丢请求的几条关键设置：
 
-<details>
-<summary>看系统对象与关系</summary>
+```yaml
+apiVersion: v1
+kind: Service
+metadata: {name: notes, namespace: demo}
+spec: {selector: {app: notes}, ports: [{port: 80, targetPort: 8080}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: notes, namespace: demo}
+spec:
+  replicas: 4
+  minReadySeconds: 3                 # 就绪后再稳 3 秒才算数
+  progressDeadlineSeconds: 20        # 20 秒没有进展就报告（默认 600）
+  strategy: {rollingUpdate: {maxSurge: 25%, maxUnavailable: 25%}}     # 这就是默认值
+  selector: {matchLabels: {app: notes}}
+  template:
+    metadata: {labels: {app: notes}}
+    spec:
+      containers:
+      - name: notes
+        image: docker.io/library/notes:v2
+        env: [{name: NOTES_TITLE, value: "第一版"}]
+        readinessProbe: {httpGet: {path: /ready, port: 8080}, periodSeconds: 1, failureThreshold: 1}
+        lifecycle: {preStop: {sleep: {seconds: 3}}}                    # 先等 3 秒，让各台机器把它摘掉，再开始退出
+```
 
-## 系统对象与关系
+这里 `progressDeadlineSeconds` 写成 20 秒是为了少等，Kubernetes 默认值是 600 秒。`maxSurge` 和 `maxUnavailable` 都是 25%，也就是默认值。
 
-- Deployment
-- 新 ReplicaSet
-- 旧 ReplicaSet
-- 就绪探针
-- Service 端点
-- 修订历史
+## 一次发布，一步一步算清副本数
 
-</details>
+先搞懂两条边界。`maxSurge` 规定新旧加在一起最多能比期望多出几个；`maxUnavailable` 规定发布期间最多允许有几个不可用。
 
-## 迁移练习
+对于 4 副本、各 25%（正好等于 1），两条红线马上就能算出来：总副本数最多 4 + 1 = 5 个，可用副本数最少 4 − 1 = 3 个。
 
-换一个场景，再用刚才的机制判断一次。
+我们在第一版跑起来之后，把环境变量 `NOTES_TITLE` 改成「第二版」，同时用脚本 `steps.sh` 盯着新旧两个 ReplicaSet（每有数字变化就打印一行：要、有、就绪、可用，其中「可用」指就绪后再稳过 `minReadySeconds` 指定的 3 秒）：
 
-rollout status 一直在等，新 ReplicaSet 的 Pod 是 Running、0/1 Ready，旧 ReplicaSet 还是满副本。下一步先查什么？
+```console
+[node-1]$ sed -n "/^spec:/,/maxSurge/p" notes.yaml | tail -5; kubectl apply -f notes.yaml; kubectl rollout status deploy notes | tail -1; kubectl get rs
+spec:
+  replicas: 4
+  minReadySeconds: 3                 # 就绪后再稳 3 秒才算数
+  progressDeadlineSeconds: 20        # 20 秒没有进展就报告（默认 600）
+  strategy: {rollingUpdate: {maxSurge: 25%, maxUnavailable: 25%}}     # 这就是默认值
+service/notes created
+deployment.apps/notes created
+deployment "notes" successfully rolled out
+NAME              DESIRED   CURRENT   READY   AGE
+notes-f6b454f77   4         4         4       13s
+[node-1]$ kubectl set env deploy/notes NOTES_TITLE=第二版; kubectl rollout status deploy notes | tail -1; kubectl get rs
+deployment.apps/notes env updated
+deployment "notes" successfully rolled out
+NAME              DESIRED   CURRENT   READY   AGE
+notes-7f657c879   4         4         4       16s
+notes-f6b454f77   0         0         0       32s
+[node-1]$ cat s.txt
+时刻         旧：要 有 就绪 可用    新：要 有 就绪 可用    合计 可用
+03:04:38.8      4  4   4    4          0  0   0    0        4    4
+03:04:41.3      4  4   4    4          1  0   0    0        4    4
+03:04:41.3      3  4   4    4          1  0   0    0        4    4
+03:04:41.3      3  4   4    4          2  0   0    0        4    4
+03:04:41.4      3  4   4    4          2  1   0    0        5    4
+03:04:41.4      3  3   3    3          2  1   0    0        4    3
+03:04:41.4      3  3   3    3          2  2   0    0        5    3
+03:04:51.0      3  3   3    3          2  2   1    0        5    3
+03:04:51.7      3  3   3    3          2  2   2    0        5    3
+03:04:53.0      3  3   3    3          2  2   2    1        5    4
+03:04:53.0      2  3   3    3          2  2   2    1        5    4
+03:04:53.0      2  3   3    3          3  2   2    1        5    4
+03:04:53.0      2  2   2    2          3  2   2    1        4    3
+03:04:53.0      2  2   2    2          3  3   2    1        5    3
+03:04:54.0      2  2   2    2          3  3   2    2        5    4
+03:04:54.0      1  2   2    2          3  3   2    2        5    4
+03:04:54.0      1  2   2    2          4  3   2    2        5    4
+03:04:54.0      1  1   1    1          4  3   2    2        4    3
+03:04:54.1      1  1   1    1          4  4   2    2        5    3
+03:04:54.1      1  1   1    1          4  4   3    2        5    3
+03:04:54.7      1  1   1    1          4  4   4    2        5    3
+03:04:57.0      1  1   1    1          4  4   4    4        5    5
+03:04:57.0      0  1   1    1          4  4   4    4        5    5
+03:04:57.0      0  0   0    0          4  4   4    4        4    4
+[node-1]$ kubectl get events --field-selector reason=ScalingReplicaSet --sort-by=.lastTimestamp -o custom-columns=内容:.message | tail -8
+Scaled up replica set notes-7f657c879 from 0 to 1
+Scaled down replica set notes-f6b454f77 from 4 to 3
+Scaled up replica set notes-7f657c879 from 1 to 2
+Scaled down replica set notes-f6b454f77 from 3 to 2
+Scaled up replica set notes-7f657c879 from 2 to 3
+Scaled down replica set notes-f6b454f77 from 2 to 1
+Scaled up replica set notes-7f657c879 from 3 to 4
+Scaled down replica set notes-f6b454f77 from 1 to 0
+```
 
-1. 立即 rollout undo，回到上一修订
-2. 增大 maxSurge，让发布更快
-3. 查新 Pod 就绪探针失败事件和容器日志
-4. 删除旧 ReplicaSet 的 Pod，强制切换
+从头到尾盯住最右边两列：<strong>合计从未超过 5，可用从未低于 3。</strong> 看看控制器怎样一格一格往前挪：
+
+- 03:04:41.3 发布刚启动：总数上限 5，当前 4，先给新的加 1；接着旧的可用有 4，下限是 3，所以旧的立刻减 1 变成 3；旧的空出一个名额，新的再加 1 变成 2。
+- 到 03:04:41.4 时，总数已经顶到 5、可用压到 3，两边都动不了。之后约 12 秒控制器什么也没干，一直等到第一批新 Pod 就绪再稳满 3 秒（第一批新 Pod 约 10 秒才就绪，后面的不到 1 秒）。
+- 03:04:53.0 新 ReplicaSet 终于有了 1 个可用副本，总可用升回 4，于是旧的立刻减到 2、新的顺势加到 3；1 秒后第 2 个新的也可用，旧的减到 1、新的加到 4。
+- 03:04:57.0 四个新副本全部稳过 3 秒变成可用，最后一个旧副本才被缩成 0。
+
+最后事件里的八行，正是这八次「加一个、减一个」的完整脚印。注意 `maxSurge` 只统计还没被删除的对象，正在优雅退出中的旧 Pod 不计入总数，所以短时间内节点上实际占用的资源可能略超 5 份；从 Kubernetes v1.35 起，Deployment 状态里新增了 `terminatingReplicas` 可以直接看到正在退出的个数。
+
+翻开 Deployment 控制器源码 `pkg/controller/deployment/rolling.go`，计算「旧的最多能减几个」只有三行，先把新 ReplicaSet 里还不可用的扣掉：
+
+`pkg/controller/deployment/rolling.go:127-129`（Kubernetes v1.34.10）
+
+```go
+	minAvailable := *(deployment.Spec.Replicas) - maxUnavailable
+	newRSUnavailablePodCount := *(newRS.Spec.Replicas) - newRS.Status.AvailableReplicas
+	maxScaledDown := allPodsCount - minAvailable - newRSUnavailablePodCount
+```
+
+拿 03:04:53.0 那一行代入验证：合计 5，最少可用 3，新的要 2 个、可用 1 个（即 1 个不可用），于是旧的能减 5 − 3 − 1 = 1 个，丝毫不差。
+
+## 发布期间怎样一个请求都不丢
+
+刚才发布的时候，集群的 client Pod 里一直跑着 `ask.sh`。它从发布前开始，前后跑了 38 秒，用新建连接不停访问 `http://notes/`，统计返回的状态码和页面标题。
+
+同时为了对照，我们另建一套去掉了 `readinessProbe` 和 `preStop` 的 Deployment `bare`（4 副本，同样从第一版发到第二版），再跑一遍持续请求。先看看有保护的 `notes` 和没有保护的 `bare` 各自的结果：
+
+```console
+[node-1]$ cat a.txt
+   1297 # 第一版  200  
+   1955 # 第二版  200  
+```
+
+同样把去掉就绪探针和 preStop 的对照组 `bare` 从第一版升级到第二版并持续压测，再看请求统计：
+
+```console
+[node-1]$ cat b.txt
+      1  000 Connection timed out after 2002 milliseconds 
+      1  000 Failed to connect to bare port 80 after 14 ms: Could not connect to server 
+      1  000 Failed to connect to bare port 80 after 4 ms: Could not connect to server 
+    358 # 第一版  200  
+    704 # 第二版  200  
+```
+
+对照一下。第一组 3252 次请求全部 200，一次也没失败，期间第一版和第二版混着响应。这也提醒了滚动发布的一个硬前提：新旧版本必须能和平共处，接口字段和数据库结构不能破坏老版本。
+
+第二组在 1065 次请求里丢了 3 次，两次直接被拒绝连接，一次等到 2 秒超时。具体丢几次每次运行都不同，但这足以证明裸配滚动发布在切换窗口里确实会丢请求。
+
+回扣第六部分探针一课和转发实现一课讲过的机制，不丢请求靠的是三步配合：
+
+- 新的靠 `readinessProbe` 挡在门外，等端口真正能回 200 才写进 EndpointSlice 名单接客；
+- 删除旧 Pod 时，控制面摘掉名单和 kubelet 发 `SIGTERM` 是两条并行线，各节点 kube-proxy 刷新转发规则需要一点时间；
+- 旧 Pod 里的 `preStop: sleep 3` 让进程先原地多等 3 秒继续处理在途和刚转过来的请求，等各节点规则都更新干净再开始优雅退出。注意 `preStop` 的时间算在 `terminationGracePeriodSeconds`（默认 30 秒）以内，睡过头会被强杀。
+
+## 百分比怎么取整，坏版本为什么停在半路
+
+如果副本数不是 4，比如 3 份或 10 份，25% 算出来是 0.75 或 2.5，小数怎么处理？
+
+先猜一下：一个 3 副本的 Deployment 采用默认策略（`maxSurge: 25%`、`maxUnavailable: 25%`），3 × 25% = 0.75。发布一个一直过不了就绪探针的坏版本时，旧的和新的会分别停在几个？
+
+1. 旧 2、新 2，因为两个 0.75 都向上取整成 1
+2. 旧 3、新 1，因为允许超出的向上取整成 1，允许不可用的向下取整成 0
+3. 旧 3、新 0，因为两个 0.75 都向下取整成 0，发布动不了
 
 <details>
 <summary>看答案与理由</summary>
 
-答案：第 3 项。
+答案：第 2 项。
 
-先读失败事件和日志，分清是初始化、配置还是依赖的问题，再决定等还是回滚。状态是 Running、却还没就绪，缺的正是这部分证据。
-
-想马上 undo 的，是还没弄清原因就先处置了。确认新版本有问题以后，undo 才是一个选项，根因要是在依赖上，回滚也不一定管用。加大 surge 只是能多建几个，失败条件一样，修不好。删掉健康的旧 Pod 会损失眼下的容量，ReplicaSet 还可能再补回来。
+两个取整方向都偏向安全：`maxSurge` 向上取整（0.75 变 1，宁可多起一个），`maxUnavailable` 向下取整（0.75 变 0，宁可一个可用副本都不少）。于是旧的 3 个一个都不能减，新的只能加 1 个。
 
 </details>
 
-## 独立复现与预检
+我们用一直返回 503 的坏镜像 `notes:v3` 在 3 份、4 份、10 份三个临时 Deployment 上实测：
 
-只在可丢弃的测试集群里建独占 Namespace atlas-rollout 及其中的 Deployment、Service 和 Pod，kubectl 要有对应权限，节点缓存了 busybox:1.36.1 或等价镜像。碰到这几种情况就先停下：已有同名对象不归本课，镜像拉不到，准入拒绝，或者正常基线、恢复阶段 90 秒内 rollout 还没完成。弄清归属以后再清理。故障对照里的 20 秒超时是预期中的观察，不等于默认 600 秒的进展期限已经到了。
-
-先确认环境、权限与停止条件，再执行本课命令；对应完整实验包另有确认与资源检查。
-
-```bash
-kubectl create namespace atlas-rollout
-kubectl -n atlas-rollout apply -f - <<'EOF'
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: atlas-web
-spec:
-  replicas: 2
-  strategy:
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
-  selector:
-    matchLabels: {app: web}
-  template:
-    metadata:
-      labels: {app: web}
-    spec:
-      containers:
-      - name: app
-        image: busybox:1.36.1
-        command: ["/bin/sh","-ec","touch /work/ready; exec httpd -f -p 8080 -h /work"]
-        readinessProbe: {exec: {command: ["test","-f","/work/ready"]}, periodSeconds: 2}
-        volumeMounts: [{name: work, mountPath: /work}]
-      volumes: [{name: work, emptyDir: {sizeLimit: 1Mi}}]
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: atlas-web
-spec:
-  selector: {app: web}
-  ports: [{port: 80, targetPort: 8080}]
----
-apiVersion: v1
-kind: Pod
-metadata:
-  name: client
-spec:
-  restartPolicy: Never
-  containers:
-  - name: app
-    image: busybox:1.36.1
-    command: ["/bin/sh","-ec","exec sleep 3600"]
-EOF
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s
-kubectl -n atlas-rollout set env deployment/atlas-web RELEASE=v2
-kubectl -n atlas-rollout get replicaset -o wide
-kubectl -n atlas-rollout patch deployment atlas-web --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/readinessProbe/exec/command","value":["test","-f","/nonexistent"]}]'
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=20s
-kubectl -n atlas-rollout get deployment atlas-web -o jsonpath='{.status.conditions}'
-kubectl -n atlas-rollout exec client -- wget -T 2 -q -O - http://atlas-web/
-kubectl -n atlas-rollout rollout undo deployment/atlas-web
-kubectl -n atlas-rollout rollout status deployment/atlas-web --timeout=90s
-kubectl -n atlas-rollout exec client -- wget -T 2 -q -O - http://atlas-web/
+```console
+[node-1]$ for n in 3 4 10; do kubectl create deploy round-$n --image=docker.io/library/notes:v2 --replicas=$n > /dev/null; kubectl rollout status deploy round-$n > /dev/null; kubectl patch deploy round-$n -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"notes\",\"image\":\"docker.io/library/notes:v3\",\"readinessProbe\":{\"httpGet\":{\"path\":\"/ready\",\"port\":8080}}}]}}}}" > /dev/null; sleep 4; echo "$n 份：$(kubectl get rs -l app=round-$n --sort-by=.metadata.creationTimestamp -o jsonpath="旧 {.items[0].spec.replicas}，新 {.items[1].spec.replicas}")"; kubectl delete deploy round-$n > /dev/null; done
+3 份：旧 3，新 1
+4 份：旧 3，新 2
+10 份：旧 8，新 5
 ```
 
-预期与验证：预期基线和 RELEASE=v2 的更新能完成，改坏探针以后新副本就绪不了，20 秒的等待可能超时。旧副本保持健康时，控制器不会主动把可用数缩到 2 以下，但实际的副本和端点条件还是要分别读。undo 以后要重新验证完成状态和请求。manifest 没有写 atlas-web 正文，示意正文不是必然结果，独立的修订表也不是这串操作的实际历史。
+算一下 10 份（25% = 2.5）：最多多出向上取整成 3（总数 13），最多缺向下取整成 2（可用至少 8），所以旧的停在 8、新的停在 5（8 + 5 = 13）。
 
+看一眼控制器源码 `pkg/controller/deployment/util/deployment_util.go` 的 `ResolveFenceposts`：第三个参数 `true` 表示向上取整，`false` 表示向下取整；万一两者凑巧都算成 0，代码会兜底把 `unavailable` 改成 1，防止发布卡死不动：
 
-## 清理
+`pkg/controller/deployment/util/deployment_util.go:887-906`（Kubernetes v1.34.10）
 
-看清 atlas-rollout 里只有本课的对象以后，执行 kubectl delete namespace atlas-rollout --wait=true，再执行 kubectl get namespace atlas-rollout --ignore-not-found，应当没有输出。别的工作负载一概不动。
+```go
+func ResolveFenceposts(maxSurge, maxUnavailable *intstrutil.IntOrString, desired int32) (int32, int32, error) {
+	surge, err := intstrutil.GetScaledValueFromIntOrPercent(intstrutil.ValueOrDefault(maxSurge, intstrutil.FromInt32(0)), int(desired), true)
+	if err != nil {
+		return 0, 0, err
+	}
+	unavailable, err := intstrutil.GetScaledValueFromIntOrPercent(intstrutil.ValueOrDefault(maxUnavailable, intstrutil.FromInt32(0)), int(desired), false)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if surge == 0 && unavailable == 0 {
+		// Validation should never allow the user to explicitly use zero values for both maxSurge
+		// maxUnavailable. Due to rounding down maxUnavailable though, it may resolve to zero.
+		// If both fenceposts resolve to zero, then we should set maxUnavailable to 1 on the
+		// theory that surge might not work due to quota.
+		unavailable = 1
+	}
+
+	return int32(surge), int32(unavailable), nil
+}
+```
+
+现在把这个坏镜像 `notes:v3` 真正发给正在运行第二版的 `notes`（4 副本，`progressDeadlineSeconds: 20`），看值班演练 `rollout-stuck` 的现场：
+
+```console
+[node-1]$ kubectl set image deploy/notes notes=docker.io/library/notes:v3; kubectl rollout status deploy notes; echo "退出码 $?"; kubectl get rs; kubectl get pods -l app=notes
+deployment.apps/notes image updated
+Waiting for deployment "notes" rollout to finish: 2 out of 4 new replicas have been updated...
+error: deployment "notes" exceeded its progress deadline
+退出码 1
+NAME               DESIRED   CURRENT   READY   AGE
+notes-78779589f4   2         2         0       21s
+notes-7f657c879    3         3         3       2m1s
+notes-f6b454f77    0         0         0       2m17s
+NAME                     READY   STATUS    RESTARTS   AGE
+notes-78779589f4-8pv8n   0/1     Running   0          21s
+notes-78779589f4-rrb4w   0/1     Running   0          21s
+notes-7f657c879-gkqj5    1/1     Running   0          2m1s
+notes-7f657c879-rcx8l    1/1     Running   0          109s
+notes-7f657c879-txmvb    1/1     Running   0          108s
+[node-1]$ kubectl get deploy notes -o json | jq -c ".status.conditions[] | {type, status, reason, message}"; kubectl exec client -- sh /tmp/ask.sh notes 4
+{"type":"Available","status":"True","reason":"MinimumReplicasAvailable","message":"Deployment has minimum availability."}
+{"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded","message":"ReplicaSet \"notes-78779589f4\" has timed out progressing."}
+    270 # 第二版  200  
+```
+
+两个 v3 Pod 虽是 Running 但 `/ready` 一直 503，状态停在 `0/1`。控制器把发布死死卡在新 2、旧 3；超过设定的 20 秒进展期限（默认 600 秒）后，`Progressing` 条件转为 False、`ProgressDeadlineExceeded`，`kubectl rollout status` 以退出码 1 退出，方便发布流水线立刻告警。
+
+<strong>注意 Deployment 只报告超时，不会自动回滚。</strong> 停在半路期间，三个老的第二版副本继续对外服务，270 次访问全部 200。
+
+如果新版本要的 ConfigMap 或存储盘挂不上，新 Pod 同样无法就绪，发布也会这样停在半路保住老版本。
+
+## 回滚就是再发一次，以及挡住几秒后才崩的短命版
+
+发现坏版本卡住后，值班人执行 `kubectl rollout undo deploy notes` 止血。我们对比回滚前后的发布历史和 ReplicaSet 列表：
+
+```console
+[node-1]$ kubectl rollout history deploy notes; kubectl rollout undo deploy notes; kubectl rollout status deploy notes | tail -1; kubectl rollout history deploy notes; kubectl get rs -o custom-columns=NAME:.metadata.name,要:.spec.replicas,第几次:.metadata.annotations.deployment\\.kubernetes\\.io/revision,标题:.spec.template.spec.containers[0].env[0].value,镜像:.spec.template.spec.containers[0].image
+deployment.apps/notes 
+REVISION  CHANGE-CAUSE
+1         <none>
+2         <none>
+3         <none>
+
+deployment.apps/notes rolled back
+deployment "notes" successfully rolled out
+deployment.apps/notes 
+REVISION  CHANGE-CAUSE
+1         <none>
+3         <none>
+4         <none>
+
+NAME               要     第几次   标题    镜像
+notes-78779589f4   0     3     第二版   docker.io/library/notes:v3
+notes-7f657c879    4     4     第二版   docker.io/library/notes:v2
+notes-f6b454f77    0     1     第一版   docker.io/library/notes:v2
+```
+
+回滚没有神秘机制，就是把之前留着、副本数为 0 的旧 ReplicaSet（第 2 版模板）拿出来再滚动发布一次。所以历史记录里第 2 次消失了、编号往前推进成了第 4 次，复用的仍是原来的 `notes-7f657c879`。
+
+这里有两个限制要留心：默认只保留最近 10 个历史 ReplicaSet（`revisionHistoryLimit`），更早的清掉就回不去了；而且回滚只恢复 Pod 模板，不会自动撤销改过的 ConfigMap 或数据库结构变更。
+
+最后看一个更隐蔽的坑：如果坏版本启动很快、`/ready` 一上来也回 200，但运行 6 秒后进程就会崩掉退出，默认配置拦得住吗？
+
+我们每次都先把 `notes` 删掉重建成第一版，再发布下面这份「能就绪、6 秒后 `exit 1`」的 `shortlived.yaml`，分别在 `minReadySeconds: 0`（默认）和 `minReadySeconds: 10` 下各等 25 秒观察：
+
+```yaml
+# 能启动、能就绪，但 6 秒后就退出的版本
+spec:
+  minReadySeconds: MIN
+  template:
+    spec:
+      containers:
+      - name: notes
+        image: registry.k8s.io/e2e-test-images/busybox:1.36.1-1
+        command: [sh, -c, "mkdir -p /tmp/w; echo ok > /tmp/w/ready; echo 短命版 > /tmp/w/index.html; httpd -p 8080 -h /tmp/w; sleep 6; exit 1"]
+```
+
+```console
+[node-1]$ sed s/MIN/0/ shortlived.yaml > p.yaml; kubectl patch deploy notes --patch-file p.yaml; sleep 25; kubectl get rs; kubectl get pods -l app=notes; kubectl exec client -- sh /tmp/ask.sh notes 3
+deployment.apps/notes patched
+NAME               DESIRED   CURRENT   READY   AGE
+notes-6684f8d796   4         4         0       25s
+notes-f6b454f77    0         0         0       38s
+NAME                     READY   STATUS   RESTARTS      AGE
+notes-6684f8d796-25gjz   0/1     Error    1 (8s ago)    14s
+notes-6684f8d796-g98mz   0/1     Error    1 (18s ago)   25s
+notes-6684f8d796-t584b   0/1     Error    1 (18s ago)   25s
+notes-6684f8d796-zf9px   0/1     Error    1 (8s ago)    15s
+      5  000 Failed to connect to notes port 80 after 3 ms: Could not connect to server 
+      1  000 Failed to connect to notes port 80 after 4 ms: Could not connect to server 
+     82 短命版  200  
+[node-1]$ sed s/MIN/10/ shortlived.yaml > p.yaml; kubectl patch deploy notes --patch-file p.yaml; sleep 25; kubectl get rs; kubectl get pods -l app=notes; kubectl exec client -- sh /tmp/ask.sh notes 3
+deployment.apps/notes patched
+NAME               DESIRED   CURRENT   READY   AGE
+notes-6684f8d796   2         2         0       25s
+notes-f6b454f77    3         3         3       38s
+NAME                     READY   STATUS    RESTARTS      AGE
+notes-6684f8d796-spm9s   0/1     Error     1 (18s ago)   25s
+notes-6684f8d796-tdpf4   0/1     Error     1 (18s ago)   25s
+notes-f6b454f77-mqqmq    1/1     Running   0             38s
+notes-f6b454f77-qxhnn    1/1     Running   0             38s
+notes-f6b454f77-skk9l    1/1     Running   0             38s
+    151 # 第一版  200  
+     32 短命版  200  
+```
+
+差别非常直白。默认 `minReadySeconds: 0` 时，短命版一就绪就被当成可用，老的 4 个好副本很快全部被替换掉，接着一起崩溃，请求开始报错。
+
+改成 `minReadySeconds: 10` 后，短命版活不到第 10 秒就崩，凑不出任何「可用」副本，发布被稳稳拦在新 2、旧 3，3 个第一版老副本继续兜底。不过第二组里仍有 32 次命中短命版，因为 `minReadySeconds` 只挡住发布继续往后推，并不挡它在短暂就绪期间进 Service 名单接流量。
+
+下面这张互动图画出了本次发布里新旧两个 ReplicaSet 按实测时刻此消彼长的轨迹，并对照了有准备的退出和坏版本停在半路；先点「下一步」看清总数上限 5、可用下限 3 怎样步步卡住节奏，再切换场景看坏版本停在何处。
+
+[在网页里操作这张机制图](https://hplistartagain.github.io/kube-atlas/#/learn/rollout)
+
+## 总结
+
+滚动发布靠新旧两个 ReplicaSet 并存交替推进，受 `maxSurge`（向上取整）与 `maxUnavailable`（向下取整）两条红线约束，确保总数不超顶、可用不破底。
+
+发布期间不丢请求需要就绪探针拦住未准备好的新副本、删除时及时摘除端点，以及 `preStop` 留出各节点更新转发规则的缓冲时间。
+
+遇到坏版本，就绪探针和 `minReadySeconds` 会把发布卡在半路保住老版本，超时后报告 `ProgressDeadlineExceeded` 但不会自动回滚；人工执行 `rollout undo` 本质是把保留的历史 ReplicaSet 模板再发布一次。
+
+现在应用的升级和回滚已经站稳了。但如果流量突然翻倍，靠人手敲 `kubectl scale` 来不及；反过来集群要做节点维护排空机器时，又怎么防止把同一服务的最后几个副本一口气请光？下一课我们来看自动伸缩 HPA 与中断预算 PDB。
+
+## 换个地方想一想
+
+一个 10 副本的 Deployment 采用默认滚动发布策略（`maxSurge: 25%`、`maxUnavailable: 25%`）。新版本镜像有缺陷，所有新 Pod 都能 Running 但永远过不了 `readinessProbe`。发布最终会停在什么状态？
+
+1. 旧 ReplicaSet 保留 8 个，新 ReplicaSet 停在 5 个未就绪；达到 `progressDeadlineSeconds` 后标记超时，不会自动回滚
+2. 旧 ReplicaSet 缩成 0 个，新 ReplicaSet 有 10 个未就绪
+3. 达到 `progressDeadlineSeconds` 后，控制器自动回滚回上一版本
+
+<details>
+<summary>看答案与理由</summary>
+
+答案：第 1 项。
+
+10 的 25% 是 2.5：`maxSurge` 向上取整为 3（总上限 13），`maxUnavailable` 向下取整为 2（最少可用 8）。新 Pod 始终不就绪，所以旧的最多减到 8，新的最多加到 5；超时只改状态并让 `rollout status` 返回非 0，不自动回滚。
+
+</details>
 
 ## 关联实测
 
@@ -398,30 +372,19 @@ kubectl -n atlas-rollout exec client -- wget -T 2 -q -O - http://atlas-web/
 
 ## 来源
 
-<details>
-<summary>看来源、版本与改编范围</summary>
+2026-12-26 实测，同一次会话（03:04:24 至 03:09:52）；Kubernetes v1.34.10，progressDeadlineSeconds 为少等设为 20 秒（默认 600 秒），全部地址与读数为实验集群真实值。
 
-教学推演：课堂步骤中的修订、哈希、条件与请求正文为教学推演，未在真实集群执行。策略取整、minReadySeconds 默认 0、进展期限默认 600 秒、历史默认 10，以及终止中副本的处理依据所列文档。进展超期条件、修订表和正文各是独立示例，不能直接视为相邻命令的连续输出。
+- [Deployments (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/workloads/controllers/deployment/>)：Deployment 滚动发布、minReadySeconds、progressDeadlineSeconds 与回滚官方文档
+- [Rolling Update Deployment (v1.34)](<https://v1-34.docs.kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-update-deployment>)：maxSurge 与 maxUnavailable 取整规则与步骤说明
+- [deployment\_util.go (v1.34.10)](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/deployment/util/deployment_util.go#L887-L906>)：ResolveFenceposts 对 maxSurge 向上取整、maxUnavailable 向下取整的源码
+- [rolling.go (v1.34.10)](<https://github.com/kubernetes/kubernetes/blob/v1.34.10/pkg/controller/deployment/rolling.go#L127-L129>)：滚动发布计算旧 ReplicaSet 最大可缩减副本数的源码
 
-独立实测《请求成功了，最新发布完成了吗》（k8s-rollout-stall）采于 2026-12-15，单节点 v1.34.10，期望 1 副本、进展期限 30 秒，恢复方式为改回探针并复用原 ReplicaSet。条件、代次与请求正文见深读，未采集独立 HTTP 状态码，不能与课堂的 2 副本、600 秒、undo 序列合并。
-
-内容修订：1。
-
-- [Kubernetes 文档：Deployment（滚动更新与回滚）](<https://kubernetes.io/docs/concepts/workloads/controllers/deployment/>)
-- [Kubernetes API 参考：Deployment v1（策略与默认值）](<https://kubernetes.io/docs/reference/kubernetes-api/workload-resources/deployment-v1/>)
-- [Kubernetes 文档：配置探针](<https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/>)
-
-</details>
-
-## 关联课程与演练
+## 相关的值班
 
 - [发布等了 18 分钟，线上还是旧版本](rollout-stuck.md)
-- [删掉一个 Pod，怎么又冒出来一个？](controllers.md)
-- [删掉一个 ready 文件，哪些状态会跟着变](probes.md)
-- [Pod 都好好的，经 Service 就是连不上](service-path.md)
-- [CPU 早就超了目标，HPA 怎么一动不动？](hpa-pdb.md)
+- [wiki 升级了 22 分钟，新 Pod 还没建起来](mount-fail.md)
 
-上一篇：[PVC 一直 Pending，卡在存储的哪一段](pvc-csi.md) · 下一篇：[Pod 被驱逐了，是节点有压力还是失联了](node-pressure.md)
+上一篇：[每台一个与跑完就走：DaemonSet、Job 与 CronJob](daemon-job.md) · 下一篇：[自动伸缩与中断预算：跟上流量，守住底线](hpa-pdb.md)
 
 ---
 

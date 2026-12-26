@@ -1,27 +1,42 @@
 // SPDX-License-Identifier: MIT
-import {el,button,link,prose,disclosure} from './dom.js';
+import {el,link,prose} from './dom.js';
 import {tide} from './graph.js';
-import {ROUTES} from './routes.js';
+import {readableRoutes} from './routes.js';
+import {lessons,numeral,progress,resume} from './course.js';
 import {routeChart as oceanChart} from './route-chart.js';
 import {prepareSimulation} from '../data.js';
-export const routes = ctx=>ROUTES.map(r=>[r.title,r.ids.map(id=>ctx.catalog.get(id))]);
 export async function home(ctx){
  const item=await ctx.loadItem('service-selector');
  const node=el('div',{class:'home'});
  const {engine,scenario}=await prepareSimulation(item);const world=engine.createWorld(item.id,scenario);
  const chart=oceanChart(ctx);
- const recent=ctx.recent;
- if(recent)node.append(el('div',{class:'resume'},link('接着上次',ctx.routeFor(ctx.catalog.get(recent.itemId))),el('span',{},ctx.catalog.get(recent.itemId).title)));
+ const recent=ctx.recent&&ctx.catalog.get(ctx.recent.itemId),at=recent?.group==='course'?resume(ctx):null;
+ if(recent)node.append(el('div',{class:'resume'},link('接着上次',at?.route??ctx.routeFor(recent)),el('span',{},(at?.item??recent).title)));
  node.append(el('section',{class:'home-open'},el('h1',{},item.title),prose(item.opening??item.summary),link('接手',ctx.routeFor(item),'primary')),
  tide([{t:world.t,...engine.health(world,scenario)}],scenario.metric),
- el('section',{class:'reading route-intro'},el('h2',{},'沿着一次请求，走进系统里'),el('p',{},'从进程与文件，读到容器、网络和 Kubernetes。找一处想弄明白的地方，停下来试一试。')),
+ el('section',{class:'reading route-intro'},el('h2',{},'从一个进程，读到一群集群'),el('p',{},`${TEN[ctx.parts.length]}个部分，${lessons(ctx).length} 课，跟着同一个小程序往下走。手上正有故障，就从下面按现象找课。`),link('从头读这条线','#/courses')),
  chart.node,el('section',{class:'reading home-tail'},link('接下一张告警单','#/cases'),link('看看真机上留下的读数','#/labs')));return {node,destroy:chart.destroy};
 }
-function routeChart(ctx){
- const chart=el('div',{class:'route-chart'});
- for(const [title,items]of routes(ctx))chart.append(el('section',{class:'route-line'},el('h3',{},title),el('ol',{},items.map(item=>el('li',{},link(item.title,ctx.routeFor(item)),el('span',{class:'muted'},`${item.minutes} 分钟`))))));return chart;
+const TEN='零一二三四五六七八九十';
+export function courses(ctx){
+ const all=lessons(ctx),ready=all.filter(x=>!x.item.unwritten).length,at=resume(ctx);
+ const node=el('div',{},el('section',{class:'reading courses-open'},el('h1',{},'从一个进程，读到一群集群'),
+  el('p',{},`${TEN[ctx.parts.length]}个部分连成一条线，跟着同一个小程序往下走。共 ${all.length} 课${ready<all.length?`，现在能读 ${ready} 课，其余正在写`:''}。`),
+  el('div',{class:'continue'},link(at.first?'从第一课开始':'从上次读到的地方继续',at.route,'primary'),el('span',{},at.item.title,at.note?el('span',{class:'muted'},at.note):null))));
+ const line=el('div',{class:'route-chart course-line'});
+ let order=0;
+ ctx.parts.forEach((part,i)=>line.append(el('section',{class:'route-line course-part'},
+  el('div',{class:'part-question'},el('p',{class:'part'},`第${numeral(i+1)}部分`),el('h2',{},part.title),el('p',{},part.question)),
+  el('div',{},el('ol',{start:order+1},part.lessons.map(x=>{
+   const item=ctx.catalog.get(x.id),number=el('span',{class:'lesson-number mono'},++order);
+   if(!item)return el('li',{class:'unwritten'},number,el('span',{class:'lesson-title'},x.title),el('span',{class:'lesson-state muted'},'正在写'));
+   const p=progress(ctx,item);
+   return el('li',{},number,link(item.title,ctx.routeFor(item),'lesson-title'),el('span',{class:`lesson-state ${p.done?'ok':p.read?'reading-now':'muted'}`},`${p.label} · ${item.minutes} 分钟`));
+  })),part.cases.length?el('div',{class:'part-cases'},el('p',{},'学到这里可以接的班'),part.cases.map(id=>link(ctx.catalog.get(id).title,ctx.routeFor(ctx.catalog.get(id))))):null))));
+ node.append(line,el('section',{class:'reading by-fault'},el('h2',{},'按故障回来查课'),el('p',{},'手上正有一件事要查，从现象进来更快。'),
+  readableRoutes(ctx).map(r=>el('details',{},el('summary',{},el('strong',{},r.title),el('span',{},r.goal)),el('ul',{},r.ids.map(id=>{const item=ctx.catalog.get(id);return el('li',{},link(item.title,ctx.routeFor(item)),item.group==='incidents'?el('span',{class:'muted'},' · 值班'):null)}))))));
+ return node;
 }
-export function courses(ctx){return el('div',{},el('section',{class:'reading'},el('h1',{},'从哪里开始读'),el('p',{},'七条路线，四十节课。每一页都有可以动手的图，也有能带到真机上的命令。')),routeChart(ctx),el('section',{class:'reading'},el('h2',{},'专题课'),el('div',{class:'topic-links'},[...ctx.catalog.values()].filter(i=>i.group!=='incidents'&&!ROUTES.some(r=>r.ids.includes(i.id))).map(i=>link(i.title,ctx.routeFor(i))))))}
 export function cases(ctx){
  const all=[...ctx.catalog.values()].filter(i=>i.group==='incidents').sort((a,b)=>a.order-b.order);
  return el('section',{class:'reading wide'},el('h1',{},'值班簿'),el('p',{},'接一张告警单。机器交给你，平时怎么查就怎么查。'),
